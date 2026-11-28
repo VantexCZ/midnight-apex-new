@@ -1,0 +1,604 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getHighwayCurvature, getZoneAtDistance } from './generator';
+import {
+  CAR_CATALOG,
+  LANE_CENTERS,
+  MAX_MULTIPLIER,
+  OVERDRIVE_CHAIN_THRESHOLD,
+  PLAYER_MAX_X,
+  RaceSimulation,
+  buyCar,
+  computeGearAndRpm,
+  evaluateNearMissTier,
+  loadBestRecords,
+  loadSelectedCar,
+  loadTotalCoins,
+  loadUnlockedCars,
+  loadSettings,
+  saveSettings,
+  saveBestRecords,
+  saveSelectedCar,
+  saveTotalCoins,
+  saveUnlockedCars,
+} from './simulation';
+import type { InputIntent } from './types';
+
+const IDLE_INPUT: InputIntent = {
+  steerLeft: false,
+  steerRight: false,
+  mouseTargetX: null,
+  useMouseSteering: false,
+  nitrousHeld: false,
+};
+
+test('gearbox and RPM scale monotonically across 7 gears', () => {
+  const g1 = computeGearAndRpm(40);
+  const g3 = computeGearAndRpm(140);
+  const g6 = computeGearAndRpm(290);
+  const g7 = computeGearAndRpm(370);
+
+  assert.equal(g1.gear, 1);
+  assert.equal(g3.gear, 3);
+  assert.equal(g6.gear, 6);
+  assert.equal(g7.gear, 7);
+  assert.ok(g1.rpm >= 0.22 && g1.rpm <= 1);
+  assert.ok(g7.rpm > 0.5 && g7.rpm <= 1);
+});
+
+test('near-miss tiering classifies INSANE, RAZOR EDGE, and CLOSE CALL accurately', () => {
+  const insane = evaluateNearMissTier(0.2);
+  assert.ok(insane);
+  assert.equal(insane.tier, 'INSANE');
+  assert.equal(insane.brushSparks, true);
+
+  const razor = evaluateNearMissTier(0.75);
+  assert.ok(razor);
+  assert.equal(razor.tier, 'RAZOR EDGE');
+  assert.equal(razor.brushSparks, false);
+
+  const close = evaluateNearMissTier(1.3);
+  assert.ok(close);
+  assert.equal(close.tier, 'CLOSE CALL');
+
+  const miss = evaluateNearMissTier(2.1);
+  assert.equal(miss, null);
+});
+
+test('game survives opening 4 seconds cleanly without player input', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 12345);
+  sim.startRun();
+  assert.equal(sim.state, 'playing');
+
+  for (let i = 0; i < 240; i++) {
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    assert.equal(ev.crashTriggered, false, `Unexpected crash at frame ${i}`);
+    assert.equal(ev.gameOverTriggered, false);
+  }
+  assert.equal(sim.state, 'playing');
+  assert.ok(sim.score > 0);
+  assert.ok(sim.player.speedKmh > 180);
+});
+
+test('steering clamps to highway guardrails and reports scrape sparks', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 999);
+  sim.startRun();
+
+  let sawScrape = false;
+  for (let i = 0; i < 150; i++) {
+    const ev = sim.step(1 / 60, { ...IDLE_INPUT, steerRight: true });
+    if (ev.scrapeIntensity > 0 && ev.scrapeSide === 1) {
+      sawScrape = true;
+    }
+  }
+  assert.ok(sawScrape, 'Expected right guardrail scrape sparks');
+  assert.ok(Math.abs(sim.player.x - PLAYER_MAX_X) < 0.01);
+});
+
+test('nitrous overdrive increases speed, drains nitrous, and triggers backfire pop on release', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 777);
+  sim.startRun();
+  const initialNitrous = sim.player.nitrous;
+  const initialSpeed = sim.player.speedKmh;
+
+  for (let i = 0; i < 90; i++) {
+    sim.step(1 / 60, { ...IDLE_INPUT, nitrousHeld: true });
+  }
+  assert.ok(sim.player.speedKmh > initialSpeed + 80);
+  assert.ok(sim.player.nitrous < initialNitrous - 15);
+  assert.equal(sim.player.nitrousActive, true);
+
+  const releaseEv = sim.step(1 / 60, { ...IDLE_INPUT, nitrousHeld: false });
+  assert.equal(releaseEv.backfirePop, true);
+});
+
+test('chaining near-misses escalates multiplier up to x50 and triggers APEX OVERDRIVE', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 2026);
+  sim.startRun();
+  sim.traffic = [];
+
+  let overdriveTriggered = false;
+  for (let pass = 0; pass < OVERDRIVE_CHAIN_THRESHOLD; pass++) {
+    // Place traffic just beside player in adjacent lane with ~0.3m lateral gap
+    const car = sim.createTrafficVehicle('sedan', 2, -0.8);
+    car.x = sim.player.x + (0.98 + car.halfWidth + 0.25);
+    car.speedMs = 20;
+    sim.traffic = [car];
+
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    assert.equal(ev.nearMisses.length, 1, `Expected near miss on pass ${pass}`);
+    if (ev.nearMisses[0].overdriveJustActivated) {
+      overdriveTriggered = true;
+    }
+  }
+
+  assert.equal(sim.nearMissChain, OVERDRIVE_CHAIN_THRESHOLD);
+  assert.equal(sim.apexOverdrive, true);
+  assert.equal(overdriveTriggered, true);
+  assert.ok(sim.multiplier > 10 && sim.multiplier <= MAX_MULTIPLIER);
+});
+
+test('combo decay resets multiplier and exits APEX OVERDRIVE when timer expires', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 5150);
+  sim.startRun();
+  sim.multiplier = 14;
+  sim.nearMissChain = 6;
+  sim.apexOverdrive = true;
+  sim.comboTimer = 0.05;
+  sim.traffic = [];
+
+  for (let i = 0; i < 40; i++) {
+    sim.step(1 / 60, IDLE_INPUT);
+  }
+  assert.equal(sim.comboTimer, 0);
+  assert.equal(sim.multiplier, 1);
+  assert.equal(sim.nearMissChain, 0);
+  assert.equal(sim.apexOverdrive, false);
+});
+
+test('collision enters slow-mo crash beat and transitions to gameover with frozen RunStats', () => {
+  const sim = new RaceSimulation({ bestScore: 500, topSpeed: 100, longestChain: 0 }, 8888);
+  sim.startRun();
+  sim.score = 12400;
+  sim.longestChain = 4;
+
+  // Put a car directly overlapping the player
+  const blocker = sim.createTrafficVehicle('suv', 1, 0);
+  blocker.x = LANE_CENTERS[1];
+  sim.traffic = [blocker];
+
+  const hitEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(hitEv.crashTriggered, true);
+  assert.equal(sim.crashing, true);
+  assert.equal(sim.state, 'playing');
+
+  let gameOverSeen = false;
+  for (let i = 0; i < 60; i++) {
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    if (ev.gameOverTriggered) {
+      gameOverSeen = true;
+      break;
+    }
+  }
+  assert.equal(gameOverSeen, true);
+  assert.equal(sim.state, 'gameover');
+  assert.ok(sim.lastRun);
+  assert.ok(sim.lastRun.score >= 12400);
+  assert.equal(sim.lastRun.isNewBestScore, true);
+  assert.equal(sim.lastRun.longestChain, 4);
+  assert.equal(sim.records.bestScore, sim.lastRun.score);
+});
+
+test('localStorage persistence saves and restores BestRecords cleanly', () => {
+  const memory = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memory.set(k, v);
+    },
+  };
+
+  saveBestRecords({ bestScore: 98450, topSpeed: 374, longestChain: 19 }, mockStorage);
+  const loaded = loadBestRecords(mockStorage);
+  assert.deepEqual(loaded, { bestScore: 98450, topSpeed: 374, longestChain: 19 });
+});
+
+test('coin persistence and car purchasing logic', () => {
+  const memory = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memory.set(k, v);
+    },
+  };
+
+  assert.equal(loadTotalCoins(mockStorage), 0);
+  assert.deepEqual(loadUnlockedCars(mockStorage), ['apex_gtr']);
+  assert.equal(loadSelectedCar(mockStorage), 'apex_gtr');
+
+  // Try to buy Phantom Hyperion without enough coins
+  const failBuy = buyCar('phantom_hyperion', mockStorage);
+  assert.equal(failBuy.success, false);
+
+  // Add coins and buy
+  saveTotalCoins(200, mockStorage);
+  assert.equal(loadTotalCoins(mockStorage), 200);
+
+  const okBuy = buyCar('phantom_hyperion', mockStorage);
+  assert.equal(okBuy.success, true);
+  assert.equal(okBuy.coinsRemaining, 50); // 200 - 150 = 50
+  assert.deepEqual(loadUnlockedCars(mockStorage), ['apex_gtr', 'phantom_hyperion']);
+  assert.equal(loadSelectedCar(mockStorage), 'phantom_hyperion');
+});
+
+test('coin spawning, collision pickup, and magnetic pull', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 42);
+  sim.startRun('phantom_hyperion');
+  assert.equal(sim.selectedCar, 'phantom_hyperion');
+
+  // Place a coin slightly to the side ahead of player (within 5.8m magnet range)
+  sim.coins = [
+    {
+      id: 1,
+      lane: 1,
+      x: sim.player.x + 2.0,
+      z: -2.0,
+      collected: false,
+    },
+  ];
+
+  // Advance simulation frame
+  sim.step(1 / 60, IDLE_INPUT);
+  // Coin should have moved towards player due to magnet
+  assert.ok(sim.coins[0].x < sim.player.x + 2.0);
+
+  // Place coin directly in path of player
+  sim.coins = [
+    {
+      id: 2,
+      lane: 1,
+      x: sim.player.x,
+      z: -0.5,
+      collected: false,
+    },
+  ];
+  const pickupEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(pickupEv.coinsCollectedCount, 1);
+  assert.equal(sim.coinsCollectedInRun, 1);
+});
+
+test('titan vulcan kinetic aegis absorbs one crash without game over', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 100);
+  sim.startRun('titan_vulcan');
+  assert.equal(sim.selectedCar, 'titan_vulcan');
+  assert.equal(sim.shieldActive, true);
+
+  // Put a blocker directly overlapping player
+  const blocker = sim.createTrafficVehicle('suv', 1, 0);
+  blocker.x = sim.player.x;
+  blocker.z = sim.player.z;
+  sim.traffic = [blocker];
+
+  const ev = sim.step(1 / 60, IDLE_INPUT);
+  // Shield should absorb the hit!
+  assert.equal(ev.shieldAbsorbed, true);
+  assert.equal(ev.crashTriggered, false);
+  assert.equal(sim.crashing, false);
+  assert.equal(sim.shieldActive, false);
+  assert.equal(sim.state, 'playing');
+
+  // Second collision should now crash the vehicle
+  const blocker2 = sim.createTrafficVehicle('sedan', 1, 0);
+  blocker2.x = sim.player.x;
+  blocker2.z = sim.player.z;
+  sim.traffic = [blocker2];
+
+  const hitEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(hitEv.shieldAbsorbed, false);
+  assert.equal(hitEv.crashTriggered, true);
+  assert.equal(sim.crashing, true);
+});
+
+test('checkpoint system triggers at 1km milestones with bonus points and coins', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 555);
+  sim.startRun();
+  assert.equal(sim.checkpointCount, 0);
+
+  // Set distance so next step pushes it past 1000m (at 45 m/s, dz ~ 0.75m)
+  sim.distanceMeters = 999.5;
+  const initialCoins = sim.coinsCollectedInRun;
+  const initialScore = sim.score;
+
+  // Step forward so distance crosses 1000m
+  const ev = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(ev.checkpointReached, true);
+  assert.equal(sim.checkpointCount, 1);
+  assert.equal(sim.coinsCollectedInRun, initialCoins + 10);
+  assert.ok(sim.score >= initialScore + 500);
+
+  // Next step should not re-trigger checkpoint 1
+  const nextEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(nextEv.checkpointReached, false);
+  assert.equal(sim.checkpointCount, 1);
+});
+
+test('passive nitrous regeneration recharges bottle when not boosting', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 123);
+  sim.startRun();
+  sim.player.nitrous = 50;
+
+  // Run 60 frames (1 second) without boosting
+  for (let i = 0; i < 60; i++) {
+    sim.step(1 / 60, IDLE_INPUT);
+  }
+
+  // Nitrous should have regenerated (at least 6% over 1s)
+  assert.ok(sim.player.nitrous > 55);
+});
+
+test('near-miss streak awards bonus and streak callout after 3 fast misses', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 777);
+  sim.startRun();
+  sim.traffic = [];
+
+  let streakCalloutSeen: string | null = null;
+  // Trigger 3 near misses in quick succession
+  for (let k = 0; k < 3; k++) {
+    const car = sim.createTrafficVehicle('sedan', 2, -0.8);
+    car.x = sim.player.x + (0.98 + car.halfWidth + 0.25);
+    car.speedMs = 20;
+    sim.traffic = [car];
+
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    if (ev.streakCallout) {
+      streakCalloutSeen = ev.streakCallout;
+    }
+  }
+
+  assert.equal(streakCalloutSeen, 'TRIPLE THREAT');
+});
+
+test('persistent settings load defaults when empty and restore saved preferences', () => {
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, val: string) => {
+      store.set(key, val);
+    },
+  };
+
+  const defaults = loadSettings(mockStorage);
+  assert.equal(defaults.quality, 'ultra');
+  assert.equal(defaults.timeOfDay, 'midnight');
+  assert.equal(defaults.carColor, 'default');
+  assert.equal(defaults.cameraMode, 'chase');
+  assert.equal(defaults.muted, false);
+  assert.equal(defaults.showFps, false);
+
+  saveSettings(
+    {
+      quality: 'high',
+      timeOfDay: 'sunset',
+      carColor: 'gold',
+      cameraMode: 'hood',
+      muted: true,
+      showFps: true,
+    },
+    mockStorage
+  );
+
+  const reloaded = loadSettings(mockStorage);
+  assert.equal(reloaded.quality, 'high');
+  assert.equal(reloaded.timeOfDay, 'sunset');
+  assert.equal(reloaded.carColor, 'gold');
+  assert.equal(reloaded.cameraMode, 'hood');
+  assert.equal(reloaded.muted, true);
+  assert.equal(reloaded.showFps, true);
+});
+
+test('procedural highway generator returns continuous curvature and zone transitions', () => {
+  const zoneStart = getZoneAtDistance(500);
+  assert.equal(zoneStart.biome, 'metropolis');
+  assert.equal(zoneStart.name, 'Neo-Tokyo Expressway');
+
+  const zoneBridge = getZoneAtDistance(2200);
+  assert.equal(zoneBridge.biome, 'bridge');
+  assert.equal(zoneBridge.name, 'Bayside Suspension Link');
+
+  const zoneTunnel = getZoneAtDistance(4200);
+  assert.equal(zoneTunnel.biome, 'tunnel');
+
+  const curve1 = getHighwayCurvature(100);
+  const curve2 = getHighwayCurvature(100.1);
+  assert.ok(typeof curve1.curvature === 'number');
+  assert.ok(typeof curve1.lateralOffset === 'number');
+  // C2 smoothness: 0.1m difference has minuscule change in offset
+  assert.ok(Math.abs(curve1.lateralOffset - curve2.lateralOffset) < 0.05);
+});
+
+test('returnToTitle purges active run coins and resets player state cleanly', () => {
+  const sim = new RaceSimulation();
+  sim.startRun('phantom_hyperion');
+  sim.coins = [
+    { id: 1, lane: 1, x: -1.85, z: -50, collected: false },
+    { id: 2, lane: 2, x: 1.85, z: -70, collected: false },
+  ];
+  sim.coinsCollectedInRun = 5;
+  assert.equal(sim.coins.length, 2);
+  assert.equal(sim.coinsCollectedInRun, 5);
+
+  sim.returnToTitle();
+  assert.equal(sim.state, 'title');
+  assert.equal(sim.coins.length, 0);
+  assert.equal(sim.coinsCollectedInRun, 0);
+  assert.equal(sim.crashing, false);
+  assert.equal(sim.player.braking, false);
+  assert.equal(sim.player.slipstream, 0);
+  assert.equal(sim.player.slingshotTimer, 0);
+});
+
+test('tactical braking slows player smoothly, tilts pitch forward, and suppresses nitrous', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 3141);
+  sim.startRun();
+  sim.player.speedMs = 280 / 3.6;
+  sim.player.speedKmh = 280;
+
+  for (let i = 0; i < 45; i++) {
+    sim.step(1 / 60, { ...IDLE_INPUT, brakeHeld: true, nitrousHeld: true });
+  }
+
+  assert.equal(sim.player.braking, true);
+  assert.equal(sim.player.nitrousActive, false);
+  assert.ok(sim.player.speedKmh < 165, `Expected brake deceleration below 165 km/h, got ${sim.player.speedKmh}`);
+  assert.ok(sim.player.pitch > 0.01, `Expected forward brake pitch dive, got ${sim.player.pitch}`);
+});
+
+test('slipstream drafting charges behind traffic and triggers slingshot boost on overtake', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 4242);
+  sim.startRun('apex_gtr');
+  sim.player.nitrous = 40;
+  sim.traffic = [];
+
+  const control = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 4242);
+  control.startRun('apex_gtr');
+  control.player.nitrous = 40;
+  control.traffic = [];
+
+  // Place a traffic vehicle 14m directly ahead in the player's lane moving at similar speed
+  const lead = sim.createTrafficVehicle('sedan', 1, -14);
+  lead.x = sim.player.x;
+  lead.speedMs = sim.player.speedMs;
+  sim.traffic = [lead];
+
+  for (let i = 0; i < 48; i++) {
+    lead.z = -14; // keep car ahead in draft pocket
+    sim.step(1 / 60, IDLE_INPUT);
+    control.step(1 / 60, IDLE_INPUT);
+  }
+  assert.ok(sim.player.slipstream >= 0.45, `Expected slipstream >= 0.45, got ${sim.player.slipstream}`);
+  assert.ok(
+    sim.player.nitrous > control.player.nitrous + 2.0,
+    `Expected drafting nitrous (${sim.player.nitrous.toFixed(2)}) to beat non-drafting (${control.player.nitrous.toFixed(2)})`,
+  );
+
+  // Pull lead car to adjacent lane to simulate player pulling out to overtake
+  lead.x = LANE_CENTERS[2];
+  const scoreBefore = sim.score;
+  const ev = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(ev.slingshotTriggered, true);
+  assert.ok(ev.slingshotPoints >= 450);
+  assert.ok(sim.player.slingshotTimer > 1.4);
+  assert.equal(sim.slingshotCount, 1);
+  assert.ok(sim.score > scoreBefore + 450);
+});
+
+test('SPECTRE V12 catalog, purchase flow, and 2x slipstream overcharge perk', () => {
+  assert.ok(CAR_CATALOG.spectre_v12);
+  assert.equal(CAR_CATALOG.spectre_v12.price, 450);
+  assert.equal(CAR_CATALOG.spectre_v12.topSpeedKmh, 422);
+
+  const memory = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memory.set(k, v);
+    },
+  };
+  saveTotalCoins(500, mockStorage);
+  const res = buyCar('spectre_v12', mockStorage);
+  assert.equal(res.success, true);
+  assert.equal(res.coinsRemaining, 50);
+  assert.equal(loadSelectedCar(mockStorage), 'spectre_v12');
+
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 7001);
+  sim.startRun('spectre_v12');
+  const lead = sim.createTrafficVehicle('sports', 1, -14);
+  lead.x = sim.player.x;
+  lead.speedMs = sim.player.speedMs;
+  sim.traffic = [lead];
+
+  // Spectre charges slipstream >= 0.45 in just ~22 frames (~0.36s)
+  for (let i = 0; i < 24; i++) {
+    lead.z = -14;
+    sim.step(1 / 60, IDLE_INPUT);
+  }
+  assert.ok(sim.player.slipstream >= 0.55);
+
+  lead.x = LANE_CENTERS[2];
+  const ev = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(ev.slingshotTriggered, true);
+  assert.ok(sim.player.slingshotTimer > 2.2, 'Expected Spectre V12 extended ~2.4s slingshot');
+});
+
+test('titan vulcan Aegis Shield recharges automatically on 2km checkpoint', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 9090);
+  sim.startRun('titan_vulcan');
+  sim.shieldActive = false;
+  sim.traffic = [];
+
+  // Cross 1km (odd checkpoint): shield should stay recharging
+  sim.distanceMeters = 999.5;
+  const cp1 = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(cp1.checkpointReached, true);
+  assert.equal(cp1.shieldRecharged, false);
+  assert.equal(sim.shieldActive, false);
+
+  // Cross 2km (even checkpoint): shield should recharge!
+  sim.distanceMeters = 1999.5;
+  const cp2 = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(cp2.checkpointReached, true);
+  assert.equal(cp2.shieldRecharged, true);
+  assert.equal(sim.shieldActive, true);
+});
+
+test('deterministic PRNG produces identical runs for identical seeds on APEX GT-R', () => {
+  const runSeeded = () => {
+    const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 123456);
+    sim.startRun('apex_gtr');
+    sim.traffic = [];
+    for (let pass = 0; pass < 8; pass++) {
+      const car = sim.createTrafficVehicle('sedan', 2, -0.8);
+      car.x = sim.player.x + (0.98 + car.halfWidth + 0.25);
+      car.speedMs = 20;
+      sim.traffic = [car];
+      sim.step(1 / 60, IDLE_INPUT);
+    }
+    return { score: Math.round(sim.score), mult: sim.multiplier };
+  };
+
+  const a = runSeeded();
+  const b = runSeeded();
+  assert.deepEqual(a, b);
+});
+
+test('coins never spawn overlapping existing traffic vehicles', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 8181);
+  sim.startRun();
+  sim.coins = [];
+  // Block lanes 0, 1, 2 around z = -240 with long trucks, leaving lane 3 clear
+  sim.traffic = [
+    sim.createTrafficVehicle('truck', 0, -240),
+    sim.createTrafficVehicle('truck', 1, -240),
+    sim.createTrafficVehicle('truck', 2, -240),
+  ];
+
+  const seenCoinIds = new Set<number>();
+  let spawnedCount = 0;
+  for (let i = 0; i < 200; i++) {
+    sim.step(1 / 60, IDLE_INPUT);
+    for (const coin of sim.coins) {
+      if (seenCoinIds.has(coin.id)) continue;
+      seenCoinIds.add(coin.id);
+      spawnedCount++;
+      for (const car of sim.traffic) {
+        if (car.lane === coin.lane || car.targetLane === coin.lane) {
+          assert.ok(
+            Math.abs(car.z - coin.z) >= car.halfLength + 4.0,
+            `Newly spawned coin ${coin.id} overlapped traffic car ${car.id} in lane ${coin.lane}`,
+          );
+        }
+      }
+    }
+  }
+  assert.ok(spawnedCount > 0, 'Expected at least one safe coin line to spawn');
+});

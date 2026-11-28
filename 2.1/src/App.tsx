@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud, type HudDomRefs } from './components/GameHud';
+import { LeaderboardModal } from './components/LeaderboardModal';
+import { GameOverModal, PauseModal } from './components/Modals';
+import { SettingsModal } from './components/SettingsModal';
+import { TitleScreen } from './components/TitleScreen';
+import { MidnightApexEngine, type LiveTelemetryFrame } from './game/engine';
+import {
+  loadBestRecords,
+  loadLeaderboard,
+  loadSelectedCar,
+  loadSettings,
+  loadTotalCoins,
+  loadUnlockedCars,
+} from './game/simulation';
+import type { CameraMode, CarId, HudSnapshot, QualityPreset, TimeOfDay } from './game/types';
+
+function createInitialHud(): HudSnapshot {
+  const settings = loadSettings();
+  return {
+    gameState: 'title',
+    score: 0,
+    multiplier: 1,
+    comboProgress: 0,
+    nearMissChain: 0,
+    apexOverdrive: false,
+    speedKmh: 162,
+    gear: 3,
+    rpm: 0.55,
+    nitrous: 100,
+    nitrousActive: false,
+    braking: false,
+    slipstream: 0,
+    slingshotActive: false,
+    shieldActive: loadSelectedCar() === 'titan_vulcan',
+    cameraMode: settings.cameraMode,
+    quality: settings.quality,
+    muted: settings.muted,
+    showFps: settings.showFps,
+    callout: null,
+    records: loadBestRecords(),
+    lastRun: null,
+    timeOfDay: settings.timeOfDay,
+    carColor: settings.carColor,
+    distanceKm: 0,
+    zoneBanner: null,
+    coins: loadTotalCoins(),
+    runCoins: 0,
+    selectedCar: loadSelectedCar(),
+    unlockedCars: loadUnlockedCars(),
+    checkpointFlash: false,
+  };
+}
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<MidnightApexEngine | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
+
+  // Direct DOM refs for 60Hz HUD telemetry without React reconciliation
+  const scoreEl = useRef<HTMLSpanElement | null>(null);
+  const multiplierEl = useRef<HTMLSpanElement | null>(null);
+  const comboBarEl = useRef<HTMLDivElement | null>(null);
+  const speedEl = useRef<HTMLSpanElement | null>(null);
+  const gearEl = useRef<HTMLSpanElement | null>(null);
+  const nitrousBarEl = useRef<HTMLDivElement | null>(null);
+  const nitrousPctEl = useRef<HTMLSpanElement | null>(null);
+  const slipstreamBarEl = useRef<HTMLDivElement | null>(null);
+  const rpmLedsRef = useRef<HTMLDivElement | null>(null);
+  const radarCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fpsEl = useRef<HTMLSpanElement | null>(null);
+  const distanceEl = useRef<HTMLSpanElement | null>(null);
+  const coinsEl = useRef<HTMLSpanElement | null>(null);
+
+  const hudDomRefs: HudDomRefs = {
+    scoreEl,
+    multiplierEl,
+    comboBarEl,
+    speedEl,
+    gearEl,
+    nitrousBarEl,
+    nitrousPctEl,
+    slipstreamBarEl,
+    rpmLedsRef,
+    radarCanvasRef,
+    fpsEl,
+    distanceEl,
+    coinsEl,
+  };
+
+  const applyLiveTelemetry = useCallback((frame: LiveTelemetryFrame) => {
+    if (scoreEl.current) {
+      scoreEl.current.textContent = Math.round(frame.score).toLocaleString();
+    }
+    if (multiplierEl.current) {
+      multiplierEl.current.textContent = `x${frame.multiplier}`;
+    }
+    if (comboBarEl.current) {
+      comboBarEl.current.style.transform = `scaleX(${Math.max(0, Math.min(1, frame.comboProgress))})`;
+    }
+    if (speedEl.current) {
+      speedEl.current.textContent = String(Math.round(frame.speedKmh));
+    }
+    if (gearEl.current) {
+      gearEl.current.textContent = String(frame.gear);
+    }
+    if (nitrousBarEl.current) {
+      nitrousBarEl.current.style.transform = `scaleX(${Math.max(0, Math.min(1, frame.nitrous / 100))})`;
+    }
+    if (nitrousPctEl.current) {
+      nitrousPctEl.current.textContent = `${Math.round(frame.nitrous)}%`;
+    }
+    if (slipstreamBarEl.current) {
+      const slipVal = frame.slingshotActive ? 1 : Math.max(0, Math.min(1, frame.slipstream));
+      slipstreamBarEl.current.style.transform = `scaleX(${slipVal})`;
+    }
+    if (distanceEl.current) {
+      distanceEl.current.textContent = `${frame.distanceKm.toFixed(2)} km`;
+    }
+    if (coinsEl.current && frame.runCoins !== undefined) {
+      coinsEl.current.textContent = String(frame.runCoins);
+    }
+    if (rpmLedsRef.current) {
+      const litCount = Math.round(frame.rpm * 10);
+      const children = rpmLedsRef.current.children;
+      for (let i = 0; i < children.length; i++) {
+        const el = children[i] as HTMLElement;
+        if (i < litCount) {
+          el.style.backgroundColor =
+            i >= 8 ? '#e11d38' : i >= 6 ? '#f59e0b' : '#38bdf8';
+        } else {
+          el.style.backgroundColor = 'rgba(255,255,255,0.1)';
+        }
+      }
+    }
+
+    // Draw crisp 4-Lane Proximity Radar directly on canvas at 60Hz (zero React overhead)
+    const radar = radarCanvasRef.current;
+    if (radar) {
+      const ctx = radar.getContext('2d');
+      if (ctx) {
+        const w = radar.width;
+        const h = radar.height;
+        ctx.clearRect(0, 0, w, h);
+
+        // Dark asphalt radar field
+        ctx.fillStyle = 'rgba(6, 10, 18, 0.92)';
+        ctx.fillRect(0, 0, w, h);
+
+        // 4-lane dashed dividers & outer edge lines
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        for (let lane = 1; lane < 4; lane++) {
+          const lx = (w * lane) / 4;
+          ctx.beginPath();
+          ctx.moveTo(lx, 2);
+          ctx.lineTo(lx, h - 2);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+        ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+
+        // Coordinate mapping: z in [-175, +16] -> y in [4, h-4]; player at z=0 -> y ≈ h - 16
+        const playerY = h - 16;
+        const mapZToY = (z: number) => playerY + (z / 175) * (playerY - 6);
+        const mapXToPx = (nx: number) => ((nx + 1) * 0.5) * (w - 10) + 5;
+
+        const blinkFlash = (Math.floor(performance.now() / 160) & 1) === 0;
+        for (let i = 0; i < frame.radarBlipCount; i++) {
+          const b = frame.radarBlips[i];
+          const bx = mapXToPx(b.x);
+          const by = mapZToY(b.z);
+          if (by < 2 || by > h - 2) continue;
+
+          if (b.type === 'coin') {
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath();
+            ctx.arc(bx, by, 2.0, 0, Math.PI * 2);
+            ctx.fill();
+            continue;
+          }
+
+          const isTruck = b.type === 'truck';
+          const isMoto = b.type === 'motorcycle';
+          const bw = isTruck ? 10 : isMoto ? 4 : 8;
+          const bh = isTruck ? 16 : isMoto ? 6 : 9;
+          const closeThreat = b.z > -45 && b.z < 6;
+
+          ctx.fillStyle =
+            b.blinkerDir !== 0 && blinkFlash
+              ? '#f59e0b'
+              : closeThreat
+                ? '#fb7185'
+                : '#94a3b8';
+          ctx.fillRect(bx - bw * 0.5, by - bh * 0.5, bw, bh);
+
+          // Lane-change warning chevron pointing toward target lane
+          if (b.blinkerDir !== 0 && blinkFlash) {
+            ctx.fillStyle = '#fbbf24';
+            const dir = b.blinkerDir;
+            const ax = bx + dir * (bw * 0.5 + 4);
+            ctx.beginPath();
+            ctx.moveTo(ax + dir * 3, by);
+            ctx.lineTo(ax - dir * 2, by - 3);
+            ctx.lineTo(ax - dir * 2, by + 3);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+
+        // Player hypercar chevron at bottom
+        const px = mapXToPx(frame.playerNormX);
+        ctx.fillStyle = frame.braking
+          ? '#f43f5e'
+          : frame.slingshotActive
+            ? '#34d399'
+            : frame.nitrousActive
+              ? '#38bdf8'
+              : '#f8fafc';
+        ctx.beginPath();
+        ctx.moveTo(px, playerY - 7);
+        ctx.lineTo(px + 5.5, playerY + 5);
+        ctx.lineTo(px, playerY + 2.5);
+        ctx.lineTo(px - 5.5, playerY + 5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    if (frame.fpsUpdated && fpsEl.current) {
+      fpsEl.current.textContent = `${frame.fps} FPS · ${frame.frameMs.toFixed(1)} ms`;
+    }
+  }, []);
+
+  // Mount Three.js WebGL renderer once in isolated container
+  useEffect(() => {
+    const container = canvasMountRef.current;
+    if (!container) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const autostart = params.get('autostart') === '1';
+
+    const engine = new MidnightApexEngine(
+      container,
+      {
+        onHudState: (snapshot) => {
+          setHud(snapshot);
+        },
+        onLiveTelemetry: applyLiveTelemetry,
+      },
+      autostart,
+    );
+    engineRef.current = engine;
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [applyLiveTelemetry]);
+
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+
+  const handleStart = useCallback(() => engineRef.current?.startGame(), []);
+  const handlePause = useCallback(() => engineRef.current?.pauseGame(), []);
+  const handleResume = useCallback(() => engineRef.current?.resumeGame(), []);
+  const handleTitle = useCallback(() => engineRef.current?.returnToTitle(), []);
+  const handleCycleCamera = useCallback(() => engineRef.current?.cycleCamera(), []);
+  const handleToggleMute = useCallback(() => engineRef.current?.toggleMute(), []);
+  const handleToggleFps = useCallback(() => engineRef.current?.toggleFps(), []);
+  const handleSetQuality = useCallback((q: QualityPreset) => engineRef.current?.setQuality(q), []);
+  const handleSetTimeOfDay = useCallback((t: TimeOfDay) => engineRef.current?.setTimeOfDay(t), []);
+  const handleSetCarColor = useCallback((c: 'default' | 'gold' | 'crimson' | 'white') => engineRef.current?.setCarColor(c), []);
+  const handleSetCameraMode = useCallback((cam: CameraMode) => engineRef.current?.setCameraMode(cam), []);
+  const handleSelectCar = useCallback((carId: CarId) => {
+    engineRef.current?.setSelectedCar(carId);
+  }, []);
+  const handleBuyCar = useCallback((carId: CarId) => {
+    engineRef.current?.buyCar(carId);
+  }, []);
+  const handlePreviewCar = useCallback((carId: CarId | null) => {
+    engineRef.current?.previewCar(carId);
+  }, []);
+  const handleTouchBrake = useCallback((held: boolean) => {
+    engineRef.current?.setTouchBrake(held);
+  }, []);
+  const handleTouchNitrous = useCallback((held: boolean) => {
+    engineRef.current?.setTouchNitrous(held);
+  }, []);
+  const handleOpenSettingsInGame = useCallback(() => {
+    engineRef.current?.pauseGame();
+    setShowSettings(true);
+  }, []);
+
+  return (
+    <main className="relative w-full h-full overflow-hidden bg-[#04060b]">
+      {/* Isolated WebGL viewport mount container */}
+      <div ref={canvasMountRef} className="fixed inset-0 w-full h-full" />
+
+      {hud.gameState === 'title' && (
+        <TitleScreen
+          records={hud.records}
+          muted={hud.muted}
+          coins={hud.coins ?? 0}
+          selectedCar={hud.selectedCar ?? 'apex_gtr'}
+          unlockedCars={hud.unlockedCars ?? ['apex_gtr']}
+          onStart={handleStart}
+          onOpenSettings={() => setShowSettings(true)}
+          onShowLeaderboard={() => setShowLeaderboard(true)}
+          onToggleMute={handleToggleMute}
+          onSelectCar={handleSelectCar}
+          onBuyCar={handleBuyCar}
+          onPreviewCar={handlePreviewCar}
+        />
+      )}
+
+      {hud.gameState === 'playing' && (
+        <GameHud
+          hud={hud}
+          refs={hudDomRefs}
+          onToggleMute={handleToggleMute}
+          onCycleCamera={handleCycleCamera}
+          onOpenSettings={handleOpenSettingsInGame}
+          onPause={handlePause}
+          onTouchBrake={handleTouchBrake}
+          onTouchNitrous={handleTouchNitrous}
+        />
+      )}
+
+      {hud.gameState === 'paused' && (
+        <PauseModal
+          showFps={hud.showFps}
+          onToggleFps={handleToggleFps}
+          onResume={handleResume}
+          onRestart={handleStart}
+          onTitle={handleTitle}
+          onOpenSettings={() => setShowSettings(true)}
+        />
+      )}
+
+      {hud.gameState === 'gameover' && hud.lastRun && (
+        <GameOverModal
+          run={hud.lastRun}
+          records={hud.records}
+          onRestart={handleStart}
+          onTitle={handleTitle}
+          onOpenLeaderboard={() => setShowLeaderboard(true)}
+        />
+      )}
+
+      {/* Top-Level Leaderboard Modal */}
+      {showLeaderboard && (
+        <LeaderboardModal
+          entries={loadLeaderboard()}
+          onClose={() => setShowLeaderboard(false)}
+        />
+      )}
+
+      {/* Top-Level Settings Modal */}
+      {showSettings && (
+        <SettingsModal
+          quality={hud.quality}
+          timeOfDay={hud.timeOfDay}
+          carColor={hud.carColor}
+          cameraMode={hud.cameraMode}
+          muted={hud.muted}
+          showFps={hud.showFps}
+          onSetQuality={handleSetQuality}
+          onSetTimeOfDay={handleSetTimeOfDay}
+          onSetCarColor={handleSetCarColor}
+          onSetCameraMode={handleSetCameraMode}
+          onToggleMute={handleToggleMute}
+          onToggleFps={handleToggleFps}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+    </main>
+  );
+}

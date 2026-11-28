@@ -1,0 +1,139 @@
+export interface RoadCurveSample {
+  curvature: number; // Signed curvature: >0 bends right, <0 bends left
+  offset: number;    // Accumulated lateral displacement
+}
+
+export type HighwayBiome = 'metropolis' | 'bridge' | 'tunnel' | 'industrial' | 'skyline';
+
+export interface HighwayZone {
+  name: string;
+  biome: HighwayBiome;
+  startKm: number;
+  endKm: number;
+  curveFrequency: number;
+  curveAmplitude: number;
+  ambientDescription: string;
+}
+
+export const HIGHWAY_ZONES: HighwayZone[] = [
+  {
+    name: 'Neo-Tokyo Expressway',
+    biome: 'metropolis',
+    startKm: 0,
+    endKm: 1.5,
+    curveFrequency: 0.003,
+    curveAmplitude: 3.5,
+    ambientDescription: 'Skyscraper canyons & glowing neon spires',
+  },
+  {
+    name: 'Bayside Suspension Link',
+    biome: 'bridge',
+    startKm: 1.5,
+    endKm: 3.5,
+    curveFrequency: 0.0018,
+    curveAmplitude: 6.0,
+    ambientDescription: 'Open ocean bay & suspension cable towers',
+  },
+  {
+    name: 'Cyber Underpass Tunnel',
+    biome: 'tunnel',
+    startKm: 3.5,
+    endKm: 5.5,
+    curveFrequency: 0.0045,
+    curveAmplitude: 4.8,
+    ambientDescription: 'Subterranean concrete arches & amber strip lamps',
+  },
+  {
+    name: 'Kanto Industrial Waterfront',
+    biome: 'industrial',
+    startKm: 5.5,
+    endKm: 8.0,
+    curveFrequency: 0.0028,
+    curveAmplitude: 7.2,
+    ambientDescription: 'Heavy cranes, coolant towers & warning beacons',
+  },
+  {
+    name: 'Apex Orbital Skyway',
+    biome: 'skyline',
+    startKm: 8.0,
+    endKm: 9999,
+    curveFrequency: 0.0035,
+    curveAmplitude: 8.5,
+    ambientDescription: 'Elevated stratospheric viaduct & midnight storm',
+  },
+];
+
+/**
+ * Returns the current highway zone at a given distance in meters.
+ */
+export function getZoneAtDistance(distanceMeters: number): HighwayZone {
+  const km = Math.max(0, distanceMeters / 1000);
+  for (const zone of HIGHWAY_ZONES) {
+    if (km >= zone.startKm && km < zone.endKm) {
+      return zone;
+    }
+  }
+  return HIGHWAY_ZONES[HIGHWAY_ZONES.length - 1];
+}
+
+/**
+ * Smoothstep interpolation function with clamped range.
+ */
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Returns smoothly interpolated curve amplitude across zone boundaries
+ * using a 250m transition window to guarantee strict C2 continuity.
+ */
+export function getInterpolatedCurveAmplitude(distanceMeters: number): number {
+  const z = Math.max(0, distanceMeters);
+  let amp = HIGHWAY_ZONES[0].curveAmplitude;
+  for (let i = 0; i < HIGHWAY_ZONES.length - 1; i++) {
+    const boundary = HIGHWAY_ZONES[i].endKm * 1000;
+    // 250m smooth transition window centered on boundary: [boundary - 125, boundary + 125]
+    const t = smoothstep(boundary - 125, boundary + 125, z);
+    amp = amp * (1 - t) + HIGHWAY_ZONES[i + 1].curveAmplitude * t;
+  }
+  return amp;
+}
+
+// Fixed harmonic base frequencies across all zones to completely prevent wave phase jumps
+const BASE_CURVE_FREQ = 0.003;
+const HARMONIC_FREQ_2 = BASE_CURVE_FREQ * 2.3;
+const HARMONIC_FREQ_3 = BASE_CURVE_FREQ * 0.5;
+
+/**
+ * Evaluates highway lateral curvature and offset at a given longitudinal world Z distance.
+ * Procedurally generated using multi-octave harmonic sinusoids with constant base frequencies
+ * and smoothly interpolated amplitude across 250m zone boundaries.
+ * Strictly C2 continuous, completely glitch-free, never abruptly jumps or teleports.
+ */
+export function getHighwayCurvature(distanceMeters: number): {
+  curvature: number;      // Instantaneous curve angle (-1 to 1)
+  lateralOffset: number;  // Shift in meters
+} {
+  const z = Math.max(0, distanceMeters);
+  const a = getInterpolatedCurveAmplitude(z);
+
+  // Multi-frequency smooth curve generator
+  const wave1 = Math.sin(z * BASE_CURVE_FREQ) * a;
+  const wave2 = Math.sin(z * HARMONIC_FREQ_2 + 1.2) * (a * 0.35);
+  const wave3 = Math.cos(z * HARMONIC_FREQ_3 + 2.7) * (a * 0.2);
+
+  const lateralOffset = wave1 + wave2 + wave3;
+
+  // Derivative gives instantaneous roadway heading curvature
+  const dWave1 = Math.cos(z * BASE_CURVE_FREQ) * (a * BASE_CURVE_FREQ);
+  const dWave2 = Math.cos(z * HARMONIC_FREQ_2 + 1.2) * (a * 0.35 * HARMONIC_FREQ_2);
+  const dWave3 = -Math.sin(z * HARMONIC_FREQ_3 + 2.7) * (a * 0.2 * HARMONIC_FREQ_3);
+
+  const curvature = (dWave1 + dWave2 + dWave3) * 15;
+
+  return {
+    curvature,
+    lateralOffset,
+  };
+}

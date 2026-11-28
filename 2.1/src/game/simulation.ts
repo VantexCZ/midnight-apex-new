@@ -1,0 +1,1427 @@
+import { getHighwayCurvature, getZoneAtDistance } from './generator';
+import type {
+  BestRecords,
+  CameraMode,
+  CarId,
+  CarSpec,
+  CoinEntity,
+  GameState,
+  InputIntent,
+  LeaderboardEntry,
+  NearMissEvent,
+  NearMissTier,
+  PlayerState,
+  QualityPreset,
+  RunStats,
+  SimTickEvents,
+  TimeOfDay,
+  TrafficEntity,
+  TrafficVehicleType,
+} from './types';
+
+export const LANE_COUNT = 4;
+export const LANE_WIDTH = 3.7;
+export const ROAD_WIDTH = LANE_COUNT * LANE_WIDTH; // 14.8m
+export const ROAD_HALF_WIDTH = ROAD_WIDTH / 2; // 7.4m
+export const LANE_CENTERS: readonly number[] = [-5.55, -1.85, 1.85, 5.55];
+
+export const PLAYER_HALF_WIDTH = 0.98;
+export const PLAYER_HALF_LENGTH = 2.32;
+export const PLAYER_MAX_X = ROAD_HALF_WIDTH - PLAYER_HALF_WIDTH - 0.08; // 6.34m
+
+export const MAX_MULTIPLIER = 50;
+export const OVERDRIVE_CHAIN_THRESHOLD = 5;
+export const STORAGE_KEY = 'midnight_apex_records_v1';
+export const LEADERBOARD_KEY = 'midnight_apex_leaderboard_v1';
+export const STORAGE_KEY_COINS = 'midnight_apex_coins_v1';
+export const STORAGE_KEY_CARS = 'midnight_apex_unlocked_cars_v1';
+export const STORAGE_KEY_SELECTED_CAR = 'midnight_apex_selected_car_v1';
+export const MAX_LEADERBOARD_ENTRIES = 10;
+export const STORAGE_KEY_SETTINGS = 'midnight_apex_settings_v1';
+
+export interface PersistentSettings {
+  quality: QualityPreset;
+  timeOfDay: TimeOfDay;
+  carColor: 'default' | 'gold' | 'crimson' | 'white';
+  cameraMode: CameraMode;
+  muted: boolean;
+  showFps: boolean;
+}
+
+export const DEFAULT_SETTINGS: PersistentSettings = {
+  quality: 'ultra',
+  timeOfDay: 'midnight',
+  carColor: 'default',
+  cameraMode: 'chase',
+  muted: false,
+  showFps: false,
+};
+
+export function loadSettings(storage?: Pick<Storage, 'getItem'> | null): PersistentSettings {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return { ...DEFAULT_SETTINGS };
+    const raw = store.getItem(STORAGE_KEY_SETTINGS);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    return {
+      quality: parsed.quality === 'smooth' || parsed.quality === 'high' || parsed.quality === 'ultra' ? parsed.quality : DEFAULT_SETTINGS.quality,
+      timeOfDay: parsed.timeOfDay === 'sunset' || parsed.timeOfDay === 'midnight' ? parsed.timeOfDay : DEFAULT_SETTINGS.timeOfDay,
+      carColor: parsed.carColor === 'gold' || parsed.carColor === 'crimson' || parsed.carColor === 'white' || parsed.carColor === 'default' ? parsed.carColor : DEFAULT_SETTINGS.carColor,
+      cameraMode: parsed.cameraMode === 'hood' || parsed.cameraMode === 'bumper' || parsed.cameraMode === 'drone' || parsed.cameraMode === 'chase' ? parsed.cameraMode : DEFAULT_SETTINGS.cameraMode,
+      muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
+      showFps: typeof parsed.showFps === 'boolean' ? parsed.showFps : DEFAULT_SETTINGS.showFps,
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(settings: Partial<PersistentSettings>, storage?: Pick<Storage, 'getItem' | 'setItem'> | null): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    const current = loadSettings(store);
+    const updated = { ...current, ...settings };
+    store.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(updated));
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export const CAR_CATALOG: Record<CarId, CarSpec> = {
+  apex_gtr: {
+    id: 'apex_gtr',
+    name: 'APEX GT-R',
+    subtitle: 'Track-Tuned Prototype',
+    price: 0,
+    topSpeedKmh: 382,
+    handling: 8,
+    acceleration: 8,
+    nitroPower: 8,
+    perkName: 'Apex Momentum',
+    perkDescription: 'Multiplier gains build up 15% faster during near-miss streaks.',
+    perkIcon: '⚡',
+    accentColor: '#38bdf8',
+  },
+  phantom_hyperion: {
+    id: 'phantom_hyperion',
+    name: 'PHANTOM HYPERION',
+    subtitle: 'Cybernetic Low-Drag Wedge',
+    price: 150,
+    topSpeedKmh: 408,
+    handling: 9,
+    acceleration: 9,
+    nitroPower: 9,
+    perkName: 'Magnetic Collector',
+    perkDescription: 'Electro-magnetic field draws in road coins from up to 5.5m away.',
+    perkIcon: '🧲',
+    accentColor: '#c084fc',
+  },
+  titan_vulcan: {
+    id: 'titan_vulcan',
+    name: 'TITAN VULCAN',
+    subtitle: 'Reinforced GT Heavyweight',
+    price: 300,
+    topSpeedKmh: 396,
+    handling: 6,
+    acceleration: 10,
+    nitroPower: 10,
+    perkName: 'Kinetic Aegis & Double Loot',
+    perkDescription: 'Shield absorbs 1 collision (recharges every 2 km) + collects 2x coins per pickup!',
+    perkIcon: '🛡️',
+    accentColor: '#f97316',
+  },
+  spectre_v12: {
+    id: 'spectre_v12',
+    name: 'SPECTRE V12',
+    subtitle: 'Aero-Draft V12 Hypercar',
+    price: 450,
+    topSpeedKmh: 422,
+    handling: 10,
+    acceleration: 9,
+    nitroPower: 9,
+    perkName: 'Slipstream Overcharge',
+    perkDescription: 'Charges aerodynamic slipstream 2x faster & extends Slingshot speed bursts by 50%!',
+    perkIcon: '💨',
+    accentColor: '#10b981',
+  },
+};
+
+export function loadTotalCoins(storage?: Pick<Storage, 'getItem'> | null): number {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return 0;
+    const raw = store.getItem(STORAGE_KEY_COINS);
+    if (!raw) return 0;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveTotalCoins(coins: number, storage?: Pick<Storage, 'setItem'> | null): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    store.setItem(STORAGE_KEY_COINS, String(Math.max(0, Math.round(coins))));
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function addTotalCoins(
+  amount: number,
+  storage?: (Pick<Storage, 'getItem'> & Pick<Storage, 'setItem'>) | null,
+): number {
+  const current = loadTotalCoins(storage);
+  const updated = current + Math.max(0, Math.round(amount));
+  saveTotalCoins(updated, storage);
+  return updated;
+}
+
+export function loadUnlockedCars(storage?: Pick<Storage, 'getItem'> | null): CarId[] {
+  const fallback: CarId[] = ['apex_gtr'];
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return fallback;
+    const raw = store.getItem(STORAGE_KEY_CARS);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as string[];
+    if (!Array.isArray(parsed) || !parsed.includes('apex_gtr')) {
+      return fallback;
+    }
+    return parsed as CarId[];
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveUnlockedCars(cars: CarId[], storage?: Pick<Storage, 'setItem'> | null): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    store.setItem(STORAGE_KEY_CARS, JSON.stringify(cars));
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function loadSelectedCar(storage?: Pick<Storage, 'getItem'> | null): CarId {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return 'apex_gtr';
+    const raw = store.getItem(STORAGE_KEY_SELECTED_CAR);
+    if (
+      raw &&
+      (raw === 'apex_gtr' ||
+        raw === 'phantom_hyperion' ||
+        raw === 'titan_vulcan' ||
+        raw === 'spectre_v12')
+    ) {
+      return raw as CarId;
+    }
+    return 'apex_gtr';
+  } catch {
+    return 'apex_gtr';
+  }
+}
+
+export function saveSelectedCar(carId: CarId, storage?: Pick<Storage, 'setItem'> | null): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    store.setItem(STORAGE_KEY_SELECTED_CAR, carId);
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function buyCar(
+  carId: CarId,
+  storage?: (Pick<Storage, 'getItem'> & Pick<Storage, 'setItem'>) | null,
+): { success: boolean; coinsRemaining: number } {
+  const spec = CAR_CATALOG[carId];
+  if (!spec) return { success: false, coinsRemaining: loadTotalCoins(storage) };
+  const unlocked = loadUnlockedCars(storage);
+  if (unlocked.includes(carId)) {
+    saveSelectedCar(carId, storage);
+    return { success: true, coinsRemaining: loadTotalCoins(storage) };
+  }
+  const total = loadTotalCoins(storage);
+  if (total < spec.price) {
+    return { success: false, coinsRemaining: total };
+  }
+  const remaining = total - spec.price;
+  saveTotalCoins(remaining, storage);
+  unlocked.push(carId);
+  saveUnlockedCars(unlocked, storage);
+  saveSelectedCar(carId, storage);
+  return { success: true, coinsRemaining: remaining };
+}
+
+export interface VehicleSpec {
+  type: TrafficVehicleType;
+  halfWidth: number;
+  halfLength: number;
+  height: number;
+  minSpeedKmh: number;
+  maxSpeedKmh: number;
+  weight: number;
+}
+
+export const VEHICLE_SPECS: Record<TrafficVehicleType, VehicleSpec> = {
+  sedan: {
+    type: 'sedan',
+    halfWidth: 0.94,
+    halfLength: 2.35,
+    height: 1.42,
+    minSpeedKmh: 96,
+    maxSpeedKmh: 126,
+    weight: 0.36,
+  },
+  suv: {
+    type: 'suv',
+    halfWidth: 1.04,
+    halfLength: 2.48,
+    height: 1.76,
+    minSpeedKmh: 92,
+    maxSpeedKmh: 118,
+    weight: 0.27,
+  },
+  sports: {
+    type: 'sports',
+    halfWidth: 0.98,
+    halfLength: 2.28,
+    height: 1.24,
+    minSpeedKmh: 118,
+    maxSpeedKmh: 152,
+    weight: 0.21,
+  },
+  truck: {
+    type: 'truck',
+    halfWidth: 1.22,
+    halfLength: 4.35,
+    height: 2.95,
+    minSpeedKmh: 76,
+    maxSpeedKmh: 96,
+    weight: 0.16,
+  },
+  motorcycle: {
+    type: 'motorcycle',
+    halfWidth: 0.42,
+    halfLength: 1.12,
+    height: 1.18,
+    minSpeedKmh: 128,
+    maxSpeedKmh: 198,
+    weight: 0.08,
+  },
+};
+
+const GEAR_SPEED_THRESHOLDS_KMH = [0, 74, 126, 178, 228, 278, 336, 445];
+
+export function computeGearAndRpm(speedKmh: number): { gear: number; rpm: number } {
+  const clamped = Math.max(0, speedKmh);
+  let gear = 1;
+  for (let i = 1; i < GEAR_SPEED_THRESHOLDS_KMH.length - 1; i++) {
+    if (clamped >= GEAR_SPEED_THRESHOLDS_KMH[i]) {
+      gear = i + 1;
+    }
+  }
+  const low = GEAR_SPEED_THRESHOLDS_KMH[gear - 1];
+  const high = GEAR_SPEED_THRESHOLDS_KMH[gear];
+  const span = Math.max(1, high - low);
+  const raw = (clamped - low) / span;
+  const rpm = Math.max(0.22, Math.min(0.99, 0.28 + raw * 0.71));
+  return { gear, rpm };
+}
+
+export function evaluateNearMissTier(gapMeters: number): {
+  tier: NearMissTier;
+  multBonus: number;
+  basePoints: number;
+  nitrousRefill: number;
+  slowMoDuration: number;
+  brushSparks: boolean;
+} | null {
+  if (gapMeters > 1.55) return null;
+  if (gapMeters <= 0.45) {
+    return {
+      tier: 'INSANE',
+      multBonus: 3,
+      basePoints: 650,
+      nitrousRefill: 28,
+      slowMoDuration: 0.14,
+      brushSparks: gapMeters <= 0.26,
+    };
+  }
+  if (gapMeters <= 0.92) {
+    return {
+      tier: 'RAZOR EDGE',
+      multBonus: 2,
+      basePoints: 380,
+      nitrousRefill: 20,
+      slowMoDuration: 0.1,
+      brushSparks: false,
+    };
+  }
+  return {
+    tier: 'CLOSE CALL',
+    multBonus: 1,
+    basePoints: 200,
+    nitrousRefill: 14,
+    slowMoDuration: 0.065,
+    brushSparks: false,
+  };
+}
+
+export function loadBestRecords(storage?: Pick<Storage, 'getItem'> | null): BestRecords {
+  const fallback: BestRecords = { bestScore: 0, topSpeed: 0, longestChain: 0 };
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return fallback;
+    const raw = store.getItem(STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<BestRecords>;
+    return {
+      bestScore: typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore) ? Math.max(0, Math.round(parsed.bestScore)) : 0,
+      topSpeed: typeof parsed.topSpeed === 'number' && Number.isFinite(parsed.topSpeed) ? Math.max(0, Math.round(parsed.topSpeed)) : 0,
+      longestChain: typeof parsed.longestChain === 'number' && Number.isFinite(parsed.longestChain) ? Math.max(0, Math.round(parsed.longestChain)) : 0,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveBestRecords(
+  records: BestRecords,
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    store.setItem(STORAGE_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
+
+export function loadLeaderboard(storage?: Pick<Storage, 'getItem'> | null): LeaderboardEntry[] {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return [];
+    const raw = store.getItem(LEADERBOARD_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as LeaderboardEntry[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((e) => typeof e === 'object' && e !== null && typeof e.score === 'number')
+      .sort((a, b) => b.score - a.score)
+      .slice(0, MAX_LEADERBOARD_ENTRIES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLeaderboard(
+  entries: LeaderboardEntry[],
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    if (!store) return;
+    store.setItem(LEADERBOARD_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function addLeaderboardEntry(run: RunStats): LeaderboardEntry[] {
+  const existing = loadLeaderboard();
+  const entry: LeaderboardEntry = {
+    score: run.score,
+    topSpeed: run.topSpeed,
+    longestChain: run.longestChain,
+    distanceKm: run.distanceKm,
+    nearMissCount: run.nearMissCount,
+    maxMultiplier: run.maxMultiplier,
+    date: new Date().toISOString(),
+  };
+  const updated = [...existing, entry]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_LEADERBOARD_ENTRIES);
+  saveLeaderboard(updated);
+  return updated;
+}
+
+export function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+export function damp(current: number, target: number, lambda: number, dt: number): number {
+  return current + (target - current) * (1 - Math.exp(-lambda * dt));
+}
+
+export class RaceSimulation {
+  public state: GameState = 'title';
+  public player: PlayerState;
+  public traffic: TrafficEntity[] = [];
+  public coins: CoinEntity[] = [];
+  public coinsCollectedInRun = 0;
+  public selectedCar: CarId = loadSelectedCar();
+  public shieldActive = false;
+  private coinSpawnTimer = 0;
+  private nextCoinId = 1;
+
+  public score = 0;
+  public multiplier = 1;
+  public maxMultiplier = 1;
+  public comboTimer = 0; // 0..1 normalized
+  public nearMissChain = 0;
+  public longestChain = 0;
+  public nearMissCount = 0;
+  public topSpeedKmh = 0;
+  public distanceMeters = 0;
+  public elapsedPlayTime = 0;
+  public apexOverdrive = false;
+  public overdriveIntensity = 0; // 0..1 smoothed for visuals
+  public timeScale = 1;
+  public slowMoTimer = 0;
+  public slowMoTarget = 1;
+  public crashing = false;
+  public crashTimer = 0;
+  public cameraTrauma = 0;
+  public records: BestRecords;
+  public lastRun: RunStats | null = null;
+
+  public checkpointCount = 0;
+  public slingshotCount = 0;
+  private nextCheckpointMeters = 1000;
+  private nearMissStreakTimes: number[] = []; // timestamps (elapsedPlayTime) of recent near-misses
+  private draftingCarId: number | null = null;
+
+  private nextEntityId = 1;
+  private nextEventId = 1;
+  private spawnCooldown = 0;
+  private rngState = 133791;
+  private wasNitrousActive = false;
+
+  constructor(records?: BestRecords, seed = 420719) {
+    this.records = records ?? loadBestRecords();
+    this.rngState = seed >>> 0 || 1;
+    this.player = this.createInitialPlayer();
+    this.seedTitleTraffic();
+  }
+
+  private rand(): number {
+    // Mulberry32 deterministic PRNG
+    this.rngState = (this.rngState + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(this.rngState ^ (this.rngState >>> 15), 1 | this.rngState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  private createInitialPlayer(): PlayerState {
+    const startSpeedKmh = 162;
+    const { gear, rpm } = computeGearAndRpm(startSpeedKmh);
+    return {
+      x: LANE_CENTERS[1], // Open interior-left lane
+      vx: 0,
+      z: 0,
+      speedMs: startSpeedKmh / 3.6,
+      speedKmh: startSpeedKmh,
+      roll: 0,
+      yaw: 0,
+      pitch: 0,
+      gear,
+      rpm,
+      nitrous: 100,
+      nitrousActive: false,
+      braking: false,
+      slipstream: 0,
+      slingshotTimer: 0,
+      scrapingSide: 0,
+      backfireTimer: 0,
+      crashSpinVel: 0,
+      crashYaw: 0,
+      crashVx: 0,
+    };
+  }
+
+  public seedTitleTraffic(): void {
+    this.traffic = [];
+    // Populate scenic traffic in lanes 0, 2, 3 so lane 1 (player) is clear and dramatic
+    const preset: Array<{ lane: number; z: number; type: TrafficVehicleType }> = [
+      { lane: 2, z: -48, type: 'sports' },
+      { lane: 0, z: -76, type: 'sedan' },
+      { lane: 3, z: -112, type: 'suv' },
+      { lane: 0, z: -158, type: 'truck' },
+      { lane: 2, z: -195, type: 'sedan' },
+      { lane: 3, z: -245, type: 'sports' },
+    ];
+    for (const item of preset) {
+      this.traffic.push(this.createTrafficVehicle(item.type, item.lane, item.z));
+    }
+  }
+
+  public startRun(carId?: CarId): void {
+    this.state = 'playing';
+    this.player = this.createInitialPlayer();
+    this.score = 0;
+    this.multiplier = 1;
+    this.maxMultiplier = 1;
+    this.comboTimer = 0;
+    this.nearMissChain = 0;
+    this.longestChain = 0;
+    this.nearMissCount = 0;
+    this.topSpeedKmh = Math.round(this.player.speedKmh);
+    this.distanceMeters = 0;
+    this.elapsedPlayTime = 0;
+    this.apexOverdrive = false;
+    this.overdriveIntensity = 0;
+    this.timeScale = 1;
+    this.slowMoTimer = 0;
+    this.slowMoTarget = 1;
+    this.crashing = false;
+    this.crashTimer = 0;
+    this.cameraTrauma = 0;
+    this.wasNitrousActive = false;
+    this.lastRun = null;
+    this.spawnCooldown = 0.65;
+    this.coins = [];
+    this.coinsCollectedInRun = 0;
+    this.selectedCar = carId ?? loadSelectedCar();
+    this.shieldActive = this.selectedCar === 'titan_vulcan';
+    this.coinSpawnTimer = 0.8;
+    this.checkpointCount = 0;
+    this.slingshotCount = 0;
+    this.nextCheckpointMeters = 1000;
+    this.nearMissStreakTimes = [];
+    this.draftingCarId = null;
+
+    // Seed an inviting opening traffic pack: lane 1 is completely open for >5 seconds without input!
+    this.traffic = [];
+    const openingPack: Array<{ lane: number; z: number; type: TrafficVehicleType }> = [
+      { lane: 2, z: -82, type: 'sports' },
+      { lane: 0, z: -112, type: 'sedan' },
+      { lane: 3, z: -148, type: 'suv' },
+      { lane: 0, z: -190, type: 'truck' },
+      { lane: 2, z: -225, type: 'sedan' },
+      { lane: 3, z: -268, type: 'sports' },
+    ];
+    for (const item of openingPack) {
+      this.traffic.push(this.createTrafficVehicle(item.type, item.lane, item.z));
+    }
+  }
+
+  public pause(): void {
+    if (this.state === 'playing' && !this.crashing) {
+      this.state = 'paused';
+    }
+  }
+
+  public resume(): void {
+    if (this.state === 'paused') {
+      this.state = 'playing';
+    }
+  }
+
+  public returnToTitle(): void {
+    this.state = 'title';
+    this.crashing = false;
+    this.crashTimer = 0;
+    this.timeScale = 1;
+    this.apexOverdrive = false;
+    this.overdriveIntensity = 0;
+    this.coins = [];
+    this.coinsCollectedInRun = 0;
+    this.draftingCarId = null;
+    this.player = this.createInitialPlayer();
+    this.seedTitleTraffic();
+  }
+
+  public createTrafficVehicle(
+    type: TrafficVehicleType,
+    lane: number,
+    z: number,
+  ): TrafficEntity {
+    const spec = VEHICLE_SPECS[type];
+    const speedKmh =
+      spec.minSpeedKmh + this.rand() * (spec.maxSpeedKmh - spec.minSpeedKmh);
+    return {
+      id: this.nextEntityId++,
+      type,
+      lane,
+      targetLane: lane,
+      x: LANE_CENTERS[lane],
+      z,
+      speedMs: speedKmh / 3.6,
+      halfWidth: spec.halfWidth,
+      halfLength: spec.halfLength,
+      height: spec.height,
+      colorIndex: Math.floor(this.rand() * 8),
+      nearMissed: false,
+      laneChangeTimer: 1.6 + this.rand() * 3.8,
+      blinkerDir: 0,
+      blinkerTime: 0,
+      crashed: false,
+      crashVx: 0,
+      crashVz: 0,
+      crashSpin: 0,
+      yaw: 0,
+    };
+  }
+
+  public pickRandomVehicleType(): TrafficVehicleType {
+    const r = this.rand();
+    let acc = 0;
+    const types: TrafficVehicleType[] = ['sedan', 'suv', 'sports', 'truck', 'motorcycle'];
+    for (const t of types) {
+      acc += VEHICLE_SPECS[t].weight;
+      if (r <= acc) return t;
+    }
+    return 'sedan';
+  }
+
+  public canSpawnInLane(lane: number, spawnZ: number, halfLength: number): boolean {
+    // 1. Check same-lane clearance
+    for (const car of this.traffic) {
+      if (car.lane === lane || car.targetLane === lane) {
+        const minGap = halfLength + car.halfLength + 18;
+        if (Math.abs(car.z - spawnZ) < minGap) {
+          return false;
+        }
+      }
+    }
+
+    // 2. Guarantee at least 1 completely passable lane across any 26m longitudinal window
+    const occupiedLanes = new Set<number>([lane]);
+    for (const car of this.traffic) {
+      if (Math.abs(car.z - spawnZ) < 26) {
+        occupiedLanes.add(car.lane);
+        occupiedLanes.add(car.targetLane);
+      }
+    }
+    return occupiedLanes.size < LANE_COUNT;
+  }
+
+  private trySpawnTraffic(safePlayerLaneOnly = false): void {
+    const spawnZ = -290 - this.rand() * 45;
+    const type = this.pickRandomVehicleType();
+    const spec = VEHICLE_SPECS[type];
+
+    // Try lanes in shuffled order
+    const lanes = [0, 1, 2, 3];
+    for (let i = lanes.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rand() * (i + 1));
+      const tmp = lanes[i];
+      lanes[i] = lanes[j];
+      lanes[j] = tmp;
+    }
+
+    for (const lane of lanes) {
+      if (safePlayerLaneOnly && lane === 1) continue;
+      if (this.canSpawnInLane(lane, spawnZ, spec.halfLength)) {
+        const entity = this.createTrafficVehicle(type, lane, spawnZ);
+        // Scale traffic speed up slightly in Apex Overdrive / deep runs
+        const speedBoost = 1 + Math.min(0.24, this.elapsedPlayTime * 0.002) + (this.apexOverdrive ? 0.08 : 0);
+        entity.speedMs *= speedBoost;
+        this.traffic.push(entity);
+        return;
+      }
+    }
+  }
+
+  public step(rawDt: number, input: InputIntent): SimTickEvents {
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+    const events: SimTickEvents = {
+      nearMisses: [],
+      gearShift: null,
+      backfirePop: false,
+      scrapeIntensity: 0,
+      scrapeSide: 0,
+      crashTriggered: false,
+      crashPoint: null,
+      gameOverTriggered: false,
+      coinsCollectedCount: 0,
+      shieldAbsorbed: false,
+      shieldRecharged: false,
+      slingshotTriggered: false,
+      slingshotPoints: 0,
+      checkpointReached: false,
+      streakCallout: null,
+    };
+
+    if (this.state === 'paused' || this.state === 'gameover') {
+      return events;
+    }
+
+    // Smooth camera trauma decay in real time
+    this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.65);
+
+    // Smooth overdrive intensity transition
+    this.overdriveIntensity = damp(
+      this.overdriveIntensity,
+      this.apexOverdrive ? 1 : 0,
+      4.5,
+      dt,
+    );
+
+    if (this.state === 'title') {
+      this.stepTitleCruise(dt);
+      return events;
+    }
+
+    // Active play or slow-motion crash beat
+    if (this.crashing) {
+      this.crashTimer -= dt;
+      this.timeScale = damp(this.timeScale, 0.16, 12, dt);
+      const simDt = dt * this.timeScale;
+
+      this.player.speedMs = Math.max(12, this.player.speedMs * Math.exp(-2.8 * simDt));
+      this.player.speedKmh = this.player.speedMs * 3.6;
+      this.player.x = clamp(this.player.x + this.player.crashVx * simDt, -PLAYER_MAX_X, PLAYER_MAX_X);
+      this.player.crashYaw += this.player.crashSpinVel * simDt;
+      this.player.yaw = this.player.crashYaw;
+      this.player.roll = damp(this.player.roll, 0.22 * Math.sign(this.player.crashSpinVel || 1), 6, dt);
+
+      this.advanceTraffic(simDt, dt, false);
+
+      if (this.crashTimer <= 0) {
+        this.finalizeGameOver();
+        events.gameOverTriggered = true;
+      }
+      return events;
+    }
+
+    // Slow-mo near-miss micro-hitstop / impact feel
+    if (this.slowMoTimer > 0) {
+      this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
+      this.timeScale = damp(this.timeScale, this.slowMoTarget, 24, dt);
+    } else {
+      this.timeScale = damp(this.timeScale, 1, 14, dt);
+    }
+
+    const simDt = dt * this.timeScale;
+    this.elapsedPlayTime += simDt;
+
+    const carSpec = CAR_CATALOG[this.selectedCar] ?? CAR_CATALOG.apex_gtr;
+    const handlingScale = carSpec.handling / 8; // baseline 8 -> 1.0, 6 -> 0.75, 9 -> 1.125, 10 -> 1.25
+    const accelScale = carSpec.acceleration / 8;
+    const nitroScale = carSpec.nitroPower / 8;
+    const isSpectre = this.selectedCar === 'spectre_v12';
+
+    // 1. Tactical Braking, Slipstream Drafting, Nitrous & Forward Acceleration
+    const isBraking = Boolean(input.brakeHeld);
+    this.player.braking = isBraking;
+
+    // Aerodynamic Slipstream detection (trailing behind a car in the same lateral corridor)
+    let draftCandidate: TrafficEntity | null = null;
+    if (!isBraking && this.player.speedKmh >= 135) {
+      let closestDist = 34;
+      for (const car of this.traffic) {
+        if (car.crashed) continue;
+        // Negative z is ahead of the player
+        const longitudinalGap = -car.z - (PLAYER_HALF_LENGTH + car.halfLength);
+        if (longitudinalGap > 1.2 && longitudinalGap < closestDist) {
+          const lateralDiff = Math.abs(this.player.x - car.x);
+          if (lateralDiff < car.halfWidth + 0.42) {
+            closestDist = longitudinalGap;
+            draftCandidate = car;
+          }
+        }
+      }
+    }
+
+    if (draftCandidate) {
+      const chargeRate = isSpectre ? 1.55 : 0.85;
+      this.player.slipstream = Math.min(1, this.player.slipstream + chargeRate * simDt);
+      this.draftingCarId = draftCandidate.id;
+    } else {
+      // Trigger SLIPSTREAM SLINGSHOT when pulling out after sufficient draft charge
+      if (this.draftingCarId !== null && this.player.slipstream >= 0.45 && !isBraking) {
+        const slingshotDuration = isSpectre ? 2.4 : 1.6;
+        this.player.slingshotTimer = Math.max(this.player.slingshotTimer, slingshotDuration);
+        this.player.nitrous = Math.min(100, this.player.nitrous + 15);
+        const bonusPoints = Math.round(450 * this.multiplier * (this.apexOverdrive ? 1.5 : 1));
+        this.score += bonusPoints;
+        this.slingshotCount += 1;
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.14);
+        events.slingshotTriggered = true;
+        events.slingshotPoints = bonusPoints;
+      }
+      this.draftingCarId = null;
+      this.player.slipstream = Math.max(0, this.player.slipstream - 1.45 * simDt);
+    }
+
+    if (this.player.slingshotTimer > 0) {
+      this.player.slingshotTimer = Math.max(0, this.player.slingshotTimer - simDt);
+    }
+
+    const canBoost =
+      !isBraking &&
+      input.nitrousHeld &&
+      this.player.nitrous > (this.wasNitrousActive ? 0.5 : 6);
+    this.player.nitrousActive = canBoost;
+
+    if (canBoost) {
+      this.player.nitrous = Math.max(0, this.player.nitrous - 24 * simDt);
+    } else {
+      // Passive steady recharge (faster at high speed / overdrive / drafting)
+      const regenRate = this.apexOverdrive ? 7.5 : 4.8;
+      const passiveRegen = 2.0; // +2% per second when not using nitrous
+      const draftRegen = this.player.slipstream > 0.15 ? 11.0 * this.player.slipstream : 0;
+      this.player.nitrous = Math.min(
+        100,
+        this.player.nitrous + (regenRate + passiveRegen + draftRegen) * simDt,
+      );
+    }
+
+    // Detect nitrous lift-off for exhaust backfire crackle
+    if (this.wasNitrousActive && !canBoost && this.player.speedKmh > 210) {
+      this.player.backfireTimer = 0.26;
+      events.backfirePop = true;
+    }
+    this.wasNitrousActive = canBoost;
+
+    if (this.player.backfireTimer > 0) {
+      this.player.backfireTimer = Math.max(0, this.player.backfireTimer - dt);
+    }
+
+    // Target speed ramps progressively with play time, overdrive, drafting & slingshot
+    const progressionBonusKmh = Math.min(48, this.elapsedPlayTime * 0.72);
+    const overdriveBonusKmh = this.apexOverdrive ? 24 : 0;
+    const draftPullKmh = this.player.slipstream > 0.15 ? 14 * this.player.slipstream : 0;
+    const slingshotBonusKmh = this.player.slingshotTimer > 0 ? 36 : 0;
+    const baseTargetKmh =
+      (232 + progressionBonusKmh + overdriveBonusKmh) * (carSpec.topSpeedKmh / 382) +
+      draftPullKmh +
+      slingshotBonusKmh;
+    const boostBonusKmh = 88 * nitroScale;
+    const maxCeilingKmh =
+      carSpec.topSpeedKmh + (this.apexOverdrive ? 18 : 6) + (this.player.slingshotTimer > 0 ? 18 : 0);
+
+    let targetSpeedKmh: number;
+    let accelLambda: number;
+    if (isBraking) {
+      // Tactical braking: drop smoothly to a controlled 108 km/h cruise floor for gap threading
+      targetSpeedKmh = 108;
+      accelLambda = 3.4;
+    } else {
+      targetSpeedKmh = canBoost
+        ? Math.min(maxCeilingKmh, baseTargetKmh + boostBonusKmh)
+        : Math.min(maxCeilingKmh, baseTargetKmh);
+      accelLambda =
+        (canBoost || this.player.slingshotTimer > 0
+          ? 2.45 * nitroScale
+          : this.player.speedMs < targetSpeedKmh / 3.6
+            ? 0.62
+            : 1.15) * accelScale;
+    }
+
+    const targetSpeedMs = targetSpeedKmh / 3.6;
+    this.player.speedMs = damp(this.player.speedMs, targetSpeedMs, accelLambda, simDt);
+    this.player.speedKmh = this.player.speedMs * 3.6;
+
+    // Update top speed
+    if (this.player.speedKmh > this.topSpeedKmh) {
+      this.topSpeedKmh = this.player.speedKmh;
+    }
+
+    // Gearbox & RPM
+    const prevGear = this.player.gear;
+    const { gear, rpm } = computeGearAndRpm(this.player.speedKmh);
+    this.player.gear = gear;
+    this.player.rpm = rpm;
+    if (gear > prevGear) {
+      events.gearShift = 'up';
+      if (canBoost || this.apexOverdrive) {
+        this.player.backfireTimer = 0.18;
+        events.backfirePop = true;
+      }
+    } else if (gear < prevGear) {
+      events.gearShift = 'down';
+    }
+
+    // 2. Lateral steering with realistic weight transfer & subtle drift physics
+    const prevX = this.player.x;
+    const steerKeyAxis = (input.steerRight ? 1 : 0) - (input.steerLeft ? 1 : 0);
+
+    if (steerKeyAxis !== 0) {
+      const maxLatSpeed = (12.2 + (this.player.speedKmh - 160) * 0.012) * handlingScale;
+      const desiredVx = steerKeyAxis * maxLatSpeed;
+      this.player.vx = damp(this.player.vx, desiredVx, 14.5 * handlingScale, simDt);
+    } else if (input.useMouseSteering && input.mouseTargetX !== null) {
+      const targetX = clamp(input.mouseTargetX, -PLAYER_MAX_X, PLAYER_MAX_X);
+      const diff = targetX - this.player.x;
+      const desiredVx = clamp(diff * 8.6 * handlingScale, -15.5 * handlingScale, 15.5 * handlingScale);
+      this.player.vx = damp(this.player.vx, desiredVx, 16.0 * handlingScale, simDt);
+    } else {
+      this.player.vx = damp(this.player.vx, 0, 12.5, simDt);
+    }
+
+    this.player.x += this.player.vx * simDt;
+
+    // Guardrail contact & spark scrape
+    this.player.scrapingSide = 0;
+    if (this.player.x <= -PLAYER_MAX_X) {
+      this.player.x = -PLAYER_MAX_X;
+      if (this.player.vx < -0.5) {
+        this.player.vx *= -0.15;
+      }
+      this.player.scrapingSide = -1;
+    } else if (this.player.x >= PLAYER_MAX_X) {
+      this.player.x = PLAYER_MAX_X;
+      if (this.player.vx > 0.5) {
+        this.player.vx *= -0.15;
+      }
+      this.player.scrapingSide = 1;
+    }
+
+    if (this.player.scrapingSide !== 0 && this.player.speedKmh > 90) {
+      this.player.speedMs = Math.max(36, this.player.speedMs - 8.5 * simDt);
+      this.player.speedKmh = this.player.speedMs * 3.6;
+      events.scrapeIntensity = clamp((this.player.speedKmh - 80) / 220, 0.25, 1);
+      events.scrapeSide = this.player.scrapingSide;
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + dt * 0.7);
+    }
+
+    const actualVx = (this.player.x - prevX) / Math.max(simDt, 0.0001);
+    const curveInfo = getHighwayCurvature(this.distanceMeters);
+    // Subtle lateral centrifugal drift force from highway curves
+    this.player.x = clamp(
+      this.player.x - curveInfo.curvature * 0.016 * (this.player.speedMs / 60) * simDt,
+      -PLAYER_MAX_X,
+      PLAYER_MAX_X,
+    );
+    const targetYaw = clamp(-actualVx * 0.0155 - curveInfo.curvature * 0.022, -0.22, 0.22);
+    const targetRoll = clamp(-actualVx * 0.0115 - curveInfo.curvature * 0.014, -0.14, 0.14);
+    const targetPitch = isBraking ? 0.024 : canBoost || this.player.slingshotTimer > 0 ? -0.024 : 0;
+
+    this.player.yaw = damp(this.player.yaw, targetYaw, 12, simDt);
+    this.player.roll = damp(this.player.roll, targetRoll, 11, simDt);
+    this.player.pitch = damp(this.player.pitch, targetPitch, 9, simDt);
+
+    // 3. Distance & passive speed scoring
+    const dz = this.player.speedMs * simDt;
+    this.distanceMeters += dz;
+    const speedFactor = this.player.speedKmh / 100;
+    const boostMult = canBoost ? 2.0 : this.player.slingshotTimer > 0 ? 1.5 : 1.0;
+    const overdriveMult = this.apexOverdrive ? 1.5 : 1.0;
+    this.score += dz * 2.2 * speedFactor * this.multiplier * boostMult * overdriveMult;
+
+    // Checkpoint: every 1km award 500 points + 10 coins (and recharge Titan Vulcan Aegis Shield every 2km)
+    if (this.distanceMeters >= this.nextCheckpointMeters) {
+      this.nextCheckpointMeters += 1000;
+      this.checkpointCount += 1;
+      this.score += 500;
+      this.coinsCollectedInRun += 10;
+      events.checkpointReached = true;
+      if (
+        this.selectedCar === 'titan_vulcan' &&
+        !this.shieldActive &&
+        this.checkpointCount % 2 === 0
+      ) {
+        this.shieldActive = true;
+        events.shieldRecharged = true;
+      }
+    }
+
+    // 4. Adrenaline Combo Timer decay
+    if (this.comboTimer > 0) {
+      // APEX GT-R perk: 15% slower combo timer decay
+      const comboPerkMult = this.selectedCar === 'apex_gtr' ? 1.15 : 1.0;
+      const drainSeconds = Math.max(3.1, (4.9 - this.multiplier * 0.035) * comboPerkMult);
+      this.comboTimer = Math.max(0, this.comboTimer - simDt / drainSeconds);
+      if (this.comboTimer === 0) {
+        this.multiplier = 1;
+        this.nearMissChain = 0;
+        this.apexOverdrive = false;
+      }
+    }
+
+    // 5. Advance traffic & spawn new vehicles
+    this.advanceTraffic(simDt, dt, true);
+    this.advanceCoins(simDt, events);
+
+    this.spawnCooldown -= simDt;
+    const densityFactor = Math.min(1, this.elapsedPlayTime / 75);
+    // Traffic density scaling: more vehicles and faster spawns as distance increases
+    const distKm = this.distanceMeters / 1000;
+    const distanceDensityBonus = distKm >= 5 ? 4 : distKm >= 2 ? 2 : 0;
+    const targetTrafficCount = Math.min(20, Math.round(7 + densityFactor * 6 + distanceDensityBonus + (this.apexOverdrive ? 2 : 0)));
+    const distanceSpawnBonus = distKm >= 5 ? 0.18 : distKm >= 2 ? 0.09 : 0;
+    if (this.spawnCooldown <= 0 && this.traffic.length < targetTrafficCount) {
+      this.trySpawnTraffic(this.elapsedPlayTime < 3.0);
+      const minInterval = Math.max(0.22, 0.88 - densityFactor * 0.42 - distanceSpawnBonus - (this.apexOverdrive ? 0.08 : 0));
+      this.spawnCooldown = minInterval * (0.75 + this.rand() * 0.5);
+    }
+
+    // 6. Collision & Near-Miss detection
+    for (const car of this.traffic) {
+      if (car.crashed) continue;
+
+      const dx = Math.abs(this.player.x - car.x);
+      const dzDist = Math.abs(car.z - this.player.z);
+
+      // Forgiving motorsport hitbox
+      const hitHalfW = (PLAYER_HALF_WIDTH + car.halfWidth) * 0.85;
+      const hitHalfL = (PLAYER_HALF_LENGTH + car.halfLength) * 0.86;
+
+      if (dx < hitHalfW && dzDist < hitHalfL) {
+        this.triggerCollision(car, events);
+        break;
+      }
+
+      // Near-miss triggers when passing alongside/just past the traffic vehicle
+      const passWindowZ = PLAYER_HALF_LENGTH + car.halfLength + 1.4;
+      if (!car.nearMissed && car.z > -passWindowZ * 0.25 && car.z < passWindowZ + 4.5) {
+        const edgeGap = dx - (PLAYER_HALF_WIDTH + car.halfWidth);
+        if (edgeGap >= -0.25 && this.player.speedKmh >= 135) {
+          const result = evaluateNearMissTier(Math.max(0, edgeGap));
+          if (result) {
+            car.nearMissed = true;
+            this.nearMissCount += 1;
+            this.nearMissChain += 1;
+            if (this.nearMissChain > this.longestChain) {
+              this.longestChain = this.nearMissChain;
+            }
+            // APEX GT-R perk: +15% multiplier build up (deterministic PRNG for reproducible tests)
+            const multAdd = this.selectedCar === 'apex_gtr' && this.rand() < 0.15 ? result.multBonus + 1 : result.multBonus;
+            this.multiplier = Math.min(MAX_MULTIPLIER, this.multiplier + multAdd);
+            if (this.multiplier > this.maxMultiplier) {
+              this.maxMultiplier = this.multiplier;
+            }
+            this.comboTimer = 1.0;
+
+            const wasOverdrive = this.apexOverdrive;
+            if (this.nearMissChain >= OVERDRIVE_CHAIN_THRESHOLD) {
+              this.apexOverdrive = true;
+            }
+            const overdriveJustActivated = !wasOverdrive && this.apexOverdrive;
+
+            const points = Math.round(
+              result.basePoints *
+                this.multiplier *
+                (canBoost ? 2 : 1) *
+                (this.apexOverdrive ? 1.5 : 1),
+            );
+            this.score += points;
+            this.player.nitrous = Math.min(100, this.player.nitrous + result.nitrousRefill);
+
+            // Micro slow-motion impact pulse + tactile camera jolt
+            this.slowMoTimer = Math.max(this.slowMoTimer, result.slowMoDuration);
+            this.slowMoTarget = result.tier === 'INSANE' ? 0.42 : result.tier === 'RAZOR EDGE' ? 0.56 : 0.72;
+            this.cameraTrauma = Math.min(
+              1,
+              this.cameraTrauma + (result.tier === 'INSANE' ? 0.36 : result.tier === 'RAZOR EDGE' ? 0.22 : 0.12),
+            );
+
+            const side: -1 | 1 = car.x < this.player.x ? -1 : 1;
+            const nmEvent: NearMissEvent = {
+              id: this.nextEventId++,
+              tier: result.tier,
+              points,
+              multiplier: this.multiplier,
+              side,
+              gap: Math.max(0, edgeGap),
+              overdriveJustActivated,
+              brushSparks: result.brushSparks,
+              worldX: (this.player.x + car.x) * 0.5,
+              worldZ: car.z,
+            };
+            events.nearMisses.push(nmEvent);
+
+            // Near-miss streak: 3+ within 4 seconds → TRIPLE THREAT callout
+            const now = this.elapsedPlayTime;
+            this.nearMissStreakTimes.push(now);
+            // Drop events older than 4 seconds
+            this.nearMissStreakTimes = this.nearMissStreakTimes.filter((t) => now - t <= 4.0);
+            if (this.nearMissStreakTimes.length >= 3) {
+              const callout = this.nearMissStreakTimes.length >= 5
+                ? 'UNSTOPPABLE'
+                : this.nearMissStreakTimes.length >= 4
+                  ? 'QUAD THREAT'
+                  : 'TRIPLE THREAT';
+              events.streakCallout = callout;
+              this.score += 1000;
+              // Clear so we don't re-trigger until 3 more accumulate
+              this.nearMissStreakTimes = [];
+            }
+          }
+        }
+      }
+    }
+
+    return events;
+  }
+
+  private stepTitleCruise(dt: number): void {
+    const cruiseKmh = 188;
+    this.player.speedMs = damp(this.player.speedMs, cruiseKmh / 3.6, 2.0, dt);
+    this.player.speedKmh = this.player.speedMs * 3.6;
+    const { gear, rpm } = computeGearAndRpm(this.player.speedKmh);
+    this.player.gear = gear;
+    this.player.rpm = rpm;
+    this.distanceMeters += this.player.speedMs * dt;
+
+    // Gentle weaving showcase inside lane 1
+    const targetX = LANE_CENTERS[1] + Math.sin(this.distanceMeters * 0.012) * 0.45;
+    const prevX = this.player.x;
+    this.player.x = damp(this.player.x, targetX, 3.0, dt);
+    const vx = (this.player.x - prevX) / Math.max(dt, 0.0001);
+    this.player.yaw = damp(this.player.yaw, -vx * 0.012, 6, dt);
+    this.player.roll = damp(this.player.roll, -vx * 0.008, 6, dt);
+
+    this.advanceTraffic(dt, dt, false);
+    this.spawnCooldown -= dt;
+    if (this.spawnCooldown <= 0 && this.traffic.length < 7) {
+      this.trySpawnTraffic(true);
+      this.spawnCooldown = 1.1;
+    }
+  }
+
+  private advanceTraffic(simDt: number, realDt: number, allowLaneChange: boolean): void {
+    for (let i = this.traffic.length - 1; i >= 0; i--) {
+      const car = this.traffic[i];
+      if (car.crashed) {
+        car.x = clamp(car.x + car.crashVx * simDt, -ROAD_HALF_WIDTH + 0.8, ROAD_HALF_WIDTH - 0.8);
+        car.z += (this.player.speedMs - car.speedMs + car.crashVz) * simDt;
+        car.yaw += car.crashSpin * simDt;
+      } else {
+        // Relative longitudinal motion: player moves toward -Z, so slower cars move toward +Z in player frame
+        const relSpeed = this.player.speedMs - car.speedMs;
+        car.z += relSpeed * simDt;
+
+        // Telegraphed lane changes for sedans & sports cars well ahead of player
+        if (
+          allowLaneChange &&
+          this.elapsedPlayTime > 8 &&
+          (car.type === 'sedan' || car.type === 'sports') &&
+          car.z < -42 &&
+          car.z > -185
+        ) {
+          if (car.blinkerDir !== 0) {
+            car.blinkerTime -= simDt;
+            if (car.blinkerTime <= 0) {
+              // Execute lane switch
+              const targetX = LANE_CENTERS[car.targetLane];
+              const prevCarX = car.x;
+              car.x = damp(car.x, targetX, 4.4, simDt);
+              const latVel = (car.x - prevCarX) / Math.max(simDt, 0.0001);
+              car.yaw = damp(car.yaw, clamp(-latVel * 0.025, -0.14, 0.14), 8, simDt);
+              if (Math.abs(car.x - targetX) < 0.06) {
+                car.x = targetX;
+                car.lane = car.targetLane;
+                car.blinkerDir = 0;
+                car.yaw = damp(car.yaw, 0, 10, simDt);
+              }
+            }
+          } else {
+            car.laneChangeTimer -= simDt;
+            if (car.laneChangeTimer <= 0) {
+              car.laneChangeTimer = 4.5 + this.rand() * 4.0;
+              const dir: -1 | 1 = this.rand() < 0.5 ? -1 : 1;
+              const candidate = car.lane + dir;
+              if (
+                candidate >= 0 &&
+                candidate < LANE_COUNT &&
+                this.canSpawnInLane(candidate, car.z, car.halfLength + 6)
+              ) {
+                car.targetLane = candidate;
+                car.blinkerDir = dir;
+                car.blinkerTime = 0.85; // 0.85s visible blinker telegraph before moving
+              }
+            }
+          }
+        } else {
+          car.yaw = damp(car.yaw, 0, 8, realDt);
+        }
+      }
+
+      if (car.z > 42 || car.z < -380) {
+        this.traffic.splice(i, 1);
+      }
+    }
+  }
+
+  private advanceCoins(simDt: number, events: SimTickEvents): void {
+    const isPhantom = this.selectedCar === 'phantom_hyperion';
+    const isTitan = this.selectedCar === 'titan_vulcan';
+    const magnetRadius = 5.8;
+
+    for (let i = this.coins.length - 1; i >= 0; i--) {
+      const coin = this.coins[i];
+      coin.z += this.player.speedMs * simDt;
+
+      // Magnetic collector perk for PHANTOM HYPERION
+      if (isPhantom && !coin.collected) {
+        const dx = this.player.x - coin.x;
+        const dz = coin.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < magnetRadius) {
+          const pull = 16.0 * (1 - dist / magnetRadius);
+          coin.x += (dx / (dist + 0.0001)) * pull * simDt;
+        }
+      }
+
+      // Check pickup
+      if (!coin.collected && Math.abs(coin.z) < 1.4 && Math.abs(this.player.x - coin.x) < 1.15) {
+        coin.collected = true;
+        const add = isTitan ? 2 : 1;
+        this.coinsCollectedInRun += add;
+        events.coinsCollectedCount += add;
+      }
+
+      // Despawn behind camera or when collected
+      if (coin.z > 25 || coin.collected) {
+        this.coins.splice(i, 1);
+      }
+    }
+
+    // Spawn new coin lines safely away from traffic vehicles
+    this.coinSpawnTimer -= simDt;
+    if (this.coinSpawnTimer <= 0) {
+      this.coinSpawnTimer = 2.4 + this.rand() * 2.6;
+      const startLane = Math.floor(this.rand() * LANE_COUNT);
+      const count = 3 + Math.floor(this.rand() * 4);
+      const startZ = -220 - this.rand() * 50;
+
+      // Pick the first lane with clear space for at least half the line
+      let chosenLane = -1;
+      for (let attempt = 0; attempt < LANE_COUNT; attempt++) {
+        const candLane = (startLane + attempt) % LANE_COUNT;
+        const midZ = startZ - (count * 7.5) * 0.5;
+        let blocked = false;
+        for (const car of this.traffic) {
+          if (car.lane === candLane || car.targetLane === candLane) {
+            if (Math.abs(car.z - midZ) < car.halfLength + count * 3.8 + 4) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (!blocked) {
+          chosenLane = candLane;
+          break;
+        }
+      }
+
+      if (chosenLane !== -1) {
+        const laneX = LANE_CENTERS[chosenLane];
+        for (let k = 0; k < count; k++) {
+          const cz = startZ - k * 7.5;
+          let overlapsCar = false;
+          for (const car of this.traffic) {
+            if (
+              (car.lane === chosenLane || car.targetLane === chosenLane) &&
+              Math.abs(car.z - cz) < car.halfLength + 4.5
+            ) {
+              overlapsCar = true;
+              break;
+            }
+          }
+          if (!overlapsCar) {
+            this.coins.push({
+              id: this.nextCoinId++,
+              lane: chosenLane,
+              x: laneX,
+              z: cz,
+              collected: false,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  private triggerCollision(car: TrafficEntity, events: SimTickEvents): void {
+    if (this.shieldActive) {
+      // Kinetic Aegis absorbs 1 full collision!
+      this.shieldActive = false;
+      this.cameraTrauma = 0.72;
+      const sideSign = this.player.x >= car.x ? 1 : -1;
+      this.player.vx = sideSign * 4.5;
+      car.crashed = true;
+      car.crashVx = -sideSign * 11.5;
+      car.crashVz = -24;
+      car.crashSpin = sideSign * 5.0;
+      events.shieldAbsorbed = true;
+      events.crashPoint = {
+        x: (this.player.x + car.x) * 0.5,
+        z: (this.player.z + car.z) * 0.5,
+      };
+      return;
+    }
+
+    this.crashing = true;
+    this.crashTimer = 0.68;
+    this.timeScale = 0.18;
+    this.cameraTrauma = 1.0;
+    this.player.nitrousActive = false;
+    this.nearMissStreakTimes = []; // reset near-miss streak on crash
+
+    const sideSign = this.player.x >= car.x ? 1 : -1;
+    this.player.crashVx = sideSign * (7.5 + this.rand() * 3.5);
+    this.player.crashSpinVel = -sideSign * (3.6 + this.rand() * 2.2);
+
+    car.crashed = true;
+    car.crashVx = -sideSign * (6.2 + this.rand() * 3.0);
+    car.crashVz = -14;
+    car.crashSpin = sideSign * (2.8 + this.rand() * 2.0);
+
+    events.crashTriggered = true;
+    events.crashPoint = {
+      x: (this.player.x + car.x) * 0.5,
+      z: (this.player.z + car.z) * 0.5,
+    };
+  }
+
+  private finalizeGameOver(): void {
+    this.crashing = false;
+    this.state = 'gameover';
+    this.timeScale = 1;
+
+    const finalScore = Math.round(this.score);
+    const finalTopSpeed = Math.round(this.topSpeedKmh);
+    const finalChain = this.longestChain;
+
+    const isNewBestScore = finalScore > this.records.bestScore;
+    const isNewTopSpeed = finalTopSpeed > this.records.topSpeed;
+    const isNewLongestChain = finalChain > this.records.longestChain;
+
+    if (isNewBestScore || isNewTopSpeed || isNewLongestChain) {
+      this.records = {
+        bestScore: Math.max(this.records.bestScore, finalScore),
+        topSpeed: Math.max(this.records.topSpeed, finalTopSpeed),
+        longestChain: Math.max(this.records.longestChain, finalChain),
+      };
+      saveBestRecords(this.records);
+    }
+
+    // Persist collected coins to player profile
+    addTotalCoins(this.coinsCollectedInRun);
+
+    this.lastRun = {
+      score: finalScore,
+      topSpeed: finalTopSpeed,
+      longestChain: finalChain,
+      nearMissCount: this.nearMissCount,
+      distanceKm: this.distanceMeters / 1000,
+      maxMultiplier: this.maxMultiplier,
+      coinsCollected: this.coinsCollectedInRun,
+      slingshotCount: this.slingshotCount,
+      isNewBestScore,
+      isNewTopSpeed,
+      isNewLongestChain,
+    };
+
+    // Update leaderboard with this run
+    addLeaderboardEntry(this.lastRun);
+  }
+
+  public getLeaderboard(): LeaderboardEntry[] {
+    return loadLeaderboard();
+  }
+}

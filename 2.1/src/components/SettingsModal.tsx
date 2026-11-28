@@ -1,0 +1,459 @@
+import React, { useEffect, useState } from 'react';
+import type { CameraMode, QualityPreset, TimeOfDay } from '../game/types';
+
+export interface SettingsModalProps {
+  quality: QualityPreset;
+  timeOfDay: TimeOfDay;
+  carColor: 'default' | 'gold' | 'crimson' | 'white';
+  cameraMode: CameraMode;
+  muted: boolean;
+  showFps: boolean;
+  onSetQuality: (q: QualityPreset) => void;
+  onSetTimeOfDay: (t: TimeOfDay) => void;
+  onSetCarColor: (c: 'default' | 'gold' | 'crimson' | 'white') => void;
+  onSetCameraMode: (c: CameraMode) => void;
+  onToggleMute: () => void;
+  onToggleFps: () => void;
+  onClose: () => void;
+}
+
+const QUALITY_INFO: Record<QualityPreset, { title: string; desc: string; badge: string }> = {
+  ultra: {
+    title: 'Ultra Clarity',
+    desc: 'Brightened PBR clearcoat, high-exposure tone mapping, full post-processing & 64-building skyline.',
+    badge: 'Recommended',
+  },
+  high: {
+    title: 'High Dynamic',
+    desc: 'Balanced reflections, weather rain streaks, and smooth 60 FPS performance.',
+    badge: 'Balanced',
+  },
+  smooth: {
+    title: 'Smooth Flow',
+    desc: 'Maximum frame rate with optimized shaders for portable & lower-end devices.',
+    badge: 'Fast',
+  },
+};
+
+const CAR_COLORS: Array<{ id: 'default' | 'gold' | 'crimson' | 'white'; label: string; hex: string }> = [
+  { id: 'default', label: 'Midnight Blue', hex: '#1e3a8a' },
+  { id: 'gold', label: 'Sovereign Gold', hex: '#c8a040' },
+  { id: 'crimson', label: 'Apex Crimson', hex: '#c81828' },
+  { id: 'white', label: 'Pearl White', hex: '#f8fafc' },
+];
+
+const CAMERAS: Array<{ id: CameraMode; label: string; desc: string }> = [
+  { id: 'chase', label: 'Chase', desc: 'Dynamic following camera with speed lag' },
+  { id: 'hood', label: 'Hood', desc: 'Low-slung front view, maximum road speed feel' },
+  { id: 'bumper', label: 'Bumper', desc: 'Asphalt-level tarmac rush perspective' },
+  { id: 'drone', label: 'Drone', desc: 'Overhead cinematic bird-eye surveillance' },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  quality,
+  timeOfDay,
+  carColor,
+  cameraMode,
+  muted,
+  showFps,
+  onSetQuality,
+  onSetTimeOfDay,
+  onSetCarColor,
+  onSetCameraMode,
+  onToggleMute,
+  onToggleFps,
+  onClose,
+}) => {
+  const [activeTab, setActiveTab] = useState<'graphics' | 'audio_hud' | 'controls'>('graphics');
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto select-none"
+      style={{ background: 'rgba(4, 6, 11, 0.90)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Game Settings"
+      data-modal-overlay="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div
+        className="hud-panel hud-chamfer w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.9)] border border-white/15"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-white/10 bg-white/[0.02]">
+          <div className="flex items-center gap-3">
+            <span className="text-2xl">⚙️</span>
+            <div>
+              <h2 className="font-display font-bold text-xl tracking-[0.2em] text-white uppercase m-0">
+                Settings & Configuration
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5 tracking-wide m-0">Customize your racing experience</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
+            aria-label="Close settings"
+            className="hud-panel hud-chamfer-sm px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer flex items-center gap-1.5"
+          >
+            <span className="text-sm font-bold leading-none">✕</span>
+            <span className="tracking-widest">CLOSE</span>
+          </button>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="flex border-b border-white/10 px-6 bg-black/30">
+          <button
+            type="button"
+            onClick={() => setActiveTab('graphics')}
+            className={`py-3 px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer ${
+              activeTab === 'graphics'
+                ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🎨 Graphics & Atmosphere
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('audio_hud')}
+            className={`py-3 px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer ${
+              activeTab === 'audio_hud'
+                ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🔊 Audio & HUD
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('controls')}
+            className={`py-3 px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer ${
+              activeTab === 'controls'
+                ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            🎮 Controls & Camera
+          </button>
+        </div>
+
+        {/* Tab Contents */}
+        <div className="overflow-y-auto flex-1 px-6 py-5 space-y-6">
+          {activeTab === 'graphics' && (
+            <>
+              {/* Graphics Quality */}
+              <div>
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Visual Fidelity & Lighting Preset
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(['ultra', 'high', 'smooth'] as QualityPreset[]).map((q) => {
+                    const active = quality === q;
+                    const info = QUALITY_INFO[q];
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => onSetQuality(q)}
+                        className={`p-3.5 text-left rounded border transition-all cursor-pointer flex flex-col justify-between ${
+                          active
+                            ? 'bg-amber-500/15 border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.2)]'
+                            : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span
+                            className={`font-display font-bold text-sm uppercase tracking-wider ${
+                              active ? 'text-amber-300' : 'text-slate-200'
+                            }`}
+                          >
+                            {info.title}
+                          </span>
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded font-mono uppercase tracking-wider ${
+                              active ? 'bg-amber-400/20 text-amber-300' : 'bg-white/10 text-slate-400'
+                            }`}
+                          >
+                            {info.badge}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-relaxed m-0 mt-1">
+                          {info.desc}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Time of Day */}
+              <div className="border-t border-white/10 pt-4">
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Atmosphere & Environment
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onSetTimeOfDay('midnight')}
+                    className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
+                      timeOfDay === 'midnight'
+                        ? 'bg-indigo-500/20 border-indigo-400/80 shadow-[0_0_15px_rgba(99,102,241,0.2)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="text-2xl">🌙</span>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        Midnight Storm
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Reflective wet tarmac, city neon reflections, occasional lightning
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onSetTimeOfDay('sunset')}
+                    className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
+                      timeOfDay === 'sunset'
+                        ? 'bg-amber-500/20 border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.2)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="text-2xl">🌅</span>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        Golden Sunset
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Warm amber horizon, glowing clouds and golden highway dusk
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {/* Hypercar Paint */}
+              <div className="border-t border-white/10 pt-4">
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Automotive Paint Finish
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {CAR_COLORS.map((c) => {
+                    const active = carColor === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => onSetCarColor(c.id)}
+                        className={`p-2.5 rounded border transition-all cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'bg-white/10 border-white/60 shadow-[0_0_12px_rgba(255,255,255,0.2)]'
+                            : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <span
+                          className="w-4 h-4 rounded-full border border-white/40 shrink-0"
+                          style={{ backgroundColor: c.hex }}
+                        />
+                        <span className="font-display font-medium text-xs text-slate-200 truncate">
+                          {c.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'audio_hud' && (
+            <>
+              {/* Audio Settings */}
+              <div>
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Audio & Sound Effects
+                </label>
+                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <span className="text-2xl">{muted ? '🔇' : '🔊'}</span>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        Master Sound & Engines
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        Engine roar, nitrous turbo hiss, near-miss brush swooshes, coin chime
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    className={`hud-chamfer-sm px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer ${
+                      muted
+                        ? 'bg-rose-900/40 text-rose-300 border border-rose-500/50 hover:bg-rose-900/60'
+                        : 'bg-emerald-900/40 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/60'
+                    }`}
+                  >
+                    {muted ? 'MUTED [M]' : 'ACTIVE [M]'}
+                  </button>
+                </div>
+              </div>
+
+              {/* HUD Readout */}
+              <div className="border-t border-white/10 pt-4">
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Telemetry & HUD Display
+                </label>
+                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <span className="text-2xl">⏱️</span>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        FPS & Frame-Time Telemetry
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        Live 60Hz frame counter and rendering latency monitor in upper-left corner
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleFps}
+                    className={`hud-chamfer-sm px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer ${
+                      showFps
+                        ? 'bg-sky-900/40 text-sky-300 border border-sky-500/50 hover:bg-sky-900/60'
+                        : 'bg-white/[0.05] text-slate-400 border border-white/10 hover:bg-white/[0.1]'
+                    }`}
+                  >
+                    {showFps ? 'VISIBLE [F]' : 'HIDDEN [F]'}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'controls' && (
+            <>
+              {/* Camera Perspective */}
+              <div>
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Default Camera Perspective [C]
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {CAMERAS.map((cam) => {
+                    const active = cameraMode === cam.id;
+                    return (
+                      <button
+                        key={cam.id}
+                        type="button"
+                        onClick={() => onSetCameraMode(cam.id)}
+                        className={`p-3 text-left rounded border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-amber-500/15 border-amber-400/80 shadow-[0_0_12px_rgba(245,158,11,0.2)]'
+                            : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div
+                          className={`font-display font-bold text-xs uppercase tracking-wider ${
+                            active ? 'text-amber-300' : 'text-slate-200'
+                          }`}
+                        >
+                          {cam.label}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 leading-normal">
+                          {cam.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Keybindings Reference */}
+              <div className="border-t border-white/10 pt-4">
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Controls Guide
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Steering</span>
+                    <span className="font-mono text-amber-300 font-semibold">Mouse or A / D</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Nitrous Boost</span>
+                    <span className="font-mono text-amber-300 font-semibold">Space / W / Click</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Tactical Brake</span>
+                    <span className="font-mono text-rose-400 font-semibold">Hold S or ↓</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Slipstream Slingshot</span>
+                    <span className="font-mono text-emerald-300 font-semibold">Draft & Pull Out</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Switch Camera</span>
+                    <span className="font-mono text-sky-300 font-semibold">C</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Pause Game</span>
+                    <span className="font-mono text-sky-300 font-semibold">P or Esc</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Mute Audio</span>
+                    <span className="font-mono text-sky-300 font-semibold">M</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Toggle FPS</span>
+                    <span className="font-mono text-sky-300 font-semibold">F</span>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between px-6 py-3.5 border-t border-white/10 bg-black/40">
+          <span className="text-xs text-slate-400">
+            Press <kbd className="px-1.5 py-0.5 bg-white/10 rounded text-[11px] font-mono text-slate-300">Esc</kbd> or click outside to save & close
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
+            className="hud-chamfer-sm px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-display font-bold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer shadow-[0_4px_16px_rgba(245,158,11,0.35)]"
+          >
+            Apply & Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

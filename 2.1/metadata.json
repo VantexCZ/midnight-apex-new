@@ -1,0 +1,6 @@
+{
+  "name": "MIDNIGHT APEX",
+  "description": "High-speed rain-soaked nocturnal highway near-miss racing in photorealistic 3D.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
