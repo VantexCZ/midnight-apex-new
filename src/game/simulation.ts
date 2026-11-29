@@ -1,3 +1,8 @@
+import {
+  computeRecommendedEscapeLane,
+  enforceTrafficCorridorSafety,
+  wouldPreservePassableCorridor,
+} from './corridorGuard';
 import { getHighwayCurvature, getZoneAtDistance } from './generator';
 import {
   RIVAL_APPROACH_SPEED_DELTA_MS,
@@ -36,6 +41,7 @@ import type {
   TimeOfDay,
   TrafficEntity,
   TrafficVehicleType,
+  UpcomingSpeedTrap,
 } from './types';
 
 export const LANE_COUNT = 4;
@@ -165,6 +171,20 @@ export const CAR_CATALOG: Record<CarId, CarSpec> = {
     perkIcon: '💨',
     accentColor: '#10b981',
   },
+  valkyrie_xr: {
+    id: 'valkyrie_xr',
+    name: 'VALKYRIE X-R',
+    subtitle: 'Cryo-Turbine Track Hypercar',
+    price: 600,
+    topSpeedKmh: 434,
+    handling: 9,
+    acceleration: 10,
+    nitroPower: 10,
+    perkName: 'Overdrive Reactor',
+    perkDescription: 'Ignites APEX OVERDRIVE at 3 near-misses, cuts NOS burn by 25% & grants +15% NOS on INSANE passes!',
+    perkIcon: '🔥',
+    accentColor: '#f43f5e',
+  },
 };
 
 export function loadTotalCoins(storage?: Pick<Storage, 'getItem'> | null): number {
@@ -237,7 +257,8 @@ export function loadSelectedCar(storage?: Pick<Storage, 'getItem'> | null): CarI
       (raw === 'apex_gtr' ||
         raw === 'phantom_hyperion' ||
         raw === 'titan_vulcan' ||
-        raw === 'spectre_v12')
+        raw === 'spectre_v12' ||
+        raw === 'valkyrie_xr')
     ) {
       return raw as CarId;
     }
@@ -544,6 +565,9 @@ export class RaceSimulation {
 
   public checkpointCount = 0;
   public slingshotCount = 0;
+  public speedTrapsCleared = 0;
+  public speedTrapIndex = 0;
+  public nextSpeedTrapMeters = 1500;
   private nextCheckpointMeters = 1000;
   private nearMissStreakTimes: number[] = []; // timestamps (elapsedPlayTime) of recent near-misses
   private draftingCarId: number | null = null;
@@ -668,6 +692,9 @@ export class RaceSimulation {
     this.coinSpawnTimer = 0.8;
     this.checkpointCount = 0;
     this.slingshotCount = 0;
+    this.speedTrapsCleared = 0;
+    this.speedTrapIndex = 0;
+    this.nextSpeedTrapMeters = 1500;
     this.nextCheckpointMeters = 1000;
     this.nearMissStreakTimes = [];
     this.draftingCarId = null;
@@ -876,46 +903,45 @@ export class RaceSimulation {
     return pickTrafficTypeFromProfile(this.rand(), activeProfile);
   }
 
+  public getSpeedTrapTargetKmh(trapIdx: number): number {
+    const carSpec = CAR_CATALOG[this.selectedCar] ?? CAR_CATALOG.apex_gtr;
+    const desired = 240 + trapIdx * 30;
+    return Math.min(carSpec.topSpeedKmh - 22, desired);
+  }
+
+  public getUpcomingSpeedTrap(): UpcomingSpeedTrap | null {
+    if (this.state !== 'playing') return null;
+    const remaining = this.nextSpeedTrapMeters - this.distanceMeters;
+    if (remaining <= 0 || remaining > 280) return null;
+    return {
+      distanceMeters: Math.ceil(remaining),
+      targetKmh: this.getSpeedTrapTargetKmh(this.speedTrapIndex),
+    };
+  }
+
+  public getRecommendedEscapeLane(): number {
+    let playerLane = 1;
+    let bestDist = Infinity;
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const d = Math.abs(this.player.x - LANE_CENTERS[i]);
+      if (d < bestDist) {
+        bestDist = d;
+        playerLane = i;
+      }
+    }
+    return computeRecommendedEscapeLane(this.traffic, playerLane, 135);
+  }
+
   public canSpawnInLane(lane: number, spawnZ: number, halfLength: number): boolean {
-    // 1. Check same-lane clearance
-    for (const car of this.traffic) {
-      if (car.lane === lane || car.targetLane === lane) {
-        const minGap = halfLength + car.halfLength + 20;
-        if (Math.abs(car.z - spawnZ) < minGap) {
-          return false;
-        }
-      }
-    }
-
-    // 2. Guarantee at least 1 completely passable lane across any 26m window around spawnZ
-    //    AND around any existing neighbor car affected by this spawn
-    const occupiedAtSpawn = new Set<number>([lane]);
-    const nearbyCars: TrafficEntity[] = [];
-    for (const car of this.traffic) {
-      if (Math.abs(car.z - spawnZ) < 26) {
-        occupiedAtSpawn.add(car.lane);
-        occupiedAtSpawn.add(car.targetLane);
-        nearbyCars.push(car);
-      }
-    }
-    if (occupiedAtSpawn.size >= LANE_COUNT) {
-      return false;
-    }
-
-    for (const anchor of nearbyCars) {
-      const occupiedAtAnchor = new Set<number>([lane, anchor.lane, anchor.targetLane]);
-      for (const other of this.traffic) {
-        if (Math.abs(other.z - anchor.z) < 26) {
-          occupiedAtAnchor.add(other.lane);
-          occupiedAtAnchor.add(other.targetLane);
-        }
-      }
-      if (occupiedAtAnchor.size >= LANE_COUNT) {
-        return false;
-      }
-    }
-
-    return true;
+    return wouldPreservePassableCorridor(
+      this.traffic,
+      lane,
+      spawnZ,
+      halfLength,
+      this.player.speedMs,
+      -1,
+      20,
+    );
   }
 
   private trySpawnTraffic(
@@ -974,6 +1000,7 @@ export class RaceSimulation {
       rivalApproaching: null,
       rivalIntroTriggered: null,
       rivalOutcome: null,
+      speedTrap: null,
     };
 
     if (this.state === 'paused' || this.state === 'gameover') {
@@ -1047,6 +1074,7 @@ export class RaceSimulation {
     const accelScale = carSpec.acceleration / 8;
     const nitroScale = carSpec.nitroPower / 8;
     const isSpectre = this.selectedCar === 'spectre_v12';
+    const isValkyrie = this.selectedCar === 'valkyrie_xr';
 
     // 1. Tactical Braking, Slipstream Drafting, Nitrous & Forward Acceleration
     const isBraking = Boolean(input.brakeHeld);
@@ -1114,7 +1142,9 @@ export class RaceSimulation {
     this.player.nitrousActive = canBoost;
 
     if (canBoost) {
-      this.player.nitrous = Math.max(0, this.player.nitrous - 24 * simDt);
+      // VALKYRIE X-R Overdrive Reactor perk: 25% lower Nitrous burn rate
+      const drainRate = isValkyrie ? 18 : 24;
+      this.player.nitrous = Math.max(0, this.player.nitrous - drainRate * simDt);
     } else {
       // Passive steady recharge (faster at high speed / overdrive / drafting)
       const regenRate = this.apexOverdrive ? 7.5 : 4.8;
@@ -1276,6 +1306,40 @@ export class RaceSimulation {
       }
     }
 
+    // Highway Speed Trap: every 1.5km clock speed against escalating target for bonus coins, score & NOS
+    if (this.distanceMeters >= this.nextSpeedTrapMeters) {
+      const targetKmh = this.getSpeedTrapTargetKmh(this.speedTrapIndex);
+      const clockedKmh = Math.round(this.player.speedKmh);
+      const passed = clockedKmh >= targetKmh;
+      this.speedTrapIndex += 1;
+      this.nextSpeedTrapMeters += 1500;
+
+      if (passed) {
+        const coinReward = 25;
+        const scoreReward = Math.round(2500 * this.multiplier);
+        this.speedTrapsCleared += 1;
+        this.coinsCollectedInRun += coinReward;
+        this.score += scoreReward;
+        this.player.nitrous = Math.min(100, this.player.nitrous + 25);
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.16);
+        events.speedTrap = {
+          passed: true,
+          clockedKmh,
+          targetKmh,
+          coinReward,
+          scoreReward,
+        };
+      } else {
+        events.speedTrap = {
+          passed: false,
+          clockedKmh,
+          targetKmh,
+          coinReward: 0,
+          scoreReward: 0,
+        };
+      }
+    }
+
     // 4. Adrenaline Combo Timer decay
     if (this.comboTimer > 0) {
       // APEX GT-R perk: 15% slower combo timer decay
@@ -1356,7 +1420,9 @@ export class RaceSimulation {
             this.comboTimer = 1.0;
 
             const wasOverdrive = this.apexOverdrive;
-            if (this.nearMissChain >= OVERDRIVE_CHAIN_THRESHOLD) {
+            // VALKYRIE X-R Overdrive Reactor perk: ignites APEX OVERDRIVE at 3 near-misses instead of 5
+            const overdriveThreshold = isValkyrie ? 3 : OVERDRIVE_CHAIN_THRESHOLD;
+            if (this.nearMissChain >= overdriveThreshold) {
               this.apexOverdrive = true;
             }
             const overdriveJustActivated = !wasOverdrive && this.apexOverdrive;
@@ -1368,7 +1434,11 @@ export class RaceSimulation {
                 (this.apexOverdrive ? 1.5 : 1),
             );
             this.score += points;
-            this.player.nitrous = Math.min(100, this.player.nitrous + result.nitrousRefill);
+            const reactorBonusNos = isValkyrie && result.tier === 'INSANE' ? 15 : 0;
+            this.player.nitrous = Math.min(
+              100,
+              this.player.nitrous + result.nitrousRefill + reactorBonusNos,
+            );
 
             // Micro slow-motion impact pulse + tactile camera jolt
             this.slowMoTimer = Math.max(this.slowMoTimer, result.slowMoDuration);
@@ -1526,7 +1596,15 @@ export class RaceSimulation {
               if (
                 candidate >= 0 &&
                 candidate < LANE_COUNT &&
-                this.canSpawnInLane(candidate, car.z, car.halfLength + 6)
+                wouldPreservePassableCorridor(
+                  this.traffic,
+                  candidate,
+                  car.z,
+                  car.halfLength + 6,
+                  this.player.speedMs,
+                  car.id,
+                  14,
+                )
               ) {
                 car.targetLane = candidate;
                 car.blinkerDir = dir;
@@ -1543,6 +1621,15 @@ export class RaceSimulation {
         this.traffic.splice(i, 1);
       }
     }
+
+    // Active Highway Passable-Corridor Safeguard: aborts unsafe blinkers, breaks converging
+    // 4-lane speed walls, and mathematically guarantees a navigable lane path to the horizon.
+    enforceTrafficCorridorSafety(
+      this.traffic,
+      this.player.speedMs,
+      simDt,
+      allowLaneChange ? this.activeRival : null,
+    );
   }
 
   private isRivalLaneClear(lane: number, rivalZ: number, lookAheadMeters: number): boolean {
@@ -1928,6 +2015,7 @@ export class RaceSimulation {
       coinsCollected: this.coinsCollectedInRun,
       slingshotCount: this.slingshotCount,
       rivalsDefeated: this.rivalsDefeated,
+      speedTrapsCleared: this.speedTrapsCleared,
       isNewBestScore,
       isNewTopSpeed,
       isNewLongestChain,

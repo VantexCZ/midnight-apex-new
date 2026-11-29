@@ -215,13 +215,15 @@ export class SoundEngine {
 
     const speedNorm = Math.max(0, Math.min(1, params.speedKmh / 380));
     const carPitchScale =
-      params.carId === 'spectre_v12'
-        ? 1.24
-        : params.carId === 'phantom_hyperion'
-          ? 1.14
-          : params.carId === 'titan_vulcan'
-            ? 0.82
-            : 1.0;
+      params.carId === 'valkyrie_xr'
+        ? 1.30
+        : params.carId === 'spectre_v12'
+          ? 1.24
+          : params.carId === 'phantom_hyperion'
+            ? 1.14
+            : params.carId === 'titan_vulcan'
+              ? 0.82
+              : 1.0;
 
     const slipBoost = (params.slipstream ?? 0) * 14 + (params.slingshotActive ? 18 : 0);
     const brakeDrop = params.braking ? -14 : 0;
@@ -230,7 +232,13 @@ export class SoundEngine {
       carPitchScale;
 
     this.engineOsc1?.frequency.setTargetAtTime(baseFreq, now, 0.035);
-    this.engineOsc2?.frequency.setTargetAtTime(baseFreq * (params.carId === 'spectre_v12' ? 2.5 : 1.995), now, 0.035);
+    const osc2Ratio =
+      params.carId === 'valkyrie_xr'
+        ? 2.25
+        : params.carId === 'spectre_v12'
+          ? 2.5
+          : 1.995;
+    this.engineOsc2?.frequency.setTargetAtTime(baseFreq * osc2Ratio, now, 0.035);
     this.engineSub?.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.035);
 
     const cutoff =
@@ -753,6 +761,46 @@ export class SoundEngine {
       g.connect(this.masterGain);
       osc.start(t);
       osc.stop(t + 0.42);
+    });
+  }
+
+  /** Crisp radar camera-shutter flash + ascending reward chime on Highway Speed Trap */
+  public playSpeedTrap(passed: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+
+    // Short high-frequency radar camera shutter click
+    const shutter = this.ctx.createBufferSource();
+    shutter.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(3600, now);
+    hp.Q.value = 2.2;
+    const sGain = this.ctx.createGain();
+    sGain.gain.setValueAtTime(0.001, now);
+    sGain.gain.linearRampToValueAtTime(0.18, now + 0.008);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    shutter.connect(hp);
+    hp.connect(sGain);
+    sGain.connect(this.masterGain);
+    shutter.start(now);
+    shutter.stop(now + 0.085);
+
+    const notes = passed ? [587.33, 880, 1174.66] : [330, 261.63];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + 0.03 + idx * 0.075;
+      const osc = this.ctx.createOscillator();
+      osc.type = passed ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(passed ? 0.14 : 0.09, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.35);
     });
   }
 

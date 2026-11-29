@@ -266,6 +266,34 @@ function getHypercarStations(carId: CarId): {
     };
   }
 
+  if (carId === 'valkyrie_xr') {
+    // Cryo-Turbine Track Hypercar (Jesko Absolut / Huayra R / Valkyrie AMR Pro):
+    // Razor needle nose, deep Venturi side-tunnels, sculpted rear turbine deck & fighter teardrop canopy
+    return {
+      wheelStyle: 'aero_blade',
+      frontWheelX: 0.92,
+      rearWheelX: 0.96,
+      body: [
+        { z: -2.48, yBot: 0.13, yBelt: 0.27, yTop: 0.28, wBot: 0.66, wBelt: 0.74, wTop: 0.46 },
+        { z: -2.10, yBot: 0.13, yBelt: 0.56, yTop: 0.49, wBot: 0.96, wBelt: 1.05, wTop: 0.74, crownLift: -0.04 },
+        { z: -1.38, yBot: 0.13, yBelt: 0.70, yTop: 0.60, wBot: 1.00, wBelt: 1.08, wTop: 0.78, crownLift: -0.02 },
+        { z: -0.58, yBot: 0.14, yBelt: 0.68, yTop: 0.66, wBot: 0.86, wBelt: 0.92, wTop: 0.72, sideSculpt: 0.20 },
+        { z: 0.28, yBot: 0.14, yBelt: 0.74, yTop: 0.76, wBot: 0.88, wBelt: 0.95, wTop: 0.70, sideSculpt: 0.20 },
+        { z: 1.08, yBot: 0.15, yBelt: 0.87, yTop: 0.83, wBot: 1.03, wBelt: 1.12, wTop: 0.80, sideSculpt: 0.08 },
+        { z: 1.80, yBot: 0.17, yBelt: 0.87, yTop: 0.82, wBot: 1.02, wBelt: 1.10, wTop: 0.78 },
+        { z: 2.38, yBot: 0.24, yBelt: 0.76, yTop: 0.76, wBot: 0.92, wBelt: 0.98, wTop: 0.70 },
+        { z: 2.50, yBot: 0.31, yBelt: 0.68, yTop: 0.70, wBot: 0.82, wBelt: 0.88, wTop: 0.62 },
+      ],
+      canopy: [
+        { z: -1.18, yBot: 0.58, yBelt: 0.66, yTop: 0.68, wBot: 0.55, wBelt: 0.53, wTop: 0.40 },
+        { z: -0.52, yBot: 0.66, yBelt: 0.92, yTop: 1.06, wBot: 0.62, wBelt: 0.55, wTop: 0.38, crownLift: 0.04 },
+        { z: 0.22, yBot: 0.70, yBelt: 0.97, yTop: 1.11, wBot: 0.62, wBelt: 0.52, wTop: 0.36, crownLift: 0.03 },
+        { z: 0.98, yBot: 0.75, yBelt: 0.89, yTop: 0.99, wBot: 0.56, wBelt: 0.46, wTop: 0.30 },
+        { z: 1.84, yBot: 0.74, yBelt: 0.80, yTop: 0.83, wBot: 0.44, wBelt: 0.36, wTop: 0.24 },
+      ],
+    };
+  }
+
   // Default: APEX GT-R — Iconic low-slung twin-turbo mid-engine supercar (McLaren 765LT / Ferrari SF90)
   return {
     wheelStyle: 'y_spoke',
@@ -370,6 +398,22 @@ export function buildPlayerHypercar(
           sheenRoughness: 0.14,
           sheenColor: new THREE.Color(0x34d399),
           envMapIntensity: 2.95,
+        };
+      }
+      if (carId === 'valkyrie_xr') {
+        return {
+          ...baseClearcoat,
+          color: 0x2c0918,
+          emissive: new THREE.Color(0x1f030d),
+          emissiveIntensity: 0.45,
+          metalness: 0.93,
+          roughness: 0.08,
+          iridescence: 0.46,
+          iridescenceIOR: 1.42,
+          sheen: 0.62,
+          sheenRoughness: 0.14,
+          sheenColor: new THREE.Color(0xfb7185),
+          envMapIntensity: 3.05,
         };
       }
     }
@@ -518,11 +562,13 @@ export function buildPlayerHypercar(
       color:
         colorScheme === 'gold'
           ? 0xd4aa48
-          : carId === 'spectre_v12'
-            ? 0x98cbb8
-            : carId === 'titan_vulcan'
-              ? 0x454d5a
-              : 0xcbd5e4,
+          : carId === 'valkyrie_xr'
+            ? 0xe8b4c4
+            : carId === 'spectre_v12'
+              ? 0x98cbb8
+              : carId === 'titan_vulcan'
+                ? 0x454d5a
+                : 0xcbd5e4,
       metalness: 0.96,
       roughness: 0.14,
       envMapIntensity: 2.4,
@@ -543,21 +589,25 @@ export function buildPlayerHypercar(
   const caliperMat = track(
     new THREE.MeshStandardMaterial({
       color:
-        carId === 'spectre_v12'
-          ? 0x10b981
-          : carId === 'phantom_hyperion'
-            ? 0xc026d3
-            : carId === 'titan_vulcan'
-              ? 0xf59e0b
-              : 0xe11d38,
+        carId === 'valkyrie_xr'
+          ? 0xf43f5e
+          : carId === 'spectre_v12'
+            ? 0x10b981
+            : carId === 'phantom_hyperion'
+              ? 0xc026d3
+              : carId === 'titan_vulcan'
+                ? 0xf59e0b
+                : 0xe11d38,
       emissive: new THREE.Color(
-        carId === 'spectre_v12'
-          ? 0x054a32
-          : carId === 'phantom_hyperion'
-            ? 0x4c0b58
-            : carId === 'titan_vulcan'
-              ? 0x5c3600
-              : 0x5c0410,
+        carId === 'valkyrie_xr'
+          ? 0x7f0b25
+          : carId === 'spectre_v12'
+            ? 0x054a32
+            : carId === 'phantom_hyperion'
+              ? 0x4c0b58
+              : carId === 'titan_vulcan'
+                ? 0x5c3600
+                : 0x5c0410,
       ),
       emissiveIntensity: 0.55,
       metalness: 0.45,
@@ -853,6 +903,80 @@ export function buildPlayerHypercar(
     lmpWing.dispose();
     rawCanard.dispose();
     rawFinGlow.dispose();
+  } else if (carId === 'valkyrie_xr') {
+    // VALKYRIE X-R: Twin sculpted cryo-turbine roof rails + sweeping boomerang active rear wing
+    // + twin outboard rear aero-stabs + glowing crimson-rose trailing LED blade & front dive planes
+    const roofRailGeo = createSculptedExtrude(
+      [
+        [-0.36, 1.04],
+        [0.18, 1.19],
+        [1.12, 1.10],
+        [1.76, 0.86],
+        [1.56, 0.80],
+        [0.14, 1.07],
+      ],
+      0.068,
+      0.012,
+      0.012,
+    );
+    const boomerangWing = createAirfoilWingGeometry(2.20, 0.36, 0.052, 0.036);
+    const activeFlap = createAirfoilWingGeometry(1.56, 0.16, 0.028, 0.022);
+    const sweptPylon = createSwanNeckPylonGeometry(0.42, 0.26, 0.036);
+    const rawDrsStrut = new THREE.BoxGeometry(0.032, 0.14, 0.10);
+    const wingEndBlade = createSculptedExtrude(
+      [
+        [1.94, 1.12],
+        [2.38, 1.16],
+        [2.44, 1.38],
+        [2.06, 1.34],
+      ],
+      0.028,
+      0.007,
+      0.007,
+    );
+    const rawDivePlane = new THREE.BoxGeometry(0.28, 0.026, 0.38);
+    const rawLedStrip = new THREE.BoxGeometry(2.10, 0.020, 0.030);
+    const rawRailGlow = new THREE.BoxGeometry(0.024, 0.022, 1.24);
+
+    carbonParts.push(
+      bakePart(boomerangWing, 0, 1.26, 2.18, 0.10, 0, 0),
+      bakePart(activeFlap, 0, 1.37, 2.27, 0.19, 0, 0),
+    );
+    for (const side of [-1, 1]) {
+      paintParts.push(
+        bakePart(roofRailGeo, side * 0.24, 0, 0),
+        bakePart(wingEndBlade, side * 1.11, 0, 0),
+      );
+      carbonParts.push(
+        bakePart(sweptPylon, side * 0.34, 0.84, 2.06),
+        bakePart(rawDrsStrut, side * 0.44, 1.31, 2.24, 0.12, 0, 0),
+        bakePart(rawDivePlane, side * 1.04, 0.34, -2.06, 0.15, -side * 0.22, -side * 0.12),
+      );
+    }
+
+    const valkyrieAccentMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xfb7185,
+        emissive: new THREE.Color(0xf43f5e),
+        emissiveIntensity: 3.1,
+        roughness: 0.08,
+      }),
+    );
+    bodyGroup.add(
+      new THREE.Mesh(track(bakePart(rawLedStrip, 0, 1.28, 2.38)), valkyrieAccentMat),
+      new THREE.Mesh(track(bakePart(rawRailGlow, -0.24, 1.15, 0.72, -0.12, 0, 0)), valkyrieAccentMat),
+      new THREE.Mesh(track(bakePart(rawRailGlow, 0.24, 1.15, 0.72, -0.12, 0, 0)), valkyrieAccentMat),
+    );
+
+    roofRailGeo.dispose();
+    boomerangWing.dispose();
+    activeFlap.dispose();
+    sweptPylon.dispose();
+    rawDrsStrut.dispose();
+    wingEndBlade.dispose();
+    rawDivePlane.dispose();
+    rawLedStrip.dispose();
+    rawRailGlow.dispose();
   } else {
     // APEX GT-R: Cambered swan-neck GT airfoil wing with sculpted endplates
     const gtWing = createAirfoilWingGeometry(2.04, 0.34, 0.050, 0.030);
@@ -895,7 +1019,7 @@ export function buildPlayerHypercar(
   rawHlDot.dispose();
 
   // Sculpted Recessed OLED Taillight Signature + Central F1 Rain Light
-  const tailZ = carId === 'phantom_hyperion' ? 2.48 : 2.40;
+  const tailZ = carId === 'phantom_hyperion' || carId === 'valkyrie_xr' ? 2.48 : 2.40;
   const rawTailHousing = new THREE.BoxGeometry(1.88, 0.24, 0.08);
   smokedParts.push(bakePart(rawTailHousing, 0, 0.66, tailZ - 0.03));
   rawTailHousing.dispose();
@@ -930,19 +1054,26 @@ export function buildPlayerHypercar(
   rawExhaustBore.rotateX(Math.PI / 2);
 
   const exhaustPositions: Array<[number, number]> =
-    carId === 'phantom_hyperion'
+    carId === 'valkyrie_xr'
       ? [
-          [-0.24, 0.34],
-          [-0.08, 0.34],
-          [0.08, 0.34],
-          [0.24, 0.34],
+          [-0.14, 0.44],
+          [0.14, 0.44],
+          [-0.14, 0.29],
+          [0.14, 0.29],
         ]
-      : [
-          [-0.62, 0.30],
-          [-0.45, 0.30],
-          [0.45, 0.30],
-          [0.62, 0.30],
-        ];
+      : carId === 'phantom_hyperion'
+        ? [
+            [-0.24, 0.34],
+            [-0.08, 0.34],
+            [0.08, 0.34],
+            [0.24, 0.34],
+          ]
+        : [
+            [-0.62, 0.30],
+            [-0.45, 0.30],
+            [0.45, 0.30],
+            [0.62, 0.30],
+          ];
 
   for (const [ex, ey] of exhaustPositions) {
     titaniumParts.push(bakePart(rawExhaustOuter, ex, ey, tailZ - 0.04));

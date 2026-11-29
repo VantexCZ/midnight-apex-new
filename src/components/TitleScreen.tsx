@@ -17,7 +17,13 @@ interface TitleScreenProps {
   onPreviewCar?: (carId: CarId | null) => void;
 }
 
-const GARAGE_ORDER: CarId[] = ['apex_gtr', 'phantom_hyperion', 'titan_vulcan', 'spectre_v12'];
+const GARAGE_ORDER: CarId[] = [
+  'apex_gtr',
+  'phantom_hyperion',
+  'titan_vulcan',
+  'spectre_v12',
+  'valkyrie_xr',
+];
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   records,
@@ -108,7 +114,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       </div>
 
       {/* Main Title, Garage Car Selector, Hover Tooltip & CTA */}
-      <div className="flex flex-col items-start gap-4 max-w-2xl mb-2 sm:mb-4">
+      <div className="flex flex-col items-start gap-4 max-w-3xl mb-2 sm:mb-4">
         {/* SVG Wordmark */}
         <div className="w-full max-w-[420px]">
           <svg
@@ -158,21 +164,21 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
         {/* GARAGE / CAR SELECTOR with Live 3D Preview & Perks */}
         <div
-          className="pointer-events-auto flex flex-col gap-2 w-full max-w-[660px] mt-1"
+          className="pointer-events-auto flex flex-col gap-2 w-full max-w-[820px] mt-1"
           onMouseLeave={() => {
             setInspectedCar(null);
             onPreviewCar?.(null);
           }}
         >
           <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-widest text-slate-400">
-            <span>Select Hypercar (Hover for 3D Preview)</span>
+            <span>Select Hypercar (Hover 3D · Drag Scene to Orbit)</span>
             <span className="text-[11px] text-slate-500 font-mono-num">
               {unlockedCars.length}/{GARAGE_ORDER.length} Unlocked
             </span>
           </div>
 
           {/* Car Selector Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {GARAGE_ORDER.map((cId) => {
               const spec = CAR_CATALOG[cId];
               const isSelected = selectedCar === cId;
@@ -197,7 +203,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       onBuyCar(cId);
                     }
                   }}
-                  className={`hud-panel hud-chamfer-sm px-2.5 py-2 flex flex-col items-start gap-1 text-left transition-all cursor-pointer relative ${
+                  className={`hud-panel hud-chamfer-sm px-2 py-2 flex flex-col items-start gap-1 text-left transition-all cursor-pointer relative overflow-hidden ${
                     isSelected
                       ? 'border-sky-400 bg-sky-500/15 shadow-[0_0_16px_rgba(56,189,248,0.3)]'
                       : isInspected
@@ -205,8 +211,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         : 'border-white/10 bg-white/[0.04]'
                   }`}
                 >
-                  <div className="flex items-center justify-between w-full gap-1">
-                    <span className="text-[10.5px] font-display font-bold tracking-wide text-white whitespace-nowrap">
+                  <div className="flex items-center justify-between w-full gap-1 min-w-0">
+                    <span className="text-[10px] font-display font-bold tracking-wide text-white truncate">
                       {spec.name}
                     </span>
                     <span className="text-xs shrink-0">{spec.perkIcon}</span>

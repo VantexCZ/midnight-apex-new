@@ -67,6 +67,7 @@ export interface LiveTelemetryFrame {
   coins: number;
   shieldActive: boolean;
   playerNormX: number;
+  recommendedLane: number;
   radarBlipCount: number;
   radarBlips: RadarBlip[];
   rivalActive: boolean;
@@ -82,25 +83,42 @@ export interface EngineCallbacks {
 
 const CAMERA_ORDER: CameraMode[] = ['chase', 'hood', 'bumper', 'drone'];
 
-function detectSoftwareWebGL(): boolean {
+function detectSoftwareWebGLFromContext(gl: WebGLRenderingContext | WebGL2RenderingContext | null): boolean {
+  if (!gl) return true;
   try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) ?? '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
   } catch {
-    return true;
+    return false;
   }
+}
+
+function createSafeWebGLRenderer(): THREE.WebGLRenderer {
+  const attempts: THREE.WebGLRendererParameters[] = [
+    { antialias: true, powerPreference: 'high-performance' },
+    { antialias: false, powerPreference: 'default' },
+    { antialias: false },
+  ];
+  let lastError: unknown = null;
+  for (const opts of attempts) {
+    try {
+      return new THREE.WebGLRenderer(opts);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Unable to initialize WebGL graphics context.');
 }
 
 export class MidnightApexEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
   private isSoftwareGl: boolean;
+  private contextLost = false;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -154,6 +172,10 @@ export class MidnightApexEngine {
   private touchBrakeHeld = false;
   private touchNitrousHeld = false;
   private activeTouchId: number | null = null;
+  private titleOrbitYaw = 0;
+  private titleOrbitTargetYaw = 0;
+  private titleOrbitDragging = false;
+  private titleOrbitLastX = 0;
 
   // Loop, timing & rolling FPS meter (zero-allocation)
   private frameId = 0;
@@ -196,6 +218,7 @@ export class MidnightApexEngine {
     coins: 0,
     shieldActive: false,
     playerNormX: 0,
+    recommendedLane: -1,
     radarBlipCount: 0,
     radarBlips: Array.from({ length: MAX_RADAR_BLIPS }, () => ({
       x: 0,
@@ -217,7 +240,6 @@ export class MidnightApexEngine {
   constructor(container: HTMLElement, callbacks: EngineCallbacks, autostart = false) {
     this.container = container;
     this.callbacks = callbacks;
-    this.isSoftwareGl = detectSoftwareWebGL();
     this.sim = new RaceSimulation();
     this.sound = new SoundEngine();
 
@@ -235,11 +257,9 @@ export class MidnightApexEngine {
       this.sound.setMuted(true);
     }
 
-    // 1. Modern HDR WebGLRenderer (capped pixelRatio <= 1.5x Ultra, tight GPU-only shadow map)
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    // 1. Modern HDR WebGLRenderer (inspect real context directly — never create/lose a probe context!)
+    this.renderer = createSafeWebGLRenderer();
+    this.isSoftwareGl = detectSoftwareWebGLFromContext(this.renderer.getContext());
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.24;
@@ -379,6 +399,7 @@ export class MidnightApexEngine {
     window.addEventListener('blur', this.handleFocusLoss);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.handleResize());
@@ -390,6 +411,20 @@ export class MidnightApexEngine {
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    if (this.sim.state === 'playing' && !this.sim.crashing) {
+      this.pauseGame();
+    }
+  };
+
+  private handleContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.lastNow = performance.now();
+    this.applyResize(true);
+    this.scheduleNextFrame();
   };
 
   private handleResize = (): void => {
@@ -397,7 +432,7 @@ export class MidnightApexEngine {
   };
 
   private applyResize(force: boolean): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     const width = Math.max(1, this.container.clientWidth || window.innerWidth);
     const height = Math.max(1, this.container.clientHeight || window.innerHeight);
     if (
@@ -425,6 +460,7 @@ export class MidnightApexEngine {
   private clearHeldInputs(): void {
     this.keysHeld.clear();
     this.pointerDown = false;
+    this.titleOrbitDragging = false;
     this.touchBrakeHeld = false;
     this.touchNitrousHeld = false;
     this.activeTouchId = null;
@@ -550,6 +586,14 @@ export class MidnightApexEngine {
   };
 
   private handlePointerMove = (e: PointerEvent): void => {
+    if (this.sim.state === 'title') {
+      if (this.titleOrbitDragging) {
+        const dx = e.clientX - this.titleOrbitLastX;
+        this.titleOrbitLastX = e.clientX;
+        this.titleOrbitTargetYaw += dx * 0.0085;
+      }
+      return;
+    }
     if (this.sim.state !== 'playing') return;
     if (e.pointerType === 'touch' && this.activeTouchId !== null && e.pointerId !== this.activeTouchId) {
       return;
@@ -577,6 +621,14 @@ export class MidnightApexEngine {
 
     this.sound.unlock();
 
+    if (this.sim.state === 'title') {
+      if (e.button === 0 || e.pointerType === 'touch') {
+        this.titleOrbitDragging = true;
+        this.titleOrbitLastX = e.clientX;
+      }
+      return;
+    }
+
     if (this.sim.state === 'playing') {
       if (e.pointerType === 'touch') {
         this.activeTouchId = e.pointerId;
@@ -594,6 +646,7 @@ export class MidnightApexEngine {
       this.activeTouchId = null;
     }
     this.pointerDown = false;
+    this.titleOrbitDragging = false;
     this.syncInputFromKeys();
   };
 
@@ -617,6 +670,8 @@ export class MidnightApexEngine {
     }
     this.sound.setPaused(false);
     this.clearHeldInputs();
+    this.titleOrbitYaw = 0;
+    this.titleOrbitTargetYaw = 0;
     this.input.useMouseSteering = false;
     this.input.mouseTargetX = null;
 
@@ -670,6 +725,7 @@ export class MidnightApexEngine {
       phantom_hyperion: 'PHANTOM HYPERION',
       titan_vulcan: 'TITAN VULCAN',
       spectre_v12: 'SPECTRE V12',
+      valkyrie_xr: 'VALKYRIE X-R',
     };
     const ctx = {
       zoneName: zone.name,
@@ -946,6 +1002,7 @@ export class MidnightApexEngine {
       selectedCar: this.sim.selectedCar,
       unlockedCars: this.cachedUnlockedCars,
       checkpointFlash: this.checkpointFlashTimer > 0,
+      upcomingSpeedTrap: this.sim.getUpcomingSpeedTrap(),
       rival: this.sim.activeRival
         ? {
             phase: this.sim.activeRival.phase,
@@ -962,7 +1019,7 @@ export class MidnightApexEngine {
   // --- Frame Pacing (zero-closure rAF on GPU, afterDraw fence-sync on software WebGL) ---
 
   private scheduleNextFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     if (this.isSoftwareGl) {
       this.afterDraw(this._boundTick);
     } else {
@@ -995,7 +1052,7 @@ export class MidnightApexEngine {
   }
 
   private tick(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
 
     const now = performance.now();
     const rawDt = Math.max(0.001, (now - this.lastNow) / 1000);
@@ -1121,6 +1178,28 @@ export class MidnightApexEngine {
         tier: 'OVERDRIVE',
       };
       this.calloutTimer = 1.35;
+      this.pushHudState(true);
+    }
+
+    if (events.speedTrap) {
+      const trap = events.speedTrap;
+      this.sound.playSpeedTrap(trap.passed);
+      if (trap.passed) {
+        this.callout = {
+          id: Date.now() + 7,
+          label: `SPEED TRAP · ${trap.clockedKmh} KM/H`,
+          sublabel: `+${trap.coinReward} COINS  ·  +${trap.scoreReward.toLocaleString()} PTS  ·  +25% NOS`,
+          tier: 'SPEED_TRAP',
+        };
+      } else {
+        this.callout = {
+          id: Date.now() + 8,
+          label: 'SPEED TRAP MISSED',
+          sublabel: `${trap.clockedKmh} / ${trap.targetKmh} KM/H TARGET`,
+          tier: 'RIVAL_LOSS',
+        };
+      }
+      this.calloutTimer = 2.0;
       this.pushHudState(true);
     }
 
@@ -1325,6 +1404,7 @@ export class MidnightApexEngine {
       tf.runCoins = this.sim.coinsCollectedInRun;
       tf.shieldActive = this.sim.shieldActive;
       tf.playerNormX = clamp(this.sim.player.x / ROAD_HALF_WIDTH, -1, 1);
+      tf.recommendedLane = this.sim.getRecommendedEscapeLane();
 
       // Populate pre-allocated radar blips (zero allocations!)
       let blipIdx = 0;
@@ -1583,14 +1663,31 @@ export class MidnightApexEngine {
 
     if (this.sim.state === 'title') {
       // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center,
-      // leaving calm dark rain-mist space on the lower-left for the Title Lockup & garage cards.
+      // plus smooth user horizontal drag-orbit around the hypercar for 360° garage inspection.
       const sway = Math.sin(this.elapsedTime * 0.36);
-      this._desiredCamPos.set(p.x - 2.45 + sway * 0.38, 1.56 + Math.cos(this.elapsedTime * 0.31) * 0.12, 5.85);
-      this._desiredCamLook.set(p.x - 1.15, 0.72, -6.5);
-      this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-4.5 * dt));
-      this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-4.5 * dt));
+      this.titleOrbitYaw = damp(this.titleOrbitYaw, this.titleOrbitTargetYaw, 8, dt);
+      const baseDx = -2.45 + sway * 0.38;
+      const baseDz = 5.85;
+      const cosY = Math.cos(this.titleOrbitYaw);
+      const sinY = Math.sin(this.titleOrbitYaw);
+      const orbitDx = baseDx * cosY + baseDz * sinY;
+      const orbitDz = -baseDx * sinY + baseDz * cosY;
+      const orbitBlend = clamp(Math.abs(this.titleOrbitYaw) * 2.2, 0, 1);
+
+      this._desiredCamPos.set(
+        p.x + orbitDx,
+        1.56 + Math.cos(this.elapsedTime * 0.31) * 0.12 + orbitBlend * 0.14,
+        orbitDz,
+      );
+      this._desiredCamLook.set(
+        p.x - 1.15 * (1 - orbitBlend),
+        0.72 + orbitBlend * 0.06,
+        -6.5 * (1 - orbitBlend),
+      );
+      this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-5.5 * dt));
+      this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-5.5 * dt));
       this.camFov = damp(this.camFov, 50, 4, dt);
-      this.camRoll = damp(this.camRoll, 0.01 * sway, 4, dt);
+      this.camRoll = damp(this.camRoll, 0.01 * sway * (1 - orbitBlend), 4, dt);
     } else if (this.sim.state === 'rival_intro' && this.sim.activeRival) {
       // Dramatic Rival Dossier freeze-frame: tighten FOV & angle slightly left so the glowing Rival Supercar
       // sits unmistakably framed on the right half of the viewport beside the left-aligned Dossier card!
@@ -1688,6 +1785,7 @@ export class MidnightApexEngine {
     window.removeEventListener('blur', this.handleFocusLoss);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();

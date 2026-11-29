@@ -338,7 +338,13 @@ export interface SculptedWheelBundle {
   caliperGeo: THREE.BufferGeometry | null;
 }
 
-export type WheelSpokeStyle = 'y_spoke' | 'turbine' | 'deep_six' | 'center_lock' | 'standard';
+export type WheelSpokeStyle =
+  | 'y_spoke'
+  | 'turbine'
+  | 'deep_six'
+  | 'center_lock'
+  | 'aero_blade'
+  | 'standard';
 
 /**
  * Constructs a photorealistic multi-part concave forged alloy wheel:
@@ -405,6 +411,37 @@ export function createSculptedWheelBundle(
       }
     }
     armRaw.dispose();
+  } else if (style === 'aero_blade') {
+    // 5 directional forged twin-fin aero fan blades with center ring accent (VALKYRIE X-R)
+    const blades = 5;
+    const mainBlade = new THREE.BoxGeometry(spokeThickX, rimR * 0.84, rimR * 0.13);
+    const subStrut = new THREE.BoxGeometry(spokeThickX * 0.84, rimR * 0.78, rimR * 0.068);
+    for (let i = 0; i < blades; i++) {
+      const angle = (i / blades) * Math.PI * 2;
+      const rMid = rimR * 0.52;
+      rimParts.push(
+        transformCopy(
+          mainBlade,
+          0,
+          Math.cos(angle) * rMid,
+          Math.sin(angle) * rMid,
+          angle + 0.22,
+          0.12,
+          0,
+        ),
+        transformCopy(
+          subStrut,
+          0,
+          Math.cos(angle + 0.26) * rMid,
+          Math.sin(angle + 0.26) * rMid,
+          angle + 0.08,
+          -0.08,
+          0,
+        ),
+      );
+    }
+    mainBlade.dispose();
+    subStrut.dispose();
   } else if (style === 'turbine') {
     const blades = 10;
     const bladeRaw = new THREE.BoxGeometry(spokeThickX, rimR * 0.82, rimR * 0.11);

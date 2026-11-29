@@ -57,15 +57,17 @@ export const GameHud: React.FC<GameHudProps> = ({
       ? 'text-amber-300'
       : hud.callout?.tier === 'RIVAL_LOSS'
         ? 'text-rose-400'
-        : hud.callout?.tier === 'SLINGSHOT'
-          ? 'text-emerald-300'
-          : hud.callout?.tier === 'OVERDRIVE'
-            ? 'text-amber-300'
-            : hud.callout?.tier === 'INSANE'
-              ? 'text-rose-400'
-              : hud.callout?.tier === 'RAZOR EDGE'
-                ? 'text-amber-400'
-                : 'text-sky-300';
+        : hud.callout?.tier === 'SPEED_TRAP'
+          ? 'text-cyan-300'
+          : hud.callout?.tier === 'SLINGSHOT'
+            ? 'text-emerald-300'
+            : hud.callout?.tier === 'OVERDRIVE'
+              ? 'text-amber-300'
+              : hud.callout?.tier === 'INSANE'
+                ? 'text-rose-400'
+                : hud.callout?.tier === 'RAZOR EDGE'
+                  ? 'text-amber-400'
+                  : 'text-sky-300';
 
   const rivalAccent = hud.rival?.profile.accentHex ?? '#a855f7';
   const rivalProgressPct = hud.rival
@@ -345,6 +347,18 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           </div>
         )}
+
+        {hud.selectedCar === 'valkyrie_xr' && (
+          <div
+            data-testid="hud-valkyrie-badge"
+            className="hud-panel hud-chamfer-sm px-2.5 py-1 flex items-center gap-1.5 border-rose-500/45 bg-rose-950/45 shadow-[0_4px_12px_rgba(244,63,94,0.24)]"
+          >
+            <span className="text-xs">🔥</span>
+            <span className="text-[10px] font-display font-bold tracking-wider text-rose-300 uppercase">
+              REACTOR · 3-CHAIN
+            </span>
+          </div>
+        )}
       </div>
 
       {/* TOP-CENTER: Score, Multiplier & Draining Adrenaline Combo Timer */}
@@ -403,6 +417,34 @@ export const GameHud: React.FC<GameHudProps> = ({
         {hud.apexOverdrive && (
           <div className="text-[11px] font-display font-bold tracking-[0.26em] text-amber-400 hud-text-stroke">
             APEX OVERDRIVE · CHAIN {hud.nearMissChain}
+          </div>
+        )}
+
+        {/* Approaching Highway Speed Trap Radar Alert (within 280m) */}
+        {hud.gameState === 'playing' && hud.upcomingSpeedTrap && !hud.rival && (
+          <div
+            data-testid="hud-speed-trap"
+            className={`hud-panel hud-chamfer-sm w-full px-3 py-1.5 mt-0.5 flex items-center justify-between gap-2 border transition-colors ${
+              hud.speedKmh >= hud.upcomingSpeedTrap.targetKmh
+                ? 'border-emerald-400/60 bg-emerald-950/55'
+                : 'border-cyan-400/50 bg-black/80'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs shrink-0">📷</span>
+              <span className="font-display font-bold text-[10px] tracking-[0.18em] uppercase text-cyan-200 truncate">
+                SPEED TRAP · {hud.upcomingSpeedTrap.distanceMeters}m
+              </span>
+            </div>
+            <span
+              className={`font-mono-num text-[11px] font-bold shrink-0 ${
+                hud.speedKmh >= hud.upcomingSpeedTrap.targetKmh
+                  ? 'text-emerald-300'
+                  : 'text-amber-300'
+              }`}
+            >
+              {hud.upcomingSpeedTrap.targetKmh} KM/H
+            </span>
           </div>
         )}
 

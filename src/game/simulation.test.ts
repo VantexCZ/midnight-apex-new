@@ -814,4 +814,117 @@ test('returnToTitle banks earned mid-run coins without double-counting', () => {
   assert.equal(loadTotalCoins(mockStorage), 115);
 });
 
+test('VALKYRIE X-R catalog, purchase flow, 3-chain Overdrive Reactor, 25% lower NOS burn & +15% INSANE NOS bonus', () => {
+  assert.ok(CAR_CATALOG.valkyrie_xr);
+  assert.equal(CAR_CATALOG.valkyrie_xr.price, 600);
+  assert.equal(CAR_CATALOG.valkyrie_xr.topSpeedKmh, 434);
+
+  const memory = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memory.set(k, v);
+    },
+  };
+  saveTotalCoins(650, mockStorage);
+  const res = buyCar('valkyrie_xr', mockStorage);
+  assert.equal(res.success, true);
+  assert.equal(res.coinsRemaining, 50);
+  assert.equal(loadSelectedCar(mockStorage), 'valkyrie_xr');
+
+  // Compare Nitrous burn rate: VALKYRIE X-R should consume ~25% less NOS than APEX GT-R
+  const valkyrie = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 5050);
+  valkyrie.startRun('valkyrie_xr');
+  valkyrie.traffic = [];
+  const apex = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 5050);
+  apex.startRun('apex_gtr');
+  apex.traffic = [];
+
+  for (let i = 0; i < 60; i++) {
+    valkyrie.step(1 / 60, { ...IDLE_INPUT, nitrousHeld: true });
+    apex.step(1 / 60, { ...IDLE_INPUT, nitrousHeld: true });
+  }
+  assert.ok(
+    valkyrie.player.nitrous > apex.player.nitrous + 4.5,
+    `Expected VALKYRIE X-R NOS (${valkyrie.player.nitrous.toFixed(1)}) to exceed APEX GT-R (${apex.player.nitrous.toFixed(1)})`,
+  );
+
+  // Verify 3-near-miss APEX OVERDRIVE ignition and +15% extra NOS on INSANE pass
+  valkyrie.player.nitrous = 20;
+  let overdriveIgnitedAtPass = -1;
+  for (let pass = 1; pass <= 3; pass++) {
+    const car = valkyrie.createTrafficVehicle('sedan', 2, -0.8);
+    car.x = valkyrie.player.x + (0.98 + car.halfWidth + 0.18); // <0.42m -> INSANE
+    car.speedMs = 20;
+    valkyrie.traffic = [car];
+
+    const nosBefore = valkyrie.player.nitrous;
+    const ev = valkyrie.step(1 / 60, IDLE_INPUT);
+    assert.equal(ev.nearMisses.length, 1);
+    assert.equal(ev.nearMisses[0].tier, 'INSANE');
+    // Standard INSANE gives +18% NOS; VALKYRIE adds +15% -> >= +32% gain
+    assert.ok(
+      valkyrie.player.nitrous >= Math.min(100, nosBefore + 32),
+      `Expected INSANE pass to grant +33% NOS on VALKYRIE X-R (before=${nosBefore}, after=${valkyrie.player.nitrous})`,
+    );
+    if (ev.nearMisses[0].overdriveJustActivated) {
+      overdriveIgnitedAtPass = pass;
+    }
+  }
+  assert.equal(overdriveIgnitedAtPass, 3);
+  assert.equal(valkyrie.apexOverdrive, true);
+});
+
+test('Highway Speed Trap alerts within 280m, rewards passing at target speed, and advances every 1.5km', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 6060);
+  sim.startRun('apex_gtr');
+  sim.traffic = [];
+  sim.nextRivalTriggerMeters = 999999;
+
+  // Before 1220m, no upcoming speed trap alert
+  sim.distanceMeters = 1000;
+  assert.equal(sim.getUpcomingSpeedTrap(), null);
+
+  // Within 280m of 1500m trap, alert appears with target 240 km/h
+  sim.distanceMeters = 1320;
+  const upcoming = sim.getUpcomingSpeedTrap();
+  assert.ok(upcoming !== null);
+  assert.equal(upcoming.distanceMeters, 180);
+  assert.equal(upcoming.targetKmh, 240);
+
+  // Cross 1500m at 280 km/h -> PASS!
+  sim.distanceMeters = 1499.2;
+  sim.player.speedMs = 280 / 3.6;
+  sim.player.speedKmh = 280;
+  sim.player.nitrous = 40;
+  const coinsBefore = sim.coinsCollectedInRun;
+  const scoreBefore = sim.score;
+
+  const passEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.ok(passEv.speedTrap !== null);
+  assert.equal(passEv.speedTrap.passed, true);
+  assert.equal(passEv.speedTrap.targetKmh, 240);
+  assert.equal(passEv.speedTrap.coinReward, 25);
+  assert.equal(sim.speedTrapsCleared, 1);
+  const expectedCheckpointCoins = passEv.checkpointReached ? 10 : 0;
+  assert.equal(sim.coinsCollectedInRun, coinsBefore + 25 + expectedCheckpointCoins);
+  assert.ok(sim.score >= scoreBefore + 2500);
+  assert.ok(sim.player.nitrous >= 64);
+
+  // Next trap is at 3000m with escalated target 270 km/h; cross slowly -> MISS
+  sim.distanceMeters = 2999.5;
+  sim.player.speedMs = 170 / 3.6;
+  sim.player.speedKmh = 170;
+  const coinsBeforeMiss = sim.coinsCollectedInRun;
+  const missEv = sim.step(1 / 60, { ...IDLE_INPUT, brakeHeld: true });
+  assert.ok(missEv.speedTrap !== null);
+  assert.equal(missEv.speedTrap.passed, false);
+  assert.equal(missEv.speedTrap.targetKmh, 270);
+  assert.equal(missEv.speedTrap.coinReward, 0);
+  const missCheckpointCoins = missEv.checkpointReached ? 10 : 0;
+  assert.equal(sim.coinsCollectedInRun, coinsBeforeMiss + missCheckpointCoins);
+  assert.equal(sim.speedTrapsCleared, 1);
+});
+
+
 

@@ -49,6 +49,7 @@ function createInitialHud(): HudSnapshot {
     selectedCar: loadSelectedCar(),
     unlockedCars: loadUnlockedCars(),
     checkpointFlash: false,
+    upcomingSpeedTrap: null,
     rival: null,
   };
 }
@@ -57,6 +58,8 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MidnightApexEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [mountNonce, setMountNonce] = useState(0);
 
   // Direct DOM refs for 60Hz HUD telemetry without React reconciliation
   const scoreEl = useRef<HTMLSpanElement | null>(null);
@@ -165,6 +168,27 @@ export default function App() {
         // Dark asphalt radar field
         ctx.fillStyle = 'rgba(6, 10, 18, 0.92)';
         ctx.fillRect(0, 0, w, h);
+
+        // Live Open-Corridor Guidance: highlight guaranteed passable escape lane in dense traffic
+        if (frame.recommendedLane >= 0 && frame.recommendedLane < 4) {
+          const laneW = w / 4;
+          const laneX = frame.recommendedLane * laneW;
+          const grad = ctx.createLinearGradient(0, 0, 0, h);
+          grad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
+          grad.addColorStop(0.75, 'rgba(16, 185, 129, 0.08)');
+          grad.addColorStop(1, 'rgba(16, 185, 129, 0.02)');
+          ctx.fillStyle = grad;
+          ctx.fillRect(laneX + 1, 2, laneW - 2, h - 4);
+
+          const cx = laneX + laneW * 0.5;
+          ctx.fillStyle = 'rgba(52, 211, 153, 0.85)';
+          ctx.beginPath();
+          ctx.moveTo(cx, 5);
+          ctx.lineTo(cx + 4, 10);
+          ctx.lineTo(cx - 4, 10);
+          ctx.closePath();
+          ctx.fill();
+        }
 
         // 4-lane dashed dividers & outer edge lines
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
@@ -286,23 +310,34 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart') === '1';
 
-    const engine = new MidnightApexEngine(
-      container,
-      {
-        onHudState: (snapshot) => {
-          setHud(snapshot);
+    let engine: MidnightApexEngine | null = null;
+    try {
+      setWebglError(null);
+      engine = new MidnightApexEngine(
+        container,
+        {
+          onHudState: (snapshot) => {
+            setHud(snapshot);
+          },
+          onLiveTelemetry: applyLiveTelemetry,
         },
-        onLiveTelemetry: applyLiveTelemetry,
-      },
-      autostart,
-    );
-    engineRef.current = engine;
+        autostart,
+      );
+      engineRef.current = engine;
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'WebGL graphics context could not be initialized.';
+      setWebglError(msg);
+      return;
+    }
 
     return () => {
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
-  }, [applyLiveTelemetry]);
+  }, [applyLiveTelemetry, mountNonce]);
 
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -346,7 +381,44 @@ export default function App() {
       {/* Isolated WebGL viewport mount container */}
       <div ref={canvasMountRef} className="fixed inset-0 w-full h-full" />
 
-      {hud.gameState === 'title' && (
+      {webglError && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-[#04060b]/95"
+          role="alert"
+        >
+          <div className="hud-panel hud-chamfer max-w-md w-full p-7 flex flex-col gap-4 border border-rose-500/40">
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-semibold tracking-[0.2em] text-rose-400 uppercase">
+                Graphics Context Unavailable
+              </span>
+              <h2 className="font-display font-extrabold text-2xl tracking-[0.12em] text-white m-0">
+                WEBGL RESET REQUIRED
+              </h2>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed m-0">
+              Your browser temporarily paused or blocked 3D WebGL rendering for this tab. Retry below or reload the page to restore the 3D engine.
+            </p>
+            <div className="flex items-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setMountNonce((n) => n + 1)}
+                className="hud-chamfer-sm flex-1 py-3 px-4 bg-[#e11d38] hover:bg-[#f02843] text-white font-display font-bold text-xs tracking-[0.16em] uppercase cursor-pointer"
+              >
+                Retry 3D Engine
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="hud-chamfer-sm py-3 px-4 bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-slate-200 font-display font-semibold text-xs tracking-[0.14em] uppercase cursor-pointer"
+              >
+                Reload Page
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!webglError && hud.gameState === 'title' && (
         <TitleScreen
           records={hud.records}
           muted={hud.muted}

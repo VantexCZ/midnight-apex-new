@@ -119,6 +119,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               {run.rivalsDefeated > 0
                 ? ` · ${run.rivalsDefeated} rival${run.rivalsDefeated > 1 ? 's' : ''} beaten`
                 : ''}
+              {(run.speedTrapsCleared ?? 0) > 0
+                ? ` · ${run.speedTrapsCleared} speed trap${run.speedTrapsCleared > 1 ? 's' : ''}`
+                : ''}
             </p>
           </div>
           {run.isNewBestScore && (

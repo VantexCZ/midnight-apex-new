@@ -414,37 +414,46 @@ export class WeatherAndEffects {
     }
     this.group.add(this.sparkMesh);
 
-    // 4. Recalibrated GPU Post-Processing Stack with optimized HalfFloat render target (no heavy MSAA FBO blit)
-    // High luminance threshold (0.90), controlled strength (0.42), tight radius (0.24)
-    if (!isSoftwareGl) {
-      const width = Math.max(1, window.innerWidth);
-      const height = Math.max(1, window.innerHeight);
-      const pr = renderer.getPixelRatio();
+    // 4. Recalibrated GPU Post-Processing Stack with safe HalfFloat/UnsignedByte render target
+    if (!isSoftwareGl && renderer.capabilities.isWebGL2) {
+      try {
+        const width = Math.max(1, window.innerWidth);
+        const height = Math.max(1, window.innerHeight);
+        const pr = renderer.getPixelRatio();
 
-      this.composerTarget = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(width * pr)),
-        Math.max(1, Math.floor(height * pr)),
-        {
-          type: THREE.HalfFloatType,
-          samples: 0,
-        },
-      );
-      this.composer = new EffectComposer(renderer, this.composerTarget);
-      this.composer.setPixelRatio(pr);
-      this.composer.setSize(width, height);
-      this.composer.addPass(new RenderPass(scene, camera));
+        this.composerTarget = new THREE.WebGLRenderTarget(
+          Math.max(1, Math.floor(width * pr)),
+          Math.max(1, Math.floor(height * pr)),
+          {
+            type: THREE.HalfFloatType,
+            samples: 0,
+          },
+        );
+        this.composer = new EffectComposer(renderer, this.composerTarget);
+        this.composer.setPixelRatio(pr);
+        this.composer.setSize(width, height);
+        this.composer.addPass(new RenderPass(scene, camera));
 
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-        0.18, // crisp restrained strength (pure light cores only, zero milky asphalt haze)
-        0.16, // tight optical radius
-        0.95, // high peak luminance threshold
-      );
-      this.composer.addPass(this.bloomPass);
+        this.bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
+          0.18, // crisp restrained strength (pure light cores only, zero milky asphalt haze)
+          0.16, // tight optical radius
+          0.95, // high peak luminance threshold
+        );
+        this.composer.addPass(this.bloomPass);
 
-      this.lensPass = new ShaderPass(CinematicRainLensShader);
-      this.lensPass.uniforms.uAspect.value = width / Math.max(1, height);
-      this.composer.addPass(this.lensPass);
+        this.lensPass = new ShaderPass(CinematicRainLensShader);
+        this.lensPass.uniforms.uAspect.value = width / Math.max(1, height);
+        this.composer.addPass(this.lensPass);
+      } catch {
+        this.composerTarget?.dispose();
+        this.composerTarget = null;
+        this.bloomPass?.dispose();
+        this.bloomPass = null;
+        this.lensPass?.dispose();
+        this.lensPass = null;
+        this.composer = null;
+      }
     }
   }
 

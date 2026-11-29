@@ -17,7 +17,12 @@ export type TrafficVehicleType =
   | 'motorcycle'
   | 'supercar';
 
-export type CarId = 'apex_gtr' | 'phantom_hyperion' | 'titan_vulcan' | 'spectre_v12';
+export type CarId =
+  | 'apex_gtr'
+  | 'phantom_hyperion'
+  | 'titan_vulcan'
+  | 'spectre_v12'
+  | 'valkyrie_xr';
 
 export type RivalPhase = 'approaching' | 'intro_pause' | 'racing';
 
@@ -52,7 +57,7 @@ export interface RivalEntity {
   laneSwitchCooldown: number;
   /** Player lead over rival in meters (+ = player ahead, - = rival ahead). */
   gapMeters: number;
-  /** Remaining input-lock seconds during intro_pause so player cannot dismiss mid-steer. */
+  /** Remaining input-lock seconds during intro_pause so player cannot dismiss mid-steers. */
   introLockRemaining: number;
 }
 
@@ -70,6 +75,19 @@ export interface RivalOutcomeEvent {
   profile: RivalProfile;
   coinReward: number;
   scoreReward: number;
+}
+
+export interface SpeedTrapEvent {
+  passed: boolean;
+  clockedKmh: number;
+  targetKmh: number;
+  coinReward: number;
+  scoreReward: number;
+}
+
+export interface UpcomingSpeedTrap {
+  distanceMeters: number;
+  targetKmh: number;
 }
 
 export interface CarSpec {
@@ -112,6 +130,7 @@ export interface RunStats {
   coinsCollected: number;
   slingshotCount: number;
   rivalsDefeated: number;
+  speedTrapsCleared: number;
   isNewBestScore: boolean;
   isNewTopSpeed: boolean;
   isNewLongestChain: boolean;
@@ -134,7 +153,7 @@ export interface HudCallout {
   id: number;
   label: string;
   sublabel: string;
-  tier: NearMissTier | 'OVERDRIVE' | 'SLINGSHOT' | 'RIVAL_WIN' | 'RIVAL_LOSS';
+  tier: NearMissTier | 'OVERDRIVE' | 'SLINGSHOT' | 'RIVAL_WIN' | 'RIVAL_LOSS' | 'SPEED_TRAP';
 }
 
 export interface RadarBlip {
@@ -179,6 +198,7 @@ export interface HudSnapshot {
   unlockedCars: CarId[];
   checkpointFlash?: boolean;
   rival: RivalHudState | null;
+  upcomingSpeedTrap: UpcomingSpeedTrap | null;
 }
 
 export interface TrafficEntity {
@@ -256,6 +276,7 @@ export interface SimTickEvents {
   rivalApproaching: RivalProfile | null;
   rivalIntroTriggered: RivalProfile | null;
   rivalOutcome: RivalOutcomeEvent | null;
+  speedTrap: SpeedTrapEvent | null;
 }
 
 export interface LeaderboardEntry {
