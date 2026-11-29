@@ -261,13 +261,25 @@ export const GameHud: React.FC<GameHudProps> = ({
           className="fixed inset-x-0 top-28 sm:top-32 flex justify-center pointer-events-none"
           style={{ zIndex: 18 }}
         >
-          <div className="animate-callout hud-panel hud-chamfer-sm px-5 py-1.5 border border-cyan-400/50 bg-black/75 flex items-center gap-2">
-            <span className="text-[10px] font-bold tracking-[0.24em] text-cyan-400 uppercase">
-              ENTERING
-            </span>
-            <span className="font-display font-bold text-sm tracking-[0.16em] text-white uppercase">
-              {hud.zoneBanner}
-            </span>
+          <div className="animate-callout hud-panel hud-chamfer-sm px-5 py-2 border border-cyan-400/50 bg-black/80 flex flex-col items-center gap-0.5">
+            <div className="flex items-center gap-2">
+              {hud.routeShield && (
+                <span className="px-1.5 py-0.5 bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-display font-extrabold text-[10px] tracking-wider">
+                  {hud.routeShield}
+                </span>
+              )}
+              <span className="text-[10px] font-bold tracking-[0.24em] text-cyan-400 uppercase">
+                ENTERING
+              </span>
+              <span className="font-display font-bold text-sm tracking-[0.16em] text-white uppercase">
+                {hud.zoneBanner}
+              </span>
+            </div>
+            {hud.zoneDescription && (
+              <span className="text-[10px] tracking-[0.14em] text-slate-300 uppercase">
+                {hud.zoneDescription}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -287,10 +299,22 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         {hud.zoneName && (
-          <div className="hud-panel hud-chamfer-sm px-3 py-1 flex items-center gap-2 border-cyan-500/30 bg-black/60 shadow-[0_4px_16px_rgba(6,182,212,0.15)]">
-            <span className="text-xs">🛣️</span>
-            <div className="flex flex-col">
-              <span className="text-[9px] font-bold tracking-[0.2em] text-cyan-400 uppercase">ZONE</span>
+          <div
+            data-testid="hud-zone"
+            className="hud-panel hud-chamfer-sm px-3 py-1.5 flex items-center gap-2 border-cyan-500/30 bg-black/65 shadow-[0_4px_16px_rgba(6,182,212,0.15)]"
+          >
+            {hud.routeShield ? (
+              <span className="px-1.5 py-0.5 bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-display font-extrabold text-[11px] tracking-wider shrink-0">
+                {hud.routeShield}
+              </span>
+            ) : (
+              <span className="text-xs">🛣️</span>
+            )}
+            <div className="flex flex-col leading-tight">
+              <span className="text-[9px] font-bold tracking-[0.18em] text-cyan-400 uppercase">
+                {hud.districtTag ?? 'ZONE'}
+                {hud.routeCode ? ` · ${hud.routeCode}` : ''}
+              </span>
               <span className="font-display font-bold text-xs text-slate-100 tracking-wider">
                 {hud.zoneName}
               </span>

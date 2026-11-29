@@ -780,11 +780,41 @@ function generateTrailerTextures(maxAniso: number): {
   return { map, normalMap };
 }
 
-function generateGantrySignTexture(maxAniso: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
+export interface GantrySignInfo {
+  currentShield: string;
+  currentTitle: string;
+  currentSubtitle: string;
+  nextShield: string;
+  nextTitle: string;
+  nextSubtitle: string;
+  accentHex?: string;
+}
+
+const DEFAULT_GANTRY_SIGN: GantrySignInfo = {
+  currentShield: 'W1',
+  currentTitle: 'NEO-TOKYO EXPRESSWAY',
+  currentSubtitle: 'CENTRAL RING  ·  NORTH',
+  nextShield: 'B1',
+  nextTitle: 'BAYSIDE SUSPENSION',
+  nextSubtitle: 'NEXT  1.5 KM',
+};
+
+function fitSignText(text: string, maxChars: number): string {
+  const clean = text.trim().toUpperCase();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars - 1)}…`;
+}
+
+/**
+ * Repaints the overhead highway gantry sign canvas in-place to display the active
+ * procedural route's current district, route shield, and next upcoming location.
+ */
+export function paintGantrySignCanvas(
+  canvas: HTMLCanvasElement,
+  info: GantrySignInfo,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
   const bgGrad = ctx.createLinearGradient(0, 0, 0, 256);
   bgGrad.addColorStop(0, '#07402c');
@@ -804,7 +834,7 @@ function generateGantrySignTexture(maxAniso: number): THREE.CanvasTexture {
     ctx.fillRect(sx, 0, sw, 256);
   }
 
-  // Retro-reflective white outer border with rounded feel
+  // Retro-reflective white outer border
   ctx.strokeStyle = '#e8f3ee';
   ctx.lineWidth = 10;
   ctx.strokeRect(14, 14, 996, 228);
@@ -813,43 +843,43 @@ function generateGantrySignTexture(maxAniso: number): THREE.CanvasTexture {
   ctx.fillStyle = 'rgba(232, 241, 238, 0.65)';
   ctx.fillRect(510, 26, 4, 204);
 
-  // Route shield badge (LEFT)
+  // Route shield badge (LEFT — current location)
   ctx.fillStyle = '#0f3c7a';
-  ctx.fillRect(42, 40, 74, 54);
+  ctx.fillRect(40, 40, 72, 54);
   ctx.strokeStyle = '#eff8f4';
   ctx.lineWidth = 3;
-  ctx.strokeRect(42, 40, 74, 54);
+  ctx.strokeRect(40, 40, 72, 54);
   ctx.fillStyle = '#f8fafc';
   ctx.font = '800 24px "Oxanium", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('W1', 79, 76);
+  ctx.fillText(fitSignText(info.currentShield, 3), 76, 76);
 
   ctx.fillStyle = '#f2faf6';
-  ctx.font = '700 40px "Plus Jakarta Sans", sans-serif';
+  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('APEX EXPRESSWAY', 302, 84);
+  ctx.fillText(fitSignText(info.currentTitle, 19), 308, 82);
 
   ctx.fillStyle = '#f8c957';
-  ctx.font = '700 26px "JetBrains Mono", monospace';
-  ctx.fillText('SECTOR 09  ·  NORTH', 262, 134);
+  ctx.font = '700 23px "JetBrains Mono", monospace';
+  ctx.fillText(fitSignText(info.currentSubtitle, 24), 266, 132);
 
-  // Route shield badge (RIGHT)
-  ctx.fillStyle = '#b91c1c';
-  ctx.fillRect(540, 40, 74, 54);
+  // Route shield badge (RIGHT — upcoming location)
+  ctx.fillStyle = info.accentHex || '#b91c1c';
+  ctx.fillRect(536, 40, 72, 54);
   ctx.strokeStyle = '#eff8f4';
   ctx.lineWidth = 3;
-  ctx.strokeRect(540, 40, 74, 54);
+  ctx.strokeRect(536, 40, 72, 54);
   ctx.fillStyle = '#f8fafc';
   ctx.font = '800 24px "Oxanium", sans-serif';
-  ctx.fillText('E4', 577, 76);
+  ctx.fillText(fitSignText(info.nextShield, 3), 572, 76);
 
   ctx.fillStyle = '#f2faf6';
-  ctx.font = '700 40px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('HARBOR TUNNEL', 796, 84);
+  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(fitSignText(info.nextTitle, 19), 800, 82);
 
   ctx.fillStyle = '#cce7dc';
-  ctx.font = '600 26px "JetBrains Mono", monospace';
-  ctx.fillText('BAYSIDE  2.4 KM', 762, 134);
+  ctx.font = '600 23px "JetBrains Mono", monospace';
+  ctx.fillText(fitSignText(info.nextSubtitle, 24), 762, 132);
 
   const drawDownArrow = (cx: number, cy: number) => {
     ctx.fillStyle = '#f2faf6';
@@ -868,6 +898,13 @@ function generateGantrySignTexture(maxAniso: number): THREE.CanvasTexture {
   drawDownArrow(364, 192);
   drawDownArrow(660, 192);
   drawDownArrow(864, 192);
+}
+
+function generateGantrySignTexture(maxAniso: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 256;
+  paintGantrySignCanvas(canvas, DEFAULT_GANTRY_SIGN);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

@@ -8,7 +8,12 @@ interface TitleScreenProps {
   coins: number;
   selectedCar: CarId;
   unlockedCars: CarId[];
+  zoneName?: string;
+  routeShield?: string;
+  districtTag?: string;
+  routeCode?: string;
   onStart: () => void;
+  onRegenerateRoute: () => void;
   onOpenSettings: () => void;
   onToggleMute: () => void;
   onShowLeaderboard: () => void;
@@ -31,7 +36,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   coins,
   selectedCar,
   unlockedCars,
+  zoneName,
+  routeShield,
+  districtTag,
+  routeCode,
   onStart,
+  onRegenerateRoute,
   onOpenSettings,
   onToggleMute,
   onShowLeaderboard,
@@ -58,21 +68,78 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           'linear-gradient(18deg, rgba(4,6,11,0.88) 0%, rgba(4,6,11,0.48) 38%, rgba(4,6,11,0.08) 72%, rgba(4,6,11,0.25) 100%)',
       }}
     >
-      {/* Top utility controls & Total Coins display */}
-      <div className="flex justify-between items-center w-full pointer-events-auto">
-        {/* Coins Badge */}
-        <div className="hud-panel hud-chamfer-sm px-4 py-2 flex items-center gap-2 border border-amber-500/40 bg-amber-500/10 shadow-[0_0_15px_rgba(245,158,11,0.25)]">
-          <span className="text-base">🪙</span>
-          <span className="font-display font-bold text-sm text-amber-300 tracking-wider">
-            {coins.toLocaleString()}
-          </span>
-          <span className="text-[10px] uppercase tracking-widest text-amber-400/80 font-semibold">
-            COINS
-          </span>
+      {/* Top utility controls, Total Coins & Procedural Route Strip */}
+      <div className="flex justify-between items-center gap-3 w-full pointer-events-auto">
+        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+          {/* Coins Badge */}
+          <div className="hud-panel hud-chamfer-sm px-4 py-2 flex items-center gap-2 border border-amber-500/40 bg-amber-500/10 shadow-[0_0_15px_rgba(245,158,11,0.25)] shrink-0">
+            <span className="text-base">🪙</span>
+            <span className="font-display font-bold text-sm text-amber-300 tracking-wider">
+              {coins.toLocaleString()}
+            </span>
+            <span className="text-[10px] uppercase tracking-widest text-amber-400/80 font-semibold">
+              COINS
+            </span>
+          </div>
+
+          {/* Procedural Highway Route Indicator & Live Reroll */}
+          {zoneName && (
+            <div
+              data-testid="title-route-bar"
+              className="hud-panel hud-chamfer-sm pl-3 pr-1.5 py-1.5 flex items-center gap-2.5 border border-sky-400/35 bg-slate-950/75 shadow-[0_4px_18px_rgba(0,0,0,0.4)] max-w-full"
+            >
+              {routeShield && (
+                <span className="px-1.5 py-0.5 bg-sky-500/20 border border-sky-400/50 text-sky-200 font-display font-extrabold text-[11px] tracking-wider shrink-0">
+                  {routeShield}
+                </span>
+              )}
+              <div className="flex flex-col leading-tight min-w-0">
+                <span
+                  data-testid="title-route-zone"
+                  className="font-display font-bold text-xs text-white tracking-[0.1em] uppercase truncate"
+                >
+                  {zoneName}
+                </span>
+                <span
+                  data-testid="title-route-code"
+                  className="text-[9px] font-mono-num tracking-[0.16em] text-slate-400 uppercase truncate"
+                >
+                  {districtTag ? `${districtTag} · ` : ''}
+                  {routeCode ?? 'ROUTE'}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="new-route-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onRegenerateRoute();
+                }}
+                tabIndex={-1}
+                title="Generate a fresh procedural highway route"
+                className="hud-chamfer-sm px-2.5 py-1.5 bg-white/[0.07] hover:bg-sky-500/25 border border-white/15 hover:border-sky-400/60 text-[10px] font-display font-bold tracking-[0.14em] uppercase text-sky-200 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  className="w-3 h-3"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  aria-hidden="true"
+                >
+                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                  <path d="M3 3v5h5" />
+                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                  <path d="M16 16h5v5" />
+                </svg>
+                <span>NEW ROUTE</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Sleek Settings & Audio controls */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={(e) => {

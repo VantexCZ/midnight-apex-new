@@ -343,6 +343,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
 
   const handleStart = useCallback(() => engineRef.current?.startGame(), []);
+  const handleRegenerateRoute = useCallback(() => engineRef.current?.regenerateProceduralMap(), []);
   const handlePause = useCallback(() => engineRef.current?.pauseGame(), []);
   const handleResume = useCallback(() => engineRef.current?.resumeGame(), []);
   const handleTitle = useCallback(() => engineRef.current?.returnToTitle(), []);
@@ -425,7 +426,12 @@ export default function App() {
           coins={hud.coins ?? 0}
           selectedCar={hud.selectedCar ?? 'apex_gtr'}
           unlockedCars={hud.unlockedCars ?? ['apex_gtr']}
+          zoneName={hud.zoneName}
+          routeShield={hud.routeShield}
+          districtTag={hud.districtTag}
+          routeCode={hud.routeCode}
           onStart={handleStart}
+          onRegenerateRoute={handleRegenerateRoute}
           onOpenSettings={() => setShowSettings(true)}
           onShowLeaderboard={() => setShowLeaderboard(true)}
           onToggleMute={handleToggleMute}

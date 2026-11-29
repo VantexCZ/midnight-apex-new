@@ -535,10 +535,18 @@ export function createIndustrialCraneGeometry(): THREE.BufferGeometry {
 /**
  * Generates a 360-degree distant horizon mountain & far metropolitan ridge ring (radius ~345m)
  * that grounds the sky dome and eliminates any barren horizon void at the end of the highway.
+ * Accepts a procedural `profileSeed` so every generated map has its own skyline & ridge profile.
  */
-export function createHorizonSilhouetteGeometry(radius = 345, segments = 96): THREE.BufferGeometry {
+export function createHorizonSilhouetteGeometry(
+  radius = 345,
+  segments = 96,
+  profileSeed = 0,
+): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
+  const pA = 0.4 + profileSeed * 1.17;
+  const pB = -1.2 + profileSeed * 2.31;
+  const pC = 2.1 + profileSeed * 0.73;
 
   for (let i = 0; i < segments; i++) {
     const a0 = (i / segments) * Math.PI * 2;
@@ -547,11 +555,11 @@ export function createHorizonSilhouetteGeometry(radius = 345, segments = 96): TH
     const ridgeHeight = (a: number) => {
       const mtn =
         16 +
-        Math.sin(a * 5 + 0.4) * 11 +
-        Math.cos(a * 11 - 1.2) * 7 +
-        Math.sin(a * 23 + 2.1) * 4.5;
-      // Subtle stepped urban horizon bumps
-      const city = Math.floor(detHash(Math.round(a * 14)) * 3) * 6;
+        Math.sin(a * 5 + pA) * 11 +
+        Math.cos(a * 11 + pB) * 7 +
+        Math.sin(a * 23 + pC) * 4.5;
+      // Subtle stepped urban horizon bumps varied by map seed
+      const city = Math.floor(detHash(Math.round(a * 14) + profileSeed * 19.3) * 3) * 6;
       return Math.max(8, mtn + city);
     };
 
@@ -580,4 +588,267 @@ export function createHorizonSilhouetteGeometry(radius = 345, segments = 96): TH
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * Generates a monumental highway Suspension Bridge Tower Pylon + Catenary Main Cables + Vertical Suspenders
+ * that straddles the expressway deck in the `bridge` biome.
+ * Spans `spanLength` along Z (default 92m) so repeated instances form a continuous golden-gate/bay-bridge span.
+ */
+export function createBridgeSuspensionSpanGeometries(
+  roadWidth: number,
+  spanLength = 92,
+): {
+  towerGeo: THREE.BufferGeometry;
+  cableGeo: THREE.BufferGeometry;
+  lightGeo: THREE.BufferGeometry;
+} {
+  const halfSpanX = roadWidth * 0.5 + 2.55;
+  const towerHeight = 44;
+  const halfZ = spanLength * 0.5;
+
+  const towerParts: THREE.BufferGeometry[] = [];
+  const mainLeg = new THREE.BoxGeometry(1.55, towerHeight + 10, 2.2);
+  const legCap = new THREE.BoxGeometry(2.05, 1.4, 2.7);
+  const crossPortal = new THREE.BoxGeometry(halfSpanX * 2 + 1.2, 1.85, 1.65);
+  const crossBrace = new THREE.BoxGeometry(halfSpanX * 1.12, 0.58, 0.58);
+  const saddle = new THREE.BoxGeometry(1.6, 1.15, 3.2);
+  const pierFoot = new THREE.BoxGeometry(3.2, 9.0, 5.4);
+
+  for (const side of [-1, 1]) {
+    const px = side * halfSpanX;
+    // Slight inward architectural taper via subtle Z-roll + lower ocean pier footing
+    towerParts.push(
+      bake(mainLeg, px, towerHeight * 0.5 - 5.0, 0, 0, 0, -side * 0.022),
+      bake(legCap, px * 0.96, towerHeight - 0.5, 0),
+      bake(saddle, px * 0.96, towerHeight + 0.55, 0),
+      bake(pierFoot, px * 1.03, -5.5, 0),
+    );
+  }
+
+  // Horizontal portal struts high above traffic clearance (y = 14.5, 27.5, 40.2) + X-bracing
+  towerParts.push(
+    bake(crossPortal, 0, 14.5, 0),
+    bake(crossPortal, 0, 27.5, 0, 0, 0, 0, 0.97, 0.92, 0.92),
+    bake(crossPortal, 0, 40.2, 0, 0, 0, 0, 0.94, 0.95, 0.95),
+    bake(crossBrace, 0, 21.0, 0, 0, 0, 0.42),
+    bake(crossBrace, 0, 21.0, 0, 0, 0, -0.42),
+    bake(crossBrace, 0, 33.8, 0, 0, 0, 0.40),
+    bake(crossBrace, 0, 33.8, 0, 0, 0, -0.40),
+  );
+
+  mainLeg.dispose();
+  legCap.dispose();
+  crossPortal.dispose();
+  crossBrace.dispose();
+  saddle.dispose();
+  pierFoot.dispose();
+
+  // Catenary main suspension cables (TubeGeometry) + vertical steel suspender ropes along both flanks
+  const cableParts: THREE.BufferGeometry[] = [];
+  const cableSagLowY = 10.5;
+  const cablePeakY = towerHeight + 0.3;
+
+  for (const side of [-1, 1]) {
+    const cx = side * (halfSpanX - 0.12);
+    const curvePts: THREE.Vector3[] = [];
+    const steps = 16;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps; // 0..1 across [-halfZ, +halfZ]
+      const z = -halfZ + t * spanLength;
+      // Catenary curve peaking at tower (z=0) and dipping smoothly to midspan (±halfZ)
+      const u = Math.abs(z) / halfZ; // 0 at tower, 1 at midspan
+      const y = cablePeakY - (cablePeakY - cableSagLowY) * (1 - (1 - u) * (1 - u));
+      curvePts.push(new THREE.Vector3(cx, y, z));
+    }
+    const cableCurve = new THREE.CatmullRomCurve3(curvePts);
+    const mainCable = new THREE.TubeGeometry(cableCurve, 20, 0.34, 6, false);
+    cableParts.push(bake(mainCable, 0, 0, 0));
+    mainCable.dispose();
+
+    // Vertical suspender hanger cables every ~11.5m anchoring the main cable down to the bridge deck
+    const hangerStep = spanLength / 8;
+    const unitHanger = new THREE.CylinderGeometry(0.065, 0.065, 1, 5);
+    for (let h = -3; h <= 3; h++) {
+      if (h === 0) continue; // tower stands at z=0
+      const hz = h * hangerStep;
+      const u = Math.abs(hz) / halfZ;
+      const topY = cablePeakY - (cablePeakY - cableSagLowY) * (1 - (1 - u) * (1 - u));
+      const hLen = Math.max(2, topY - 0.5);
+      cableParts.push(bake(unitHanger, cx, 0.5 + hLen * 0.5, hz, 0, 0, 0, 1, hLen, 1));
+    }
+    unitHanger.dispose();
+  }
+
+  // Structural steel outer deck girders anchoring the suspender ropes along both bridge flanks
+  const deckGirder = new THREE.BoxGeometry(0.46, 0.85, spanLength);
+  for (const side of [-1, 1]) {
+    towerParts.push(bake(deckGirder, side * (halfSpanX - 0.12), 0.36, 0));
+  }
+  deckGirder.dispose();
+
+  // Illuminated summit aviation beacons + sleek pylon accent strips + spaced hanger-anchor marker LEDs
+  const lightParts: THREE.BufferGeometry[] = [];
+  const beacon = new THREE.SphereGeometry(0.68, 8, 6);
+  const pylonStrip = new THREE.BoxGeometry(0.18, 22, 0.22);
+  const anchorLed = new THREE.BoxGeometry(0.16, 0.22, 0.95);
+  const hangerStep = spanLength / 8;
+  for (const side of [-1, 1]) {
+    const px = side * (halfSpanX - 0.68);
+    lightParts.push(
+      bake(beacon, side * (halfSpanX * 0.96), towerHeight + 1.65, 0),
+      bake(pylonStrip, px, 24.5, 0),
+    );
+    for (let h = -3; h <= 3; h++) {
+      if (h === 0) continue;
+      lightParts.push(bake(anchorLed, side * (halfSpanX - 0.42), 1.05, h * hangerStep));
+    }
+  }
+  beacon.dispose();
+  pylonStrip.dispose();
+  anchorLed.dispose();
+
+  return {
+    towerGeo: mergeList(towerParts),
+    cableGeo: mergeList(cableParts),
+    lightGeo: mergeList(lightParts),
+  };
+}
+
+/**
+ * Generates a composite Industrial Waterfront Petrochemical Silo Cluster + Refinery Flare Stack
+ * (grounded at y = 0) for the `industrial` port/refinery biome.
+ */
+export function createIndustrialSiloClusterGeometries(): {
+  tankGeo: THREE.BufferGeometry;
+  stackGeo: THREE.BufferGeometry;
+  beaconGeo: THREE.BufferGeometry;
+} {
+  const tankParts: THREE.BufferGeometry[] = [];
+  const pad = new THREE.BoxGeometry(20, 1.2, 16);
+  const mainTank = new THREE.CylinderGeometry(5.2, 5.2, 13.5, 16);
+  const dome = new THREE.SphereGeometry(5.2, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.5);
+  const subTank = new THREE.CylinderGeometry(3.4, 3.4, 10.5, 14);
+  const subDome = new THREE.SphereGeometry(3.4, 14, 7, 0, Math.PI * 2, 0, Math.PI * 0.5);
+  const ribBand = new THREE.CylinderGeometry(5.45, 5.45, 0.45, 16);
+  const pipeBridge = new THREE.CylinderGeometry(0.45, 0.45, 10.5, 8);
+  pipeBridge.rotateZ(Math.PI / 2);
+
+  tankParts.push(
+    bake(pad, 0, 0.6, 0),
+    bake(mainTank, -3.4, 7.95, 0),
+    bake(dome, -3.4, 14.7, 0, 0, 0, 0, 1, 0.45, 1),
+    bake(ribBand, -3.4, 5.2, 0),
+    bake(ribBand, -3.4, 10.4, 0),
+    bake(subTank, 5.2, 6.45, 1.6),
+    bake(subDome, 5.2, 11.7, 1.6, 0, 0, 0, 1, 0.45, 1),
+    bake(pipeBridge, 1.2, 10.8, 0.6),
+  );
+  pad.dispose();
+  mainTank.dispose();
+  dome.dispose();
+  subTank.dispose();
+  subDome.dispose();
+  ribBand.dispose();
+  pipeBridge.dispose();
+
+  // Tall tapered steel refinery exhaust / flare stack + structural collar rings + catwalk
+  const stackParts: THREE.BufferGeometry[] = [];
+  const stack = new THREE.CylinderGeometry(0.95, 2.25, 42, 12);
+  const stackCollar = new THREE.CylinderGeometry(1.75, 1.85, 0.9, 12);
+  const stackRim = new THREE.CylinderGeometry(1.35, 1.05, 1.6, 12);
+  const catwalk = new THREE.BoxGeometry(10.5, 0.35, 1.4);
+  const gantryLeg = new THREE.BoxGeometry(0.45, 14.5, 0.45);
+
+  stackParts.push(
+    bake(stack, 4.6, 21.0, -4.4),
+    bake(stackCollar, 4.6, 16.0, -4.4),
+    bake(stackCollar, 4.6, 29.0, -4.4, 0, 0, 0, 0.82, 1, 0.82),
+    bake(stackRim, 4.6, 42.2, -4.4),
+    bake(catwalk, 1.0, 14.2, -1.6),
+    bake(gantryLeg, 1.0, 7.25, -4.2),
+    bake(gantryLeg, -2.5, 7.25, -4.2),
+  );
+  stack.dispose();
+  stackCollar.dispose();
+  stackRim.dispose();
+  catwalk.dispose();
+  gantryLeg.dispose();
+
+  // Aviation red summit flare beacon + warm industrial worklight bars
+  const beaconParts: THREE.BufferGeometry[] = [];
+  const topBeacon = new THREE.SphereGeometry(0.85, 8, 6);
+  const workLight = new THREE.BoxGeometry(1.8, 0.32, 0.32);
+  beaconParts.push(
+    bake(topBeacon, 4.6, 43.4, -4.4),
+    bake(workLight, -3.4, 15.2, 4.8),
+    bake(workLight, 5.2, 12.1, 4.8),
+  );
+  topBeacon.dispose();
+  workLight.dispose();
+
+  return {
+    tankGeo: mergeList(tankParts),
+    stackGeo: mergeList(stackParts),
+    beaconGeo: mergeList(beaconParts),
+  };
+}
+
+/**
+ * Generates a sleek aerodynamic Orbital Skyway Portal Arch spanning cleanly above the elevated
+ * highway deck in the `skyline` stratospheric viaduct biome, with recessed continuous LED strips.
+ */
+export function createSkywayPortalArchGeometries(roadWidth: number): {
+  frameGeo: THREE.BufferGeometry;
+  glowGeo: THREE.BufferGeometry;
+} {
+  const halfX = roadWidth * 0.5 + 1.55;
+  const crownY = 12.6;
+
+  // Sweeping multi-segment aerodynamic arch via CatmullRomCurve3 + TubeGeometry + flanking fin piers
+  const archPts = [
+    new THREE.Vector3(-halfX - 0.65, -2.2, 0),
+    new THREE.Vector3(-halfX - 0.15, 5.8, 0),
+    new THREE.Vector3(-halfX * 0.62, 11.4, 0),
+    new THREE.Vector3(0, crownY, 0),
+    new THREE.Vector3(halfX * 0.62, 11.4, 0),
+    new THREE.Vector3(halfX + 0.15, 5.8, 0),
+    new THREE.Vector3(halfX + 0.65, -2.2, 0),
+  ];
+  const archCurve = new THREE.CatmullRomCurve3(archPts);
+  const outerRib = new THREE.TubeGeometry(archCurve, 26, 0.42, 7, false);
+
+  const frameParts: THREE.BufferGeometry[] = [
+    bake(outerRib, 0, 0, -0.55),
+    bake(outerRib, 0, 0, 0.55),
+  ];
+  outerRib.dispose();
+
+  // Cross-ties joining twin swept ribs + tapered wing-like base stanchions
+  const tie = new THREE.BoxGeometry(0.28, 0.26, 1.35);
+  const finBase = new THREE.BoxGeometry(0.95, 4.6, 2.4);
+  for (let i = 1; i <= 5; i++) {
+    const p = archCurve.getPoint(i / 6);
+    frameParts.push(bake(tie, p.x, p.y, 0));
+  }
+  frameParts.push(
+    bake(finBase, -halfX - 0.42, 1.6, 0, 0, 0, -0.1),
+    bake(finBase, halfX + 0.42, 1.6, 0, 0, 0, 0.1),
+  );
+  tie.dispose();
+  finBase.dispose();
+
+  // Continuous glowing neon inner rib strip tracing the arch soffit
+  const innerPts = archPts.map(
+    (pt) => new THREE.Vector3(pt.x * 0.94, Math.max(0.6, pt.y - 0.52), 0),
+  );
+  const innerCurve = new THREE.CatmullRomCurve3(innerPts);
+  const glowTube = new THREE.TubeGeometry(innerCurve, 24, 0.13, 6, false);
+  const glowGeo = bake(glowTube, 0, 0, 0);
+  glowTube.dispose();
+
+  return {
+    frameGeo: mergeList(frameParts),
+    glowGeo,
+  };
 }

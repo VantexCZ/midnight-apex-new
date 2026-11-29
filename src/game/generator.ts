@@ -63,10 +63,40 @@ export const HIGHWAY_ZONES: HighwayZone[] = [
   },
 ];
 
+import {
+  getCurvatureForMap,
+  getInterpolatedAmplitudeForMap,
+  getNextZoneAfterDistanceForMap,
+  getZoneAtDistanceForMap,
+  type ProceduralMapBlueprint,
+  type ProceduralZoneSegment,
+} from './proceduralMap';
+
+let activeProceduralMap: ProceduralMapBlueprint | null = null;
+
+/**
+ * Sets or clears the active run's procedural map blueprint.
+ * Passing null restores the classic static default highway used by legacy unit tests.
+ */
+export function setActiveProceduralMap(map: ProceduralMapBlueprint | null): void {
+  activeProceduralMap = map;
+}
+
+/**
+ * Returns the currently active procedural map blueprint (or null if using classic default).
+ */
+export function getActiveProceduralMap(): ProceduralMapBlueprint | null {
+  return activeProceduralMap;
+}
+
 /**
  * Returns the current highway zone at a given distance in meters.
+ * Uses the active procedural map if one has been generated for the current launch/run.
  */
 export function getZoneAtDistance(distanceMeters: number): HighwayZone {
+  if (activeProceduralMap) {
+    return getZoneAtDistanceForMap(activeProceduralMap, distanceMeters);
+  }
   const km = Math.max(0, distanceMeters / 1000);
   for (const zone of HIGHWAY_ZONES) {
     if (km >= zone.startKm && km < zone.endKm) {
@@ -74,6 +104,48 @@ export function getZoneAtDistance(distanceMeters: number): HighwayZone {
     }
   }
   return HIGHWAY_ZONES[HIGHWAY_ZONES.length - 1];
+}
+
+/**
+ * Returns the rich ProceduralZoneSegment when a procedural map is active (or null on static default).
+ */
+export function getProceduralZoneAtDistance(distanceMeters: number): ProceduralZoneSegment | null {
+  if (!activeProceduralMap) return null;
+  return getZoneAtDistanceForMap(activeProceduralMap, distanceMeters);
+}
+
+/**
+ * Returns the next upcoming highway zone and distance remaining in km (for dynamic highway gantry signs).
+ */
+export function getNextZoneAfterDistance(distanceMeters: number): {
+  zone: HighwayZone;
+  routeShield: string;
+  distanceRemainingKm: number;
+} {
+  if (activeProceduralMap) {
+    const next = getNextZoneAfterDistanceForMap(activeProceduralMap, distanceMeters);
+    return {
+      zone: next.zone,
+      routeShield: next.zone.routeShield,
+      distanceRemainingKm: next.distanceRemainingKm,
+    };
+  }
+  const km = Math.max(0, distanceMeters / 1000);
+  for (let i = 0; i < HIGHWAY_ZONES.length - 1; i++) {
+    const z = HIGHWAY_ZONES[i];
+    if (km >= z.startKm && km < z.endKm) {
+      return {
+        zone: HIGHWAY_ZONES[i + 1],
+        routeShield: `E${i + 2}`,
+        distanceRemainingKm: Math.max(0.1, z.endKm - km),
+      };
+    }
+  }
+  return {
+    zone: HIGHWAY_ZONES[HIGHWAY_ZONES.length - 1],
+    routeShield: 'S1',
+    distanceRemainingKm: 2.0,
+  };
 }
 
 /**
@@ -89,6 +161,9 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * using a 250m transition window to guarantee strict C2 continuity.
  */
 export function getInterpolatedCurveAmplitude(distanceMeters: number): number {
+  if (activeProceduralMap) {
+    return getInterpolatedAmplitudeForMap(activeProceduralMap, distanceMeters);
+  }
   const z = Math.max(0, distanceMeters);
   let amp = HIGHWAY_ZONES[0].curveAmplitude;
   for (let i = 0; i < HIGHWAY_ZONES.length - 1; i++) {
@@ -115,6 +190,9 @@ export function getHighwayCurvature(distanceMeters: number): {
   curvature: number;      // Instantaneous curve angle (-1 to 1)
   lateralOffset: number;  // Shift in meters
 } {
+  if (activeProceduralMap) {
+    return getCurvatureForMap(activeProceduralMap, distanceMeters);
+  }
   const z = Math.max(0, distanceMeters);
   const a = getInterpolatedCurveAmplitude(z);
 

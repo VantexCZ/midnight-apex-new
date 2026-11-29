@@ -4,13 +4,16 @@ import * as THREE from 'three';
 import {
   createAcousticWallBayGeometries,
   createBillboardFrameGeometry,
+  createBridgeSuspensionSpanGeometries,
   createHorizonSilhouetteGeometry,
   createIndustrialCraneGeometry,
+  createIndustrialSiloClusterGeometries,
   createMidriseBuildingGeometries,
   createOverpassBridgeGeometries,
   createRibbedTowerGeometries,
   createRoadsideSignPostGeometries,
   createRoadsideTreeGeometries,
+  createSkywayPortalArchGeometries,
   createSteppedGlassTowerGeometries,
   createViaductPierGeometry,
 } from './roadsideAssets';
@@ -92,4 +95,41 @@ test('highway overpass, acoustic barrier bay, roadside sign, pier, crane, and ho
     assertFiniteGeometry(g, label);
     g.dispose();
   }
+});
+
+test('location-specific landmarks (suspension bridge spans, refinery silos, skyway arches) build valid geometry', () => {
+  const bridgeSpan = createBridgeSuspensionSpanGeometries(14.8, 128);
+  const silos = createIndustrialSiloClusterGeometries();
+  const skyArch = createSkywayPortalArchGeometries(14.8);
+
+  for (const [label, g] of [
+    ['bridgeSpan.tower', bridgeSpan.towerGeo],
+    ['bridgeSpan.cable', bridgeSpan.cableGeo],
+    ['bridgeSpan.light', bridgeSpan.lightGeo],
+    ['silos.tank', silos.tankGeo],
+    ['silos.stack', silos.stackGeo],
+    ['silos.beacon', silos.beaconGeo],
+    ['skyArch.frame', skyArch.frameGeo],
+    ['skyArch.glow', skyArch.glowGeo],
+  ] as const) {
+    assertFiniteGeometry(g, label);
+    g.dispose();
+  }
+});
+
+test('createHorizonSilhouetteGeometry varies mountain/skyline ridge profile per procedural seed', () => {
+  const h1 = createHorizonSilhouetteGeometry(345, 96, 1.25);
+  const h2 = createHorizonSilhouetteGeometry(345, 96, 42.75);
+  assertFiniteGeometry(h1, 'horizon.seed1');
+  assertFiniteGeometry(h2, 'horizon.seed2');
+
+  const p1 = h1.attributes.position;
+  const p2 = h2.attributes.position;
+  let maxDeltaY = 0;
+  for (let i = 0; i < p1.count; i++) {
+    maxDeltaY = Math.max(maxDeltaY, Math.abs(p1.getY(i) - p2.getY(i)));
+  }
+  assert.ok(maxDeltaY > 4.0, `Expected seeded horizon profiles to differ clearly, got maxDeltaY=${maxDeltaY}`);
+  h1.dispose();
+  h2.dispose();
 });

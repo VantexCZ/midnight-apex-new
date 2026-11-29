@@ -191,6 +191,12 @@ export interface HudSnapshot {
   distanceKm: number;
   zoneName?: string;
   biome?: string;
+  routeShield?: string;
+  districtTag?: string;
+  zoneDescription?: string;
+  routeCode?: string;
+  routeSeed?: number;
+  routeSummary?: string;
   zoneBanner?: string | null;
   coins: number;
   runCoins: number;

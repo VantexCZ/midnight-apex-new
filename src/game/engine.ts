@@ -2,7 +2,20 @@ import * as THREE from 'three';
 import { SoundEngine } from './audio';
 import { WeatherAndEffects } from './effects';
 import { HighwayEnvironment } from './environment';
-import { getHighwayCurvature, getZoneAtDistance } from './generator';
+import {
+  getHighwayCurvature,
+  getProceduralZoneAtDistance,
+  getZoneAtDistance,
+  setActiveProceduralMap,
+  type HighwayBiome,
+} from './generator';
+import {
+  createRandomMapSeed,
+  generateProceduralMap,
+  isHighwayBiome,
+  parseMapSeed,
+  type ProceduralMapBlueprint,
+} from './proceduralMap';
 import { RIVAL_WIN_GAP_METERS, RivalStoryDirector } from './rivalDirector';
 import {
   PLAYER_MAX_X,
@@ -140,6 +153,13 @@ export class MidnightApexEngine {
   private rimLight: THREE.DirectionalLight;
   private rivalIntroWasLocked = false;
   private runGeneration = 0;
+
+  // Active procedural map blueprint & launch seeding state
+  private currentMap!: ProceduralMapBlueprint;
+  private mapUsedInRun = false;
+  private pinnedUrlSeed: number | null = null;
+  private pinnedStartBiome: HighwayBiome | undefined;
+  private readonly _fogTargetColor = new THREE.Color(0x040812);
 
   // State & settings
   private cameraMode: CameraMode = 'chase';
@@ -318,8 +338,49 @@ export class MidnightApexEngine {
     // 5. Build procedural PBR textures, instanced highway, sculpted hypercar, pooled traffic & effects
     this.textures = createMaterialTextureLibrary(this.renderer);
     this.highway = new HighwayEnvironment(this.textures);
+
+    // Generate a fresh procedural route on every launch (honoring optional ?seed= and ?biome= query params)
+    const urlParams = new URLSearchParams(window.location.search);
+    const seedParam = urlParams.get('seed');
+    const biomeParam = urlParams.get('biome');
+    this.pinnedUrlSeed = seedParam ? parseMapSeed(seedParam) : null;
+    this.pinnedStartBiome = isHighwayBiome(biomeParam) ? biomeParam : undefined;
+    const initialSeed = this.pinnedUrlSeed ?? createRandomMapSeed();
+    this.generateAndApplyNewMap(initialSeed, this.pinnedStartBiome, false);
+
     this.applyTimeOfDayVisuals();
     this.scene.add(this.highway.group);
+
+    // Expose a lightweight read/test bridge for deterministic route & biome inspection
+    (window as unknown as Record<string, unknown>).__MIDNIGHT_APEX__ = {
+      getMapInfo: () => ({
+        seed: this.currentMap.seed,
+        routeCode: this.currentMap.routeCode,
+        routeSummary: this.currentMap.routeSummary,
+        horizonProfileSeed: this.currentMap.horizonProfileSeed,
+        currentZone: getProceduralZoneAtDistance(this.sim.distanceMeters),
+        zones: this.currentMap.zones.slice(0, 6).map((z) => ({
+          name: z.name,
+          biome: z.biome,
+          routeShield: z.routeShield,
+          districtTag: z.districtTag,
+          startKm: z.startKm,
+          endKm: z.endKm,
+        })),
+      }),
+      regenerateMap: (seed?: number, biome?: HighwayBiome) =>
+        this.regenerateProceduralMap(seed, biome),
+      jumpToDistance: (meters: number) => {
+        this.sim.distanceMeters = Math.max(0, meters);
+        this.highway.update(0, 0, this.elapsedTime, this.sim.overdriveIntensity, this.sim.distanceMeters);
+        if (this.timeOfDay === 'midnight') {
+          const targetHex = this.highway.getTargetFogColorHex();
+          if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.color.setHex(targetHex);
+          if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(targetHex);
+        }
+        this.pushHudState(true);
+      },
+    };
 
     this.playerRig = buildPlayerHypercar(this.textures, this.carColor, this.sim.selectedCar);
     this.scene.add(this.playerRig.group);
@@ -684,6 +745,13 @@ export class MidnightApexEngine {
       document.activeElement.blur();
     }
 
+    // First run seamlessly launches down the procedurally generated route already showcased on Title.
+    // Every subsequent restart generates a brand-new procedural highway map automatically!
+    if (this.mapUsedInRun && this.pinnedUrlSeed === null) {
+      this.generateAndApplyNewMap(createRandomMapSeed(), this.pinnedStartBiome, false);
+    }
+    this.mapUsedInRun = true;
+
     this.callout = null;
     this.calloutTimer = 0;
     this.zoneBanner = null;
@@ -793,6 +861,49 @@ export class MidnightApexEngine {
     this.pushHudState(true);
   }
 
+  private generateAndApplyNewMap(
+    seed: number,
+    forcedStartBiome?: HighwayBiome,
+    notifyHud = true,
+  ): void {
+    const map = generateProceduralMap(seed, { forcedStartBiome });
+    this.currentMap = map;
+    setActiveProceduralMap(map);
+    this.highway.applyProceduralMap(map);
+    this.mapUsedInRun = false;
+    this.lastZoneName = map.zones[0]?.name ?? getZoneAtDistance(0).name;
+
+    if (this.timeOfDay === 'midnight') {
+      const targetHex = this.highway.getTargetFogColorHex();
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.setHex(targetHex);
+      }
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(targetHex);
+      }
+    }
+
+    if (notifyHud) {
+      this.pushHudState(true);
+    }
+  }
+
+  public regenerateProceduralMap(customSeed?: number, forcedStartBiome?: HighwayBiome): void {
+    const prevBiome = this.currentMap?.zones[0]?.biome;
+    let seed = customSeed !== undefined ? customSeed : createRandomMapSeed();
+    if (customSeed === undefined && !forcedStartBiome && prevBiome) {
+      // On manual reroll, prefer a fresh opening biome so each click transforms the highway backdrop noticeably
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const preview = generateProceduralMap(seed);
+        if (preview.zones[0]?.biome !== prevBiome) break;
+        seed = createRandomMapSeed();
+      }
+    }
+    this.pinnedUrlSeed = customSeed !== undefined ? seed : null;
+    this.pinnedStartBiome = forcedStartBiome;
+    this.generateAndApplyNewMap(seed, forcedStartBiome, true);
+  }
+
   public cycleCamera(): void {
     const idx = CAMERA_ORDER.indexOf(this.cameraMode);
     const next = CAMERA_ORDER[(idx + 1) % CAMERA_ORDER.length];
@@ -861,11 +972,12 @@ export class MidnightApexEngine {
       this.rimLight.color.setHex(0x8bb6ff);
     } else {
       this.scene.environment = this.nightEnvMap;
+      const fogHex = this.highway ? this.highway.getTargetFogColorHex() : 0x040812;
       if (this.scene.background instanceof THREE.Color) {
-        this.scene.background.setHex(0x040812);
+        this.scene.background.setHex(fogHex);
       }
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.color.setHex(0x040812);
+        this.scene.fog.color.setHex(fogHex);
       }
       this.keyLight.color.setHex(0xffbe78);
       this.hemiLight.color.setHex(0x5c86c8);
@@ -967,7 +1079,8 @@ export class MidnightApexEngine {
     if (!force && now - this.lastHudPush < 110) return;
     this.lastHudPush = now;
 
-    const currentZone = getZoneAtDistance(this.sim.distanceMeters);
+    const procZone = getProceduralZoneAtDistance(this.sim.distanceMeters);
+    const currentZone = procZone ?? getZoneAtDistance(this.sim.distanceMeters);
     this.callbacks.onHudState({
       gameState: this.sim.state,
       score: Math.round(this.sim.score),
@@ -994,6 +1107,12 @@ export class MidnightApexEngine {
       distanceKm: this.sim.distanceMeters / 1000,
       zoneName: currentZone.name,
       biome: currentZone.biome,
+      routeShield: procZone?.routeShield,
+      districtTag: procZone?.districtTag,
+      zoneDescription: procZone?.districtTag,
+      routeCode: this.currentMap?.routeCode,
+      routeSeed: this.currentMap?.seed,
+      routeSummary: this.currentMap?.routeSummary,
       zoneBanner: this.zoneBanner,
       timeOfDay: this.timeOfDay,
       carColor: this.carColor,
@@ -1305,6 +1424,16 @@ export class MidnightApexEngine {
         this.sim.overdriveIntensity,
         this.sim.distanceMeters,
       );
+      if (this.timeOfDay === 'midnight') {
+        this._fogTargetColor.setHex(this.highway.getTargetFogColorHex());
+        const fogAlpha = 1 - Math.exp(-2.4 * dt);
+        if (this.scene.fog instanceof THREE.FogExp2) {
+          this.scene.fog.color.lerp(this._fogTargetColor, fogAlpha);
+        }
+        if (this.scene.background instanceof THREE.Color) {
+          this.scene.background.lerp(this._fogTargetColor, fogAlpha);
+        }
+      }
     }
 
     const visualSimDt = isMoving ? simDt : 0;
@@ -1792,6 +1921,8 @@ export class MidnightApexEngine {
     } else {
       window.removeEventListener('resize', this.handleResize);
     }
+
+    delete (window as unknown as Record<string, unknown>).__MIDNIGHT_APEX__;
 
     this.trafficMeshes.clear();
 
