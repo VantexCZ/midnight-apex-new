@@ -99,6 +99,7 @@ export interface BestRecords {
   bestScore: number;
   topSpeed: number;
   longestChain: number;
+  rivalsDefeated?: number;
 }
 
 export interface RunStats {
@@ -110,6 +111,7 @@ export interface RunStats {
   maxMultiplier: number;
   coinsCollected: number;
   slingshotCount: number;
+  rivalsDefeated: number;
   isNewBestScore: boolean;
   isNewTopSpeed: boolean;
   isNewLongestChain: boolean;
@@ -263,5 +265,6 @@ export interface LeaderboardEntry {
   distanceKm: number;
   nearMissCount: number;
   maxMultiplier: number;
+  rivalsDefeated?: number;
   date: string; // ISO string
 }

@@ -36,7 +36,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [inspectedCar, setInspectedCar] = useState<CarId | null>(null);
 
   const hasRecords =
-    records.bestScore > 0 || records.topSpeed > 0 || records.longestChain > 0;
+    records.bestScore > 0 ||
+    records.topSpeed > 0 ||
+    records.longestChain > 0 ||
+    (records.rivalsDefeated ?? 0) > 0;
 
   // Car details to display on hover/inspect or fallback to currently selected car
   const activeCarSpec = CAR_CATALOG[inspectedCar || selectedCar];
@@ -142,6 +145,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <span>
               Chain <strong className="text-sky-300 font-semibold">{records.longestChain}</strong>
             </span>
+            {(records.rivalsDefeated ?? 0) > 0 && (
+              <>
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span>
+                  Rivals <strong className="text-purple-300 font-semibold">{records.rivalsDefeated}</strong>
+                </span>
+              </>
+            )}
           </div>
         )}
 
@@ -253,7 +264,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               {!unlockedCars.includes(activeCarSpec.id) ? (
                 <button
                   type="button"
-                  onClick={() => onBuyCar(activeCarSpec.id)}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onBuyCar(activeCarSpec.id);
+                  }}
                   disabled={coins < activeCarSpec.price}
                   className={`hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider cursor-pointer ${
                     coins >= activeCarSpec.price
@@ -266,7 +280,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               ) : selectedCar !== activeCarSpec.id ? (
                 <button
                   type="button"
-                  onClick={() => onSelectCar(activeCarSpec.id)}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectCar(activeCarSpec.id);
+                  }}
                   className="hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer shadow-[0_0_12px_rgba(56,189,248,0.4)]"
                 >
                   EQUIP
@@ -276,10 +293,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
             {/* Unique Perk Highlight Box */}
             <div
-              className="p-2 rounded flex items-start gap-2.5 text-xs"
+              className="p-2.5 rounded flex items-start gap-2.5 text-xs"
               style={{
-                backgroundColor: `${activeCarSpec.accentColor}15`,
-                borderLeft: `3px solid ${activeCarSpec.accentColor}`,
+                backgroundColor: `${activeCarSpec.accentColor}14`,
+                border: `1px solid ${activeCarSpec.accentColor}40`,
               }}
             >
               <span className="text-xl">{activeCarSpec.perkIcon}</span>

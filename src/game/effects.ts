@@ -545,42 +545,37 @@ export class WeatherAndEffects {
 
     this.rainMat.uniforms.uPlayerX.value = playerX;
     this.rainMat.uniforms.uOverdrive.value = overdriveIntensity;
+    this.rainMesh.count = activeRain;
 
-    for (let i = 0; i < RAIN_COUNT; i++) {
-      if (i >= activeRain) {
-        this._dummy.position.set(0, -100, 0);
-        this._dummy.scale.set(0.001, 0.001, 0.001);
+    if (activeRain > 0) {
+      for (let i = 0; i < activeRain; i++) {
+        const o = i * 6;
+        let rx = this.rainData[o];
+        let ry = this.rainData[o + 1];
+        let rz = this.rainData[o + 2];
+        const fall = this.rainData[o + 3] * (1 + overdriveIntensity * 0.3);
+        const lenMult = this.rainData[o + 4];
+
+        ry -= fall * dt;
+        rz += zMove;
+
+        if (ry < 0 || rz > 6) {
+          rx = playerX + (Math.random() - 0.5) * 30;
+          ry = 13 + Math.random() * 6;
+          rz = -2 - Math.random() * 94;
+        }
+        this.rainData[o] = rx;
+        this.rainData[o + 1] = ry;
+        this.rainData[o + 2] = rz;
+
+        this._dummy.position.set(rx, ry, rz);
+        this._dummy.rotation.set(rainTilt, 0, 0.04);
+        this._dummy.scale.set(1, baseLen * lenMult, 1);
         this._dummy.updateMatrix();
         this.rainMesh.setMatrixAt(i, this._dummy.matrix);
-        continue;
       }
-
-      const o = i * 6;
-      let rx = this.rainData[o];
-      let ry = this.rainData[o + 1];
-      let rz = this.rainData[o + 2];
-      const fall = this.rainData[o + 3] * (1 + overdriveIntensity * 0.3);
-      const lenMult = this.rainData[o + 4];
-
-      ry -= fall * dt;
-      rz += zMove;
-
-      if (ry < 0 || rz > 6) {
-        rx = playerX + (Math.random() - 0.5) * 30;
-        ry = 13 + Math.random() * 6;
-        rz = -2 - Math.random() * 94;
-      }
-      this.rainData[o] = rx;
-      this.rainData[o + 1] = ry;
-      this.rainData[o + 2] = rz;
-
-      this._dummy.position.set(rx, ry, rz);
-      this._dummy.rotation.set(rainTilt, 0, 0.04);
-      this._dummy.scale.set(1, baseLen * lenMult, 1);
-      this._dummy.updateMatrix();
-      this.rainMesh.setMatrixAt(i, this._dummy.matrix);
+      this.rainMesh.instanceMatrix.needsUpdate = true;
     }
-    this.rainMesh.instanceMatrix.needsUpdate = true;
 
     // 2. Update dense low-lying wet tire spray mist (skip GPU upload when pool is idle)
     let sprayMoved = this.sprayDirty;
@@ -718,6 +713,8 @@ export class WeatherAndEffects {
 
   public dispose(): void {
     for (const d of this.disposables) d.dispose();
+    this.bloomPass?.dispose();
+    this.lensPass?.dispose();
     this.composerTarget?.dispose();
     this.composer?.dispose();
   }

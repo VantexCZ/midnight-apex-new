@@ -121,6 +121,7 @@ export class MidnightApexEngine {
   private keyLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private rivalIntroWasLocked = false;
+  private runGeneration = 0;
 
   // State & settings
   private cameraMode: CameraMode = 'chase';
@@ -327,7 +328,7 @@ export class MidnightApexEngine {
     this.bindEvents();
 
     if (autostart) {
-      this.startGame();
+      this.startGame(false);
     } else {
       this.syncBodyState();
       this.pushHudState(true);
@@ -487,6 +488,7 @@ export class MidnightApexEngine {
     // Dramatic Rival Dossier dismissal via Space or Enter (respects 0.5s safety lock)
     if (this.sim.state === 'rival_intro') {
       if (code === 'Space' || code === 'Enter') {
+        e.preventDefault();
         this.acceptRivalChallenge();
       }
       return;
@@ -494,11 +496,13 @@ export class MidnightApexEngine {
 
     // Title or Game Over instant start/restart via Enter or Space
     if (this.sim.state === 'title' && (code === 'Enter' || code === 'Space')) {
+      e.preventDefault();
       this.startGame();
       return;
     }
 
     if (this.sim.state === 'gameover' && (code === 'Enter' || code === 'Space')) {
+      e.preventDefault();
       this.startGame();
       return;
     }
@@ -606,8 +610,11 @@ export class MidnightApexEngine {
     this.syncInputFromKeys();
   }
 
-  public startGame(): void {
-    this.sound.unlock();
+  public startGame(fromUserGesture = true): void {
+    this.runGeneration += 1;
+    if (fromUserGesture) {
+      this.sound.unlock();
+    }
     this.sound.setPaused(false);
     this.clearHeldInputs();
     this.input.useMouseSteering = false;
@@ -629,6 +636,7 @@ export class MidnightApexEngine {
     this.rivalIntroWasLocked = false;
     this.rivalRig.group.visible = false;
     this.sim.startRun(this.sim.selectedCar);
+    this.cachedTotalCoins = loadTotalCoins();
 
     // Optional ?rival=1 or ?rival=dossier query parameter accelerates verification
     const params = new URLSearchParams(window.location.search);
@@ -655,6 +663,7 @@ export class MidnightApexEngine {
 
   private prefetchRivalStory(): void {
     if (this.sim.hasBufferedRivalProfile()) return;
+    const gen = this.runGeneration;
     const zone = getZoneAtDistance(this.sim.nextRivalTriggerMeters);
     const carNames: Record<CarId, string> = {
       apex_gtr: 'APEX GT-R',
@@ -670,7 +679,12 @@ export class MidnightApexEngine {
       encounterIndex: this.sim.rivalEncountersCompleted,
     };
     void this.rivalDirector.prefetchNext(ctx).then(() => {
-      if (!this.disposed && !this.sim.activeRival && !this.sim.hasBufferedRivalProfile()) {
+      if (
+        !this.disposed &&
+        gen === this.runGeneration &&
+        !this.sim.activeRival &&
+        !this.sim.hasBufferedRivalProfile()
+      ) {
         const profile = this.rivalDirector.consumeNext(ctx);
         this.sim.setBufferedRivalProfile(profile);
       }
@@ -711,11 +725,13 @@ export class MidnightApexEngine {
   }
 
   public returnToTitle(): void {
+    this.runGeneration += 1;
     this.clearHeldInputs();
     this.callout = null;
     this.calloutTimer = 0;
     this.rivalRig.group.visible = false;
     this.sim.returnToTitle();
+    this.cachedTotalCoins = loadTotalCoins();
     this.sound.setPaused(false);
     this.syncBodyState();
     this.pushHudState(true);
@@ -1147,7 +1163,7 @@ export class MidnightApexEngine {
         this.callout = {
           id: Date.now() + 11,
           label: 'RIVAL DOMINATED',
-          sublabel: `+${events.rivalOutcome.coinReward} COINS  ·  +${events.rivalOutcome.scoreReward.toLocaleString()} PTS`,
+          sublabel: `+${events.rivalOutcome.coinReward} COINS  ·  +${events.rivalOutcome.scoreReward.toLocaleString()} PTS  ·  +50% NOS`,
           tier: 'RIVAL_WIN',
         };
       } else {
@@ -1212,9 +1228,10 @@ export class MidnightApexEngine {
       );
     }
 
-    this.syncPlayerVisuals(simDt);
-    this.syncTrafficVisuals(simDt);
-    this.syncRivalVisuals(isMoving ? simDt : 0);
+    const visualSimDt = isMoving ? simDt : 0;
+    this.syncPlayerVisuals(visualSimDt);
+    this.syncTrafficVisuals(visualSimDt);
+    this.syncRivalVisuals(visualSimDt);
     this.highway.updateCoins(this.sim.coins, this.elapsedTime);
 
     // Atmospheric distant thunderstorm sheet lightning
@@ -1232,7 +1249,7 @@ export class MidnightApexEngine {
     }
     this.highway.setLightning(this.lightningActive);
 
-    // 3. Emit dense low-lying wet tire spray mist from player & nearby traffic
+    // 3. Emit dense low-lying wet tire spray mist from player, active rival & nearby traffic
     if (isMoving) {
       this.sprayTimer += dt;
       if (this.sprayTimer >= 0.022) {
@@ -1245,6 +1262,11 @@ export class MidnightApexEngine {
             this.effects.emitTireSpray(car.x - car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
             this.effects.emitTireSpray(car.x + car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
           }
+        }
+        const rival = this.sim.activeRival;
+        if (rival && rival.z > -75 && rival.z < 24) {
+          this.effects.emitTireSpray(rival.x - rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
+          this.effects.emitTireSpray(rival.x + rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
         }
       }
       this.effects.update(
@@ -1382,7 +1404,7 @@ export class MidnightApexEngine {
     this.playerRig.bodyGroup.rotation.z = p.roll;
     this.playerRig.bodyGroup.rotation.x = p.pitch;
     this.playerRig.bodyGroup.position.y =
-      Math.sin(this.elapsedTime * 28) * 0.004 * Math.min(1, p.speedKmh / 240);
+      simDt > 0 ? Math.sin(this.elapsedTime * 28) * 0.004 * Math.min(1, p.speedKmh / 240) : 0;
 
     // Hide exterior body parts that obstruct Bumper Cam only
     const showBody = this.cameraMode !== 'bumper' || this.sim.state === 'title';

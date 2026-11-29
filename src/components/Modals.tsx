@@ -116,6 +116,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <p className="text-xs text-slate-400 mt-1 mb-0">
               {run.distanceKm.toFixed(2)} km covered · {run.nearMissCount} near misses
               {run.slingshotCount > 0 ? ` · ${run.slingshotCount} slingshots` : ''}
+              {run.rivalsDefeated > 0
+                ? ` · ${run.rivalsDefeated} rival${run.rivalsDefeated > 1 ? 's' : ''} beaten`
+                : ''}
             </p>
           </div>
           {run.isNewBestScore && (

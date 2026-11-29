@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
 const BASE_PATH = '/midnight-apex-new';
@@ -81,13 +81,48 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
 
+  const RATE_WINDOW_MS = 60_000;
+  const MAX_REQUESTS_PER_WINDOW = 20;
+  const MAX_TRACKED_IPS = 500;
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  const isRateLimited = (ip: string): boolean => {
+    const now = Date.now();
+    if (rateBuckets.size >= MAX_TRACKED_IPS) {
+      for (const [key, entry] of rateBuckets) {
+        if (entry.resetAt <= now) rateBuckets.delete(key);
+      }
+      if (rateBuckets.size >= MAX_TRACKED_IPS) {
+        const oldestKey = rateBuckets.keys().next().value;
+        if (oldestKey !== undefined) rateBuckets.delete(oldestKey);
+      }
+    }
+    const existing = rateBuckets.get(ip);
+    if (!existing || existing.resetAt <= now) {
+      rateBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
+      return false;
+    }
+    existing.count += 1;
+    return existing.count > MAX_REQUESTS_PER_WINDOW;
+  };
+
   const handleRivalStory: express.RequestHandler = async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp)) {
+      res.status(429).json({
+        rival: null,
+        source: 'fallback',
+        reason: 'Rate limit exceeded.',
+      });
+      return;
+    }
+
     const ai = createGeminiClient();
     if (!ai) {
       res.status(200).json({
         rival: null,
         source: 'fallback',
-        reason: 'GEMINI_API_KEY is not configured on the server.',
+        reason: 'Story generation unavailable.',
       });
       return;
     }
@@ -107,7 +142,11 @@ async function startServer() {
     const encounterIndex = typeof body.encounterIndex === 'number' && Number.isFinite(body.encounterIndex) ? Math.max(0, Math.floor(body.encounterIndex)) : 0;
     const playerCarName = typeof body.playerCarName === 'string' && body.playerCarName.trim() ? body.playerCarName.trim().slice(0, 48) : 'APEX GT-R';
     const excludeDrivers = Array.isArray(body.excludeDrivers)
-      ? body.excludeDrivers.filter((d): d is string => typeof d === 'string').slice(0, 12)
+      ? body.excludeDrivers
+          .filter((d): d is string => typeof d === 'string')
+          .map((d) => d.trim().slice(0, 64))
+          .filter((d) => d.length > 0)
+          .slice(0, 12)
       : [];
 
     const rewardTier = Math.min(4, encounterIndex);
@@ -127,30 +166,47 @@ async function startServer() {
       .filter(Boolean)
       .join('\n');
 
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are the narrative director for MIDNIGHT APEX, a photorealistic rain-soaked midnight highway street-racing game. Output valid JSON strictly matching the schema.',
-          responseMimeType: 'application/json',
-          responseSchema: RIVAL_RESPONSE_SCHEMA,
-        },
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutHandle = setTimeout(() => reject(new Error('Gemini request timed out')), 12000);
       });
+
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction:
+              'You are the narrative director for MIDNIGHT APEX, a photorealistic rain-soaked midnight highway street-racing game. Output valid JSON strictly matching the schema.',
+            responseMimeType: 'application/json',
+            responseSchema: RIVAL_RESPONSE_SCHEMA,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        }),
+        timeoutPromise,
+      ]);
 
       const rawText = response.text?.trim();
       if (!rawText) {
-        res.status(200).json({ rival: null, source: 'fallback', reason: 'Empty Gemini response.' });
+        res.status(200).json({ rival: null, source: 'fallback', reason: 'Empty story response.' });
         return;
       }
 
-      const parsed = JSON.parse(rawText);
+      const parsed: unknown = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        res.status(200).json({ rival: null, source: 'fallback', reason: 'Malformed story response.' });
+        return;
+      }
       res.json({ rival: parsed, source: 'gemini' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to generate rival story.';
       console.error('[rival-story] Gemini API error:', message);
-      res.status(200).json({ rival: null, source: 'fallback', reason: message });
+      res.status(200).json({ rival: null, source: 'fallback', reason: 'Story generation unavailable.' });
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
     }
   };
 

@@ -709,3 +709,109 @@ test('falling -150m behind active rival lets rival escape cleanly without ending
   assert.equal(sim.rivalEncountersCompleted, 1);
 });
 
+test('approaching rival stays locked to its chosen overtake side and never crosses through player', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 7171);
+  sim.startRun();
+  sim.traffic = [];
+  sim.player.x = LANE_CENTERS[1]; // -1.85
+
+  const rival = sim.triggerRivalEncounter();
+  const initialSide = Math.sign(rival.x - sim.player.x);
+  assert.ok(initialSide !== 0, 'Rival must spawn to the left or right of player');
+
+  // Place a blocker in the rival's lane near z = 5 to tempt a lane flip while passing player
+  const blocker = sim.createTrafficVehicle('truck', rival.lane, 4);
+  sim.traffic = [blocker];
+
+  for (let i = 0; i < 160; i++) {
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    if (sim.activeRival) {
+      const currentSide = Math.sign(sim.activeRival.x - sim.player.x);
+      assert.equal(
+        currentSide,
+        initialSide,
+        `Rival crossed player lane at z=${sim.activeRival.z.toFixed(1)} (rival.x=${sim.activeRival.x.toFixed(2)}, player.x=${sim.player.x.toFixed(2)})`,
+      );
+    }
+    if (ev.rivalIntroTriggered) break;
+  }
+  assert.equal(sim.state, 'rival_intro');
+});
+
+test('winning a rival duel increments rivalsDefeated, grants +50% nitrous & slingshot surge, and persists records on game over', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 8282);
+  sim.startRun();
+  sim.traffic = [];
+  sim.player.nitrous = 20;
+
+  const rival = sim.triggerRivalEncounter();
+  rival.phase = 'racing';
+  rival.z = 149.3;
+  rival.gapMeters = 149.3;
+  rival.speedMs = 40;
+  sim.player.speedMs = 95;
+
+  const winEv = sim.step(0.05, IDLE_INPUT);
+  assert.equal(winEv.rivalOutcome?.won, true);
+  assert.equal(sim.rivalsDefeated, 1);
+  assert.ok(sim.player.nitrous >= 69, `Expected +50% nitrous victory refill, got ${sim.player.nitrous}`);
+  assert.ok(sim.player.slingshotTimer >= 2.0, `Expected 2.2s victory slingshot surge, got ${sim.player.slingshotTimer}`);
+
+  // Trigger a second rival and crash during the duel; rival must keep moving during crash beat and clear on gameover
+  const rival2 = sim.triggerRivalEncounter();
+  rival2.phase = 'racing';
+  rival2.z = -18;
+  rival2.speedMs = 75;
+  const blocker = sim.createTrafficVehicle('suv', 1, 0);
+  blocker.x = sim.player.x;
+  sim.traffic = [blocker];
+
+  const crashEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(crashEv.crashTriggered, true);
+  const rivalZAtCrash = sim.activeRival?.z ?? 0;
+
+  let gameOver = false;
+  for (let i = 0; i < 60; i++) {
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    if (i === 2 && sim.activeRival) {
+      assert.notEqual(sim.activeRival.z, rivalZAtCrash, 'Rival should not freeze in place during crash slow-mo');
+    }
+    if (ev.gameOverTriggered) {
+      gameOver = true;
+      break;
+    }
+  }
+  assert.equal(gameOver, true);
+  assert.equal(sim.activeRival, null, 'Game over must clear activeRival');
+  assert.equal(sim.player.slingshotTimer, 0);
+  assert.equal(sim.player.slipstream, 0);
+  assert.equal(sim.player.braking, false);
+  assert.equal(sim.lastRun?.rivalsDefeated, 1);
+  assert.equal(sim.records.rivalsDefeated, 1);
+});
+
+test('returnToTitle banks earned mid-run coins without double-counting', () => {
+  const memory = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memory.set(k, v);
+    },
+  };
+
+  saveTotalCoins(25, mockStorage);
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 9393);
+  sim.startRun();
+  sim.coinsCollectedInRun = 90;
+
+  // Banking once persists 90 coins -> 115 total
+  sim.returnToTitle(mockStorage);
+  assert.equal(loadTotalCoins(mockStorage), 115);
+  assert.equal(sim.coinsCollectedInRun, 0);
+
+  // Calling returnToTitle again does not double-bank
+  sim.returnToTitle(mockStorage);
+  assert.equal(loadTotalCoins(mockStorage), 115);
+});
+
+

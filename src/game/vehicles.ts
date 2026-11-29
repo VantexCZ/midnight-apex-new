@@ -2648,7 +2648,8 @@ export function buildRivalSupercar(textures: MaterialTextureLibrary): RivalVehic
 
   const tireMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x0c0e13,
+      color: 0x161922,
+      map: textures.tireTreadMap,
       roughness: 0.72,
       metalness: 0.08,
     }),
@@ -2662,7 +2663,8 @@ export function buildRivalSupercar(textures: MaterialTextureLibrary): RivalVehic
   );
   const rotorMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x626b78,
+      color: 0x808998,
+      map: textures.brakeRotorMap,
       emissive: 0xff4218,
       emissiveIntensity: 1.2,
       metalness: 0.85,
@@ -2678,6 +2680,7 @@ export function buildRivalSupercar(textures: MaterialTextureLibrary): RivalVehic
     [1.02, 0.36, 1.46],
   ];
   for (const [wx, wy, wz] of wheelCoords) {
+    const side = wx < 0 ? -1 : 1;
     const wGroup = new THREE.Group();
     wGroup.position.set(wx, wy, wz);
     const tire = new THREE.Mesh(wheelBundle.tireGeo, tireMat);
@@ -2687,13 +2690,16 @@ export function buildRivalSupercar(textures: MaterialTextureLibrary): RivalVehic
       rim.rotation.y = Math.PI;
     }
     wGroup.add(tire, rim, rotor);
-    if (wheelBundle.caliperGeo) {
-      const caliper = new THREE.Mesh(wheelBundle.caliperGeo, accentMat);
-      if (wx < 0) caliper.rotation.y = Math.PI;
-      wGroup.add(caliper);
-    }
     root.add(wGroup);
     wheels.push(wGroup);
+
+    // Mount rival brake caliper stationary on hub so it never spins with the wheel
+    if (wheelBundle.caliperGeo) {
+      const caliper = new THREE.Mesh(wheelBundle.caliperGeo, accentMat);
+      caliper.position.set(wx - side * 0.02, wy, wz);
+      if (wz < 0) caliper.rotation.x = Math.PI;
+      root.add(caliper);
+    }
   }
 
   // Contact shadow + dramatic rival tarmac underglow + crimson rear taillight wash

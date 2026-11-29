@@ -762,5 +762,17 @@ export class SoundEngine {
       this.ctx = null;
       this.initialized = false;
     }
+    this.masterGain = null;
+    this.engineGain = null;
+    this.engineOsc1 = null;
+    this.engineOsc2 = null;
+    this.engineSub = null;
+    this.engineFilter = null;
+    this.rainGain = null;
+    this.tireGain = null;
+    this.tireFilter = null;
+    this.nosGain = null;
+    this.scrapeGain = null;
+    this.noiseBuffer = null;
   }
 }

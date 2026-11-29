@@ -421,11 +421,19 @@ export function loadBestRecords(storage?: Pick<Storage, 'getItem'> | null): Best
     const raw = store.getItem(STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<BestRecords>;
-    return {
+    const result: BestRecords = {
       bestScore: typeof parsed.bestScore === 'number' && Number.isFinite(parsed.bestScore) ? Math.max(0, Math.round(parsed.bestScore)) : 0,
       topSpeed: typeof parsed.topSpeed === 'number' && Number.isFinite(parsed.topSpeed) ? Math.max(0, Math.round(parsed.topSpeed)) : 0,
       longestChain: typeof parsed.longestChain === 'number' && Number.isFinite(parsed.longestChain) ? Math.max(0, Math.round(parsed.longestChain)) : 0,
     };
+    if (
+      typeof parsed.rivalsDefeated === 'number' &&
+      Number.isFinite(parsed.rivalsDefeated) &&
+      parsed.rivalsDefeated > 0
+    ) {
+      result.rivalsDefeated = Math.round(parsed.rivalsDefeated);
+    }
+    return result;
   } catch {
     return fallback;
   }
@@ -483,6 +491,7 @@ export function addLeaderboardEntry(run: RunStats): LeaderboardEntry[] {
     distanceKm: run.distanceKm,
     nearMissCount: run.nearMissCount,
     maxMultiplier: run.maxMultiplier,
+    ...(run.rivalsDefeated > 0 ? { rivalsDefeated: run.rivalsDefeated } : {}),
     date: new Date().toISOString(),
   };
   const updated = [...existing, entry]
@@ -506,6 +515,7 @@ export class RaceSimulation {
   public traffic: TrafficEntity[] = [];
   public coins: CoinEntity[] = [];
   public coinsCollectedInRun = 0;
+  private coinsBankedInRun = 0;
   public selectedCar: CarId = loadSelectedCar();
   public shieldActive = false;
   private coinSpawnTimer = 0;
@@ -541,9 +551,11 @@ export class RaceSimulation {
   // 1v1 Street Rival Outrun state
   public activeRival: RivalEntity | null = null;
   public rivalEncountersCompleted = 0;
+  public rivalsDefeated = 0;
   public nextRivalTriggerMeters = getNextRivalTriggerDistance(0);
   private bufferedRivalProfile: RivalProfile | null = null;
   private rivalPrefetchTargetMeters = -1;
+  private rivalApproachSide: -1 | 1 = 1;
 
   private nextEntityId = 1;
   private nextEventId = 1;
@@ -609,7 +621,22 @@ export class RaceSimulation {
     }
   }
 
+  public bankPendingRunCoins(
+    storage?: (Pick<Storage, 'getItem'> & Pick<Storage, 'setItem'>) | null,
+  ): number {
+    const unbanked = Math.max(0, this.coinsCollectedInRun - this.coinsBankedInRun);
+    if (unbanked <= 0) return 0;
+    addTotalCoins(unbanked, storage);
+    this.coinsBankedInRun = this.coinsCollectedInRun;
+    return unbanked;
+  }
+
   public startRun(carId?: CarId): void {
+    // Bank any earned coins if restarting mid-run so players never lose collected coins or rival bounties
+    if (this.state === 'playing' || this.state === 'paused' || this.state === 'rival_intro') {
+      this.bankPendingRunCoins();
+    }
+
     this.state = 'playing';
     this.player = this.createInitialPlayer();
     this.score = 0;
@@ -635,6 +662,7 @@ export class RaceSimulation {
     this.spawnCooldown = 0.65;
     this.coins = [];
     this.coinsCollectedInRun = 0;
+    this.coinsBankedInRun = 0;
     this.selectedCar = carId ?? loadSelectedCar();
     this.shieldActive = this.selectedCar === 'titan_vulcan';
     this.coinSpawnTimer = 0.8;
@@ -645,9 +673,11 @@ export class RaceSimulation {
     this.draftingCarId = null;
     this.activeRival = null;
     this.rivalEncountersCompleted = 0;
+    this.rivalsDefeated = 0;
     this.nextRivalTriggerMeters = getNextRivalTriggerDistance(0);
     this.bufferedRivalProfile = null;
     this.rivalPrefetchTargetMeters = -1;
+    this.rivalApproachSide = 1;
 
     // Seed an inviting opening traffic pack: lane 1 is completely open for >5 seconds without input!
     this.traffic = [];
@@ -672,7 +702,11 @@ export class RaceSimulation {
     return this.bufferedRivalProfile !== null;
   }
 
-  private pickAdjacentOpenLaneForRival(referenceZ: number): number {
+  private pickAdjacentOpenLaneForRival(
+    referenceZ: number,
+    sideLock?: -1 | 1,
+    fallbackLane?: number,
+  ): number {
     // Prefer an adjacent lane right next to the player that is clear of traffic near referenceZ
     let playerLane = 1;
     let bestDist = Infinity;
@@ -691,7 +725,19 @@ export class RaceSimulation {
       if (i !== playerLane && !candidates.includes(i)) candidates.push(i);
     }
 
-    for (const lane of candidates) {
+    const filtered = sideLock
+      ? candidates.filter((lane) =>
+          sideLock === 1
+            ? LANE_CENTERS[lane] > this.player.x + 1.2
+            : LANE_CENTERS[lane] < this.player.x - 1.2,
+        )
+      : candidates;
+
+    if (filtered.length === 0 && fallbackLane !== undefined) {
+      return fallbackLane;
+    }
+
+    for (const lane of filtered) {
       let clear = true;
       for (const car of this.traffic) {
         if (car.crashed) continue;
@@ -705,7 +751,7 @@ export class RaceSimulation {
       if (clear) return lane;
     }
 
-    return candidates[0] ?? (playerLane === 0 ? 1 : 0);
+    return filtered[0] ?? fallbackLane ?? (playerLane === 0 ? 1 : 0);
   }
 
   public triggerRivalEncounter(profileOverride?: RivalProfile): RivalEntity {
@@ -716,6 +762,7 @@ export class RaceSimulation {
     this.bufferedRivalProfile = null;
 
     const lane = this.pickAdjacentOpenLaneForRival(RIVAL_APPROACH_START_Z);
+    this.rivalApproachSide = LANE_CENTERS[lane] >= this.player.x ? 1 : -1;
     const rival: RivalEntity = {
       id: this.nextEntityId++,
       profile,
@@ -765,7 +812,11 @@ export class RaceSimulation {
     }
   }
 
-  public returnToTitle(): void {
+  public returnToTitle(
+    storage?: (Pick<Storage, 'getItem'> & Pick<Storage, 'setItem'>) | null,
+  ): void {
+    // Bank any unbanked coins collected before returning to Garage/Title
+    this.bankPendingRunCoins(storage);
     this.state = 'title';
     this.crashing = false;
     this.crashTimer = 0;
@@ -774,6 +825,8 @@ export class RaceSimulation {
     this.overdriveIntensity = 0;
     this.coins = [];
     this.coinsCollectedInRun = 0;
+    this.coinsBankedInRun = 0;
+    this.rivalsDefeated = 0;
     this.draftingCarId = null;
     this.activeRival = null;
     this.bufferedRivalProfile = null;
@@ -966,6 +1019,10 @@ export class RaceSimulation {
       this.player.roll = damp(this.player.roll, 0.22 * Math.sign(this.player.crashSpinVel || 1), 6, dt);
 
       this.advanceTraffic(simDt, dt, false);
+      if (this.activeRival) {
+        this.activeRival.z += (this.player.speedMs - this.activeRival.speedMs) * simDt;
+        this.activeRival.gapMeters = this.activeRival.z;
+      }
 
       if (this.crashTimer <= 0) {
         this.finalizeGameOver();
@@ -995,8 +1052,8 @@ export class RaceSimulation {
     const isBraking = Boolean(input.brakeHeld);
     this.player.braking = isBraking;
 
-    // Aerodynamic Slipstream detection (trailing behind a car in the same lateral corridor)
-    let draftCandidate: TrafficEntity | null = null;
+    // Aerodynamic Slipstream detection (trailing behind a car in the same lateral corridor, zero-alloc)
+    let draftCandidateId: number | null = null;
     if (!isBraking && this.player.speedKmh >= 135) {
       let closestDist = 34;
       for (const car of this.traffic) {
@@ -1007,7 +1064,7 @@ export class RaceSimulation {
           const lateralDiff = Math.abs(this.player.x - car.x);
           if (lateralDiff < car.halfWidth + 0.42) {
             closestDist = longitudinalGap;
-            draftCandidate = car;
+            draftCandidateId = car.id;
           }
         }
       }
@@ -1019,37 +1076,16 @@ export class RaceSimulation {
           const lateralDiff = Math.abs(this.player.x - r.x);
           if (lateralDiff < r.halfWidth + 0.55) {
             closestDist = longitudinalGap;
-            draftCandidate = {
-              id: r.id,
-              type: 'supercar',
-              lane: r.lane,
-              targetLane: r.targetLane,
-              x: r.x,
-              z: r.z,
-              speedMs: r.speedMs,
-              halfWidth: r.halfWidth,
-              halfLength: r.halfLength,
-              height: 1.15,
-              colorIndex: 0,
-              nearMissed: true,
-              laneChangeTimer: 0,
-              blinkerDir: 0,
-              blinkerTime: 0,
-              crashed: false,
-              crashVx: 0,
-              crashVz: 0,
-              crashSpin: 0,
-              yaw: r.yaw,
-            };
+            draftCandidateId = r.id;
           }
         }
       }
     }
 
-    if (draftCandidate) {
+    if (draftCandidateId !== null) {
       const chargeRate = isSpectre ? 1.55 : 0.85;
       this.player.slipstream = Math.min(1, this.player.slipstream + chargeRate * simDt);
-      this.draftingCarId = draftCandidate.id;
+      this.draftingCarId = draftCandidateId;
     } else {
       // Trigger SLIPSTREAM SLINGSHOT when pulling out after sufficient draft charge
       if (this.draftingCarId !== null && this.player.slipstream >= 0.45 && !isBraking) {
@@ -1580,8 +1616,14 @@ export class RaceSimulation {
     if (!rival) return;
 
     if (rival.phase === 'approaching') {
-      // Choose an open adjacent lane away from player so the overtake is dramatic and never collides with player
-      rival.targetLane = this.pickAdjacentOpenLaneForRival(rival.z);
+      // Lock approach to the chosen pass side so rival never weaves across the player's lane mid-overtake
+      if (rival.z > 10) {
+        rival.targetLane = this.pickAdjacentOpenLaneForRival(
+          rival.z,
+          this.rivalApproachSide,
+          rival.targetLane,
+        );
+      }
       const targetX = LANE_CENTERS[rival.targetLane];
       const prevX = rival.x;
       rival.x = damp(rival.x, targetX, 7.2, simDt);
@@ -1674,6 +1716,11 @@ export class RaceSimulation {
         this.coinsCollectedInRun += profile.coinReward;
         this.score += profile.scoreReward;
         this.rivalEncountersCompleted += 1;
+        this.rivalsDefeated += 1;
+        // Victory adrenaline surge: +50% Nitrous refill + 2.2s Slingshot rush!
+        this.player.nitrous = Math.min(100, this.player.nitrous + 50);
+        this.player.slingshotTimer = Math.max(this.player.slingshotTimer, 2.2);
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.22);
         this.nextRivalTriggerMeters = Math.max(
           getNextRivalTriggerDistance(this.rivalEncountersCompleted),
           this.distanceMeters + RIVAL_REPEAT_INTERVAL_M,
@@ -1843,6 +1890,11 @@ export class RaceSimulation {
     this.crashing = false;
     this.state = 'gameover';
     this.timeScale = 1;
+    this.activeRival = null;
+    this.draftingCarId = null;
+    this.player.slingshotTimer = 0;
+    this.player.slipstream = 0;
+    this.player.braking = false;
 
     const finalScore = Math.round(this.score);
     const finalTopSpeed = Math.round(this.topSpeedKmh);
@@ -1852,17 +1904,19 @@ export class RaceSimulation {
     const isNewTopSpeed = finalTopSpeed > this.records.topSpeed;
     const isNewLongestChain = finalChain > this.records.longestChain;
 
-    if (isNewBestScore || isNewTopSpeed || isNewLongestChain) {
+    if (isNewBestScore || isNewTopSpeed || isNewLongestChain || this.rivalsDefeated > 0) {
+      const totalRivalsDefeated = (this.records.rivalsDefeated ?? 0) + this.rivalsDefeated;
       this.records = {
         bestScore: Math.max(this.records.bestScore, finalScore),
         topSpeed: Math.max(this.records.topSpeed, finalTopSpeed),
         longestChain: Math.max(this.records.longestChain, finalChain),
+        ...(totalRivalsDefeated > 0 ? { rivalsDefeated: totalRivalsDefeated } : {}),
       };
       saveBestRecords(this.records);
     }
 
-    // Persist collected coins to player profile
-    addTotalCoins(this.coinsCollectedInRun);
+    // Persist any unbanked coins collected during this run (prevents double-banking)
+    this.bankPendingRunCoins();
 
     this.lastRun = {
       score: finalScore,
@@ -1873,6 +1927,7 @@ export class RaceSimulation {
       maxMultiplier: this.maxMultiplier,
       coinsCollected: this.coinsCollectedInRun,
       slingshotCount: this.slingshotCount,
+      rivalsDefeated: this.rivalsDefeated,
       isNewBestScore,
       isNewTopSpeed,
       isNewLongestChain,
