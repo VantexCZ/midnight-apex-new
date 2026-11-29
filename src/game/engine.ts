@@ -226,7 +226,7 @@ export class MidnightApexEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.25;
+    this.renderer.toneMappingExposure = 1.24;
     this.renderer.setPixelRatio(this.computeTargetPixelRatio(this.quality));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -253,10 +253,10 @@ export class MidnightApexEngine {
     this.camera.position.copy(this._camPos);
 
     // 4. Sculpted 3-Point Nocturnal/Sunset Rig + 2x pooled leapfrogging overhead PointLights
-    this.hemiLight = new THREE.HemisphereLight(0x5c86c8, 0x1a1510, 1.38);
+    this.hemiLight = new THREE.HemisphereLight(0x5c86c8, 0x1a1510, 1.10);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffbe78, 2.2);
+    this.keyLight = new THREE.DirectionalLight(0xffbe78, 1.75);
     this.keyLight.position.set(14, 26, 10);
     this.keyLight.castShadow = !this.isSoftwareGl && this.quality !== 'smooth';
     this.keyLight.shadow.mapSize.set(1024, 1024);
@@ -649,24 +649,24 @@ export class MidnightApexEngine {
 
   private applyQualitySettings(preset: QualityPreset): void {
     if (preset === 'ultra') {
-      this.renderer.toneMappingExposure = 1.28;
-      if (this.hemiLight) this.hemiLight.intensity = 1.38;
+      this.renderer.toneMappingExposure = 1.24;
+      if (this.hemiLight) this.hemiLight.intensity = 1.10;
       if (this.keyLight) {
-        this.keyLight.intensity = 2.2;
+        this.keyLight.intensity = 1.75;
         this.keyLight.castShadow = !this.isSoftwareGl;
       }
-      if (this.rimLight) this.rimLight.intensity = 0.88;
+      if (this.rimLight) this.rimLight.intensity = 0.72;
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.scene.fog.density = 0.0076;
       }
     } else if (preset === 'high') {
-      this.renderer.toneMappingExposure = 1.32;
-      if (this.hemiLight) this.hemiLight.intensity = 1.22;
+      this.renderer.toneMappingExposure = 1.24;
+      if (this.hemiLight) this.hemiLight.intensity = 1.09;
       if (this.keyLight) {
-        this.keyLight.intensity = 1.92;
+        this.keyLight.intensity = 1.72;
         this.keyLight.castShadow = !this.isSoftwareGl;
       }
-      if (this.rimLight) this.rimLight.intensity = 0.72;
+      if (this.rimLight) this.rimLight.intensity = 0.65;
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.scene.fog.density = 0.0086;
       }

@@ -20,10 +20,10 @@ const CinematicRainLensShader = {
     uSpeedNorm: { value: 0 },
     uNitrous: { value: 0 },
     uOverdrive: { value: 0 },
-    uRainStrength: { value: 1.0 },
+    uRainStrength: { value: 0.25 },
     uLightning: { value: 0 },
     uAspect: { value: 1.77 },
-    uExposure: { value: 1.28 },
+    uExposure: { value: 1.24 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -69,14 +69,14 @@ const CinematicRainLensShader = {
       vec2 d = gv - vec2(xOff, yOff);
       d.y *= (1.28 + uSpeedNorm * 0.45); // droplets elongate backward as air speed increases
       float r = length(d);
-      float drop = smoothstep(0.14, 0.02, r);
-      float rim = smoothstep(0.14, 0.08, r) * smoothstep(0.02, 0.08, r);
+      float drop = smoothstep(0.07, 0.01, r);
+      float rim = smoothstep(0.07, 0.04, r) * smoothstep(0.01, 0.04, r);
 
       // Trailing micro-droplet bead stream behind sliding main droplet
-      vec2 trailD = gv - vec2(xOff, yOff + 0.18);
-      float trail = smoothstep(0.04, 0.0, abs(trailD.x)) * smoothstep(0.36, 0.0, abs(trailD.y)) * step(0.0, gv.y - yOff);
+      vec2 trailD = gv - vec2(xOff, yOff + 0.10);
+      float trail = smoothstep(0.02, 0.0, abs(trailD.x)) * smoothstep(0.20, 0.0, abs(trailD.y)) * step(0.0, gv.y - yOff);
 
-      return vec3(d * (drop * 0.22 + trail * 0.038), rim * 0.65 + trail * 0.1);
+      return vec3(d * (drop * 0.16 + trail * 0.028), rim * 0.42 + trail * 0.07);
     }
 
     // ACES Filmic Tone Curve for authentic photographic rolloff
@@ -103,22 +103,23 @@ const CinematicRainLensShader = {
         dist = length(centered);
       }
 
-      // 2. Optical Lens Wetness with speed-reactive droplet refraction
+      // 2. Optical Lens Wetness with tiny peripheral speed-reactive droplet refraction
       vec3 dropData = vec3(0.0);
       if (uRainStrength > 0.01) {
-        float edgeMask = smoothstep(0.22, 0.64, dist);
+        float edgeMask = smoothstep(0.28, 0.68, dist);
         float windSlant = (uv.x - 0.5) * uSpeedNorm * 1.8;
-        dropData += lensDropLayer(uv, 10.5, 0.52 + uSpeedNorm * 0.8, uTime, windSlant) * vec3(0.036, 0.036, 1.0);
-        dropData += lensDropLayer(uv + 0.41, 18.0, 0.82 + uSpeedNorm * 1.1, uTime * 1.15, windSlant) * vec3(0.022, 0.022, 0.7);
+        dropData += lensDropLayer(uv, 12.0, 0.52 + uSpeedNorm * 0.8, uTime, windSlant) * vec3(0.026, 0.026, 1.0);
+        dropData += lensDropLayer(uv + 0.41, 20.0, 0.82 + uSpeedNorm * 1.1, uTime * 1.15, windSlant) * vec3(0.016, 0.016, 0.7);
         dropData *= uRainStrength * edgeMask;
       }
 
       vec2 refractedUv = clamp(uv + dropData.xy, 0.001, 0.999);
 
-      // 3. Peripheral Radial High-Speed Motion Blur (simulates shutter angle exposure at 200+ km/h)
+      // 3. Calibrated Peripheral Radial Motion Blur (60% reduced baseline; engages strongly during Nitrous/Overdrive)
+      float boostDrive = clamp(uNitrous + uOverdrive * 0.85, 0.0, 1.0);
       vec3 col;
-      if (uSpeedNorm > 0.18) {
-        float blurFactor = (uSpeedNorm - 0.18) * 0.014 * smoothstep(0.15, 0.75, dist);
+      if (uSpeedNorm > 0.18 && (boostDrive > 0.01 || dist > 0.28)) {
+        float blurFactor = (uSpeedNorm - 0.18) * 0.0056 * (0.28 + boostDrive * 0.72) * smoothstep(0.22, 0.78, dist);
         vec3 accum = texture2D(tDiffuse, refractedUv).rgb;
         accum += texture2D(tDiffuse, clamp(centered * (1.0 - blurFactor * 1.0) + 0.5 + dropData.xy, 0.001, 0.999)).rgb;
         accum += texture2D(tDiffuse, clamp(centered * (1.0 - blurFactor * 2.0) + 0.5 + dropData.xy, 0.001, 0.999)).rgb;
@@ -128,29 +129,31 @@ const CinematicRainLensShader = {
         col = texture2D(tDiffuse, refractedUv).rgb;
       }
 
-      // 4. Calibrated Speed & Nitrous Radial Chromatic Aberration
-      float caAmount = (0.0012 + uSpeedNorm * 0.0035 + uNitrous * 0.0055 + uOverdrive * 0.0025) * dist;
-      vec2 caDir = normalize(centered + vec2(0.0001)) * caAmount;
-      float rChannel = texture2D(tDiffuse, clamp(refractedUv + caDir, 0.001, 0.999)).r;
-      float bChannel = texture2D(tDiffuse, clamp(refractedUv - caDir, 0.001, 0.999)).b;
-      col.r = mix(col.r, rChannel, 0.65);
-      col.b = mix(col.b, bChannel, 0.65);
+      // 4. Crisp Radial Chromatic Aberration (razor-clean baseline; intensifies during Nitrous / Apex Overdrive)
+      float caAmount = (0.0003 + uSpeedNorm * 0.0006 + uNitrous * 0.0042 + uOverdrive * 0.0024) * smoothstep(0.22, 0.85, dist);
+      if (caAmount > 0.0001) {
+        vec2 caDir = normalize(centered + vec2(0.0001)) * caAmount;
+        float rChannel = texture2D(tDiffuse, clamp(refractedUv + caDir, 0.001, 0.999)).r;
+        float bChannel = texture2D(tDiffuse, clamp(refractedUv - caDir, 0.001, 0.999)).b;
+        col.r = mix(col.r, rChannel, 0.65);
+        col.b = mix(col.b, bChannel, 0.65);
+      }
 
-      // 5. Anamorphic Horizontal Optical Streak / Lens Flare from intense lights & headlights
+      // 5. Restrained Anamorphic Horizontal Optical Streak from pure peak light cores only
       vec3 streak = vec3(0.0);
       float streakSpread = 0.007 + uSpeedNorm * 0.008 + uNitrous * 0.014;
       for (int s = 1; s <= 4; s++) {
         float off = float(s) * streakSpread;
         vec3 tR = texture2D(tDiffuse, clamp(refractedUv + vec2(off, 0.0), 0.001, 0.999)).rgb;
         vec3 tL = texture2D(tDiffuse, clamp(refractedUv - vec2(off, 0.0), 0.001, 0.999)).rgb;
-        float lumaR = max(0.0, dot(tR, vec3(0.299, 0.587, 0.114)) - 0.86);
-        float lumaL = max(0.0, dot(tL, vec3(0.299, 0.587, 0.114)) - 0.86);
+        float lumaR = max(0.0, dot(tR, vec3(0.299, 0.587, 0.114)) - 0.94);
+        float lumaL = max(0.0, dot(tL, vec3(0.299, 0.587, 0.114)) - 0.94);
         streak += (tR * lumaR + tL * lumaL) * (1.0 / (float(s) * 1.5 + 0.5));
       }
-      col += streak * vec3(0.25, 0.65, 1.35) * 0.32;
+      col += streak * vec3(0.25, 0.65, 1.35) * 0.09;
 
       // Delicate refractive rim highlight on edge lens droplets
-      col += vec3(0.16, 0.22, 0.34) * clamp(dropData.z, 0.0, 0.18);
+      col += vec3(0.14, 0.20, 0.30) * clamp(dropData.z, 0.0, 0.10);
 
       // Atmospheric distant lightning flash lift
       if (uLightning > 0.001) {
@@ -433,9 +436,9 @@ export class WeatherAndEffects {
 
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))),
-        0.42, // strength (0.35 - 0.55 range)
-        0.24, // tight optical radius
-        0.9, // high threshold (0.85 - 0.95 range)
+        0.18, // crisp restrained strength (pure light cores only, zero milky asphalt haze)
+        0.16, // tight optical radius
+        0.95, // high peak luminance threshold
       );
       this.composer.addPass(this.bloomPass);
 
@@ -654,11 +657,11 @@ export class WeatherAndEffects {
     if (this.bloomPass && this.lensPass) {
       const speedNorm = Math.max(0, Math.min(1, (speedMs * 3.6 - 140) / 240));
       this.bloomPass.enabled = quality !== 'smooth';
-      this.bloomPass.threshold = 0.9;
-      this.bloomPass.radius = 0.24;
+      this.bloomPass.threshold = 0.95;
+      this.bloomPass.radius = 0.16;
       this.bloomPass.strength = Math.min(
-        0.54,
-        (quality === 'ultra' ? 0.42 : 0.36) + overdriveIntensity * 0.09 + (nitrousActive ? 0.04 : 0),
+        0.26,
+        (quality === 'ultra' ? 0.18 : 0.14) + overdriveIntensity * 0.05 + (nitrousActive ? 0.03 : 0),
       );
 
       this.lensPass.enabled = quality !== 'smooth';
@@ -667,10 +670,10 @@ export class WeatherAndEffects {
       this.lensPass.uniforms.uNitrous.value = nitrousActive ? 1 : 0;
       this.lensPass.uniforms.uOverdrive.value = overdriveIntensity;
       this.lensPass.uniforms.uRainStrength.value = inTunnel
-        ? 0.05
+        ? 0.02
         : quality === 'ultra'
-          ? 1.0 + overdriveIntensity * 0.3
-          : 0.5;
+          ? 0.25 + overdriveIntensity * 0.06
+          : 0.12;
       this.lensPass.uniforms.uLightning.value = lightningIntensity;
     }
   }
