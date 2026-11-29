@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {
+  createAcousticWallBayGeometries,
+  createBillboardFrameGeometry,
+  createHorizonSilhouetteGeometry,
+  createIndustrialCraneGeometry,
+  createMidriseBuildingGeometries,
+  createOverpassBridgeGeometries,
+  createRibbedTowerGeometries,
+  createRoadsideSignPostGeometries,
+  createRoadsideTreeGeometries,
+  createSteppedGlassTowerGeometries,
+  createViaductPierGeometry,
+} from './roadsideAssets';
+
+function assertFiniteGeometry(geo: THREE.BufferGeometry, name: string, minVerts = 12): void {
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  assert.ok(pos && pos.count >= minVerts, `${name}: expected >= ${minVerts} vertices, got ${pos?.count}`);
+  assert.ok(norm && norm.count === pos.count, `${name}: missing normals`);
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox!;
+  assert.ok(
+    Number.isFinite(bb.min.x) &&
+      Number.isFinite(bb.max.x) &&
+      Number.isFinite(bb.min.y) &&
+      Number.isFinite(bb.max.y) &&
+      Number.isFinite(bb.min.z) &&
+      Number.isFinite(bb.max.z),
+    `${name}: non-finite bounding box`,
+  );
+  for (let i = 0; i < norm.count; i++) {
+    const len = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+    assert.ok(Number.isFinite(len) && Math.abs(len - 1) < 0.05, `${name}: invalid normal at ${i}`);
+  }
+}
+
+test('createRoadsideTreeGeometries creates grounded trunk and organic multi-cluster canopy', () => {
+  const { trunkGeo, foliageGeo } = createRoadsideTreeGeometries();
+  assertFiniteGeometry(trunkGeo, 'tree.trunk', 60);
+  assertFiniteGeometry(foliageGeo, 'tree.foliage', 200);
+  assert.ok(trunkGeo.boundingBox!.min.y >= -0.05 && trunkGeo.boundingBox!.min.y <= 0.05);
+  assert.ok(foliageGeo.boundingBox!.max.y > 8.0);
+  trunkGeo.dispose();
+  foliageGeo.dispose();
+});
+
+test('architectural building archetypes are normalized, grounded, and finite', () => {
+  const mid = createMidriseBuildingGeometries();
+  const glass = createSteppedGlassTowerGeometries();
+  const ribbed = createRibbedTowerGeometries();
+
+  for (const [label, g] of [
+    ['mid.facade', mid.facadeGeo],
+    ['mid.roof', mid.roofGeo],
+    ['glass.facade', glass.facadeGeo],
+    ['glass.detail', glass.detailGeo],
+    ['ribbed.facade', ribbed.facadeGeo],
+    ['ribbed.detail', ribbed.detailGeo],
+  ] as const) {
+    assertFiniteGeometry(g, label);
+    assert.ok(g.boundingBox!.min.y >= -0.02, `${label}: expected grounded >= 0, got ${g.boundingBox!.min.y}`);
+    g.dispose();
+  }
+});
+
+test('highway overpass, acoustic barrier bay, roadside sign, pier, crane, and horizon ring build cleanly', () => {
+  const overpass = createOverpassBridgeGeometries(14.8);
+  const wall = createAcousticWallBayGeometries();
+  const sign = createRoadsideSignPostGeometries();
+  const pier = createViaductPierGeometry();
+  const frame = createBillboardFrameGeometry();
+  const crane = createIndustrialCraneGeometry();
+  const horizon = createHorizonSilhouetteGeometry();
+
+  for (const [label, g] of [
+    ['overpass.concrete', overpass.concreteGeo],
+    ['overpass.steel', overpass.steelGeo],
+    ['overpass.light', overpass.lightGeo],
+    ['wall.frame', wall.frameGeo],
+    ['wall.pane', wall.paneGeo],
+    ['sign.post', sign.postGeo],
+    ['sign.board', sign.signBoardGeo],
+    ['sign.sos', sign.sosBoxGeo],
+    ['pier', pier],
+    ['billboardFrame', frame],
+    ['crane', crane],
+    ['horizon', horizon],
+  ] as const) {
+    assertFiniteGeometry(g, label);
+    g.dispose();
+  }
+});

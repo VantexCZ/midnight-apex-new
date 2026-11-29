@@ -28,6 +28,15 @@ export interface MaterialTextureLibrary {
   softGlowMap: THREE.CanvasTexture;
   sprayParticleMap: THREE.CanvasTexture;
   skylineWindowMap: THREE.CanvasTexture;
+  cityGroundMap: THREE.CanvasTexture;
+  cityGroundRoughness: THREE.CanvasTexture;
+  midriseFacadeMap: THREE.CanvasTexture;
+  midriseFacadeNormal: THREE.CanvasTexture;
+  glassTowerMap: THREE.CanvasTexture;
+  glassTowerNormal: THREE.CanvasTexture;
+  billboardAtlasMap: THREE.CanvasTexture;
+  roadsideSignMap: THREE.CanvasTexture;
+  treeFoliageMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -966,6 +975,549 @@ function generateSkylineWindowTexture(maxAniso: number): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Generates wet urban city street-grid ground textures (albedo + roughness) surrounding the elevated expressway:
+ * parallel wet avenues, concrete sidewalks, illuminated crosswalks, building courtyards & puddle sheen.
+ */
+function generateCityGroundTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const aCanvas = document.createElement('canvas');
+  aCanvas.width = size;
+  aCanvas.height = size;
+  const aCtx = aCanvas.getContext('2d')!;
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  // Base dark wet city block concrete
+  aCtx.fillStyle = '#090d16';
+  aCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = 'rgb(165, 165, 165)';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Sidewalk tile grid & urban plaza blocks
+  for (let gx = 0; gx < size; gx += 128) {
+    for (let gy = 0; gy < size; gy += 128) {
+      aCtx.fillStyle = '#0e131e';
+      aCtx.fillRect(gx + 14, gy + 14, 100, 100);
+      aCtx.strokeStyle = 'rgba(42, 54, 76, 0.45)';
+      aCtx.lineWidth = 2;
+      aCtx.strokeRect(gx + 14, gy + 14, 100, 100);
+    }
+  }
+
+  // Wet asphalt parallel service streets & cross-streets
+  aCtx.fillStyle = '#060910';
+  rCtx.fillStyle = 'rgb(54, 54, 54)';
+  for (let p = 0; p < size; p += 128) {
+    aCtx.fillRect(p - 12, 0, 24, size);
+    aCtx.fillRect(0, p - 12, size, 24);
+    rCtx.fillRect(p - 12, 0, 24, size);
+    rCtx.fillRect(0, p - 12, size, 24);
+  }
+
+  // Subtle dashed lane lines & glowing zebra crosswalks at intersections
+  aCtx.fillStyle = 'rgba(180, 194, 214, 0.34)';
+  for (let p = 0; p < size; p += 128) {
+    for (let d = 24; d < size; d += 128) {
+      for (let s = 0; s < 4; s++) {
+        aCtx.fillRect(p - 8 + s * 4.5, d - 8, 2.5, 10);
+        aCtx.fillRect(d - 8, p - 8 + s * 4.5, 10, 2.5);
+      }
+    }
+    // Warm amber street-corner lamp spill on wet pavement
+    for (let q = 0; q < size; q += 128) {
+      const grad = aCtx.createRadialGradient(p, q, 2, p, q, 26);
+      grad.addColorStop(0, 'rgba(255, 178, 88, 0.24)');
+      grad.addColorStop(0.5, 'rgba(130, 175, 235, 0.08)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      aCtx.fillStyle = grad;
+      aCtx.fillRect(p - 26, q - 26, 52, 52);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(aCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(20, 18);
+  map.anisotropy = maxAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(20, 18);
+  roughnessMap.anisotropy = maxAniso;
+
+  return { map, roughnessMap };
+}
+
+/**
+ * Generates realistic mid-rise urban facade textures (albedo + normal):
+ * - Warm glowing ground-floor retail storefronts, glass awnings & convenience store windows
+ * - Concrete & ceramic-tile residential/commercial upper floors with balconies & AC units
+ */
+function generateMidriseFacadeTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+} {
+  const w = 512;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const heightField = new Float32Array(w * h);
+
+  // Weathered architectural concrete / dark ceramic tile wall
+  ctx.fillStyle = '#181e2a';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle tile courses & concrete expansion seams
+  for (let y = 0; y < h; y++) {
+    const seamY = y % 64 < 3 ? -0.7 : 0;
+    for (let x = 0; x < w; x++) {
+      const seamX = x % 64 < 2 ? -0.45 : 0;
+      const grit = (hash2(x * 0.7, y * 0.7) - 0.5) * 0.18;
+      heightField[y * w + x] = 0.5 + seamY + seamX + grit;
+    }
+  }
+
+  // Horizontal concrete balcony slabs & rain-streaked spandrels (upper 78%)
+  const floors = 6;
+  const floorH = Math.floor((h * 0.78) / floors);
+  for (let f = 0; f < floors; f++) {
+    const fy = f * floorH;
+    // Weathered dark concrete balcony slab & shadow line
+    ctx.fillStyle = '#202836';
+    ctx.fillRect(0, fy + floorH - 10, w, 10);
+    ctx.fillStyle = '#090d14';
+    ctx.fillRect(0, fy + floorH - 14, w, 4);
+
+    // Windows & recessed dark balconies along each floor (natural ~36% clustered occupancy)
+    const cols = 8;
+    const colW = w / cols;
+    const floorBias = hash2(f * 3.7, 11.4);
+    let suiteLit = false;
+    let suiteTemp = 0.5;
+    for (let c = 0; c < cols; c++) {
+      if (c % 2 === 0 || hash2(c * 3.1, f * 7.3) > 0.65) {
+        suiteLit = hash2(c * 4.3, f * 9.7) > (floorBias > 0.62 ? 0.48 : 0.70);
+        suiteTemp = hash2(c * 2.1, f * 5.9);
+      }
+      const wx = Math.round(c * colW + 8);
+      const wy = Math.round(fy + 10);
+      const ww = Math.round(colW - 16);
+      const wh = Math.round(floorH - 25);
+
+      if (suiteLit) {
+        const g = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+        const dim = 0.52 + hash2(c * 6.7, f * 4.1) * 0.42;
+        if (suiteTemp > 0.56) {
+          g.addColorStop(0, `rgba(255, 206, 138, ${dim.toFixed(2)})`);
+          g.addColorStop(1, `rgba(148, 96, 48, ${(dim * 0.68).toFixed(2)})`);
+        } else if (suiteTemp > 0.24) {
+          g.addColorStop(0, `rgba(182, 214, 248, ${(dim * 0.88).toFixed(2)})`);
+          g.addColorStop(1, `rgba(74, 106, 148, ${(dim * 0.55).toFixed(2)})`);
+        } else {
+          g.addColorStop(0, `rgba(248, 162, 92, ${(dim * 0.82).toFixed(2)})`);
+          g.addColorStop(1, `rgba(116, 62, 34, ${(dim * 0.52).toFixed(2)})`);
+        }
+        ctx.fillStyle = g;
+      } else {
+        // Dark reflective nocturnal glass pane with faint sky tint
+        ctx.fillStyle = '#080d17';
+      }
+      ctx.fillRect(wx, wy, ww, wh);
+
+      // Partial window curtain / Venetian blind depth on ~45% of lit windows
+      if (suiteLit && hash2(c * 8.1, f * 6.3) > 0.55) {
+        ctx.fillStyle = 'rgba(6, 10, 18, 0.46)';
+        ctx.fillRect(wx, wy, ww, Math.round(wh * 0.42));
+      }
+
+      // Window frame, mullion & exterior AC condenser unit on dark corner
+      ctx.strokeStyle = '#0e131e';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(wx, wy, ww, wh);
+      ctx.fillStyle = '#0e131e';
+      ctx.fillRect(wx + ww * 0.5 - 1, wy, 2, wh);
+      if (hash2(c * 5.9, f * 2.3) > 0.58) {
+        ctx.fillStyle = '#1b2330';
+        ctx.fillRect(wx + 2, wy + wh - 9, 12, 8);
+      }
+
+      // Recess height field inside window bays
+      for (let py = wy; py < wy + wh && py < h; py++) {
+        for (let px = wx; px < wx + ww && px < w; px++) {
+          heightField[py * w + px] = -0.35;
+        }
+      }
+    }
+  }
+
+  // Subtle vertical rain grime & runoff streaks down the weathered concrete wall
+  for (let s = 0; s < 38; s++) {
+    const sx = hash2(s, 14.2) * w;
+    const sw = 2 + hash2(s, 29.1) * 6;
+    ctx.fillStyle = 'rgba(4, 7, 13, 0.24)';
+    ctx.fillRect(sx, 0, sw, h * 0.78);
+  }
+
+  // Ground-floor illuminated urban retail storefronts (bottom 22% of facade)
+  const storeY = Math.floor(h * 0.78);
+  const storeH = h - storeY;
+  ctx.fillStyle = '#101520';
+  ctx.fillRect(0, storeY, w, storeH);
+
+  // Awning band
+  ctx.fillStyle = '#1f293b';
+  ctx.fillRect(0, storeY, w, 14);
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(16, storeY + 3, 216, 7);
+  ctx.fillStyle = '#0284c7';
+  ctx.fillRect(268, storeY + 3, 228, 7);
+
+  // Bright warm storefront glass bays
+  const bays = [
+    { x: 18, bw: 102, warm: true },
+    { x: 132, bw: 98, warm: true },
+    { x: 268, bw: 108, warm: false },
+    { x: 388, bw: 104, warm: true },
+  ];
+  for (const b of bays) {
+    const sg = ctx.createLinearGradient(b.x, storeY + 18, b.x, h - 8);
+    if (b.warm) {
+      sg.addColorStop(0, 'rgba(255, 224, 166, 0.96)');
+      sg.addColorStop(0.7, 'rgba(235, 168, 92, 0.82)');
+      sg.addColorStop(1, 'rgba(95, 62, 34, 0.72)');
+    } else {
+      sg.addColorStop(0, 'rgba(210, 240, 255, 0.92)');
+      sg.addColorStop(0.7, 'rgba(128, 192, 232, 0.76)');
+      sg.addColorStop(1, 'rgba(42, 76, 108, 0.68)');
+    }
+    ctx.fillStyle = sg;
+    ctx.fillRect(b.x, storeY + 18, b.bw, storeH - 26);
+    ctx.strokeStyle = '#0a0e16';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(b.x, storeY + 18, b.bw, storeH - 26);
+  }
+
+  const normalCanvas = heightToNormalCanvas(heightField, w, h, 1.5);
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = maxAniso;
+
+  return { map, normalMap };
+}
+
+/**
+ * Generates modern reflective steel-and-glass curtain-wall skyscraper textures (albedo + normal)
+ * with architectural spandrel bands, glowing office suites, and subtle diagonal sky reflection gradients.
+ */
+function generateGlassTowerTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+} {
+  const w = 512;
+  const h = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const heightField = new Float32Array(w * h);
+
+  // Dark blue-slate structural glass curtain wall base
+  const baseGrad = ctx.createLinearGradient(0, 0, w, h);
+  baseGrad.addColorStop(0, '#0a1426');
+  baseGrad.addColorStop(0.5, '#0e1d36');
+  baseGrad.addColorStop(1, '#070e1c');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  const cols = 16;
+  const rows = 48;
+  const cw = w / cols;
+  const rh = h / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const isMech = r % 16 === 0;
+    const floorLitBias = hash2(r * 1.9, 8.3);
+    for (let c = 0; c < cols; c++) {
+      const x0 = Math.round(c * cw + 3);
+      const y0 = Math.round(r * rh + 4);
+      const ww = Math.round(cw - 6);
+      const wh = Math.round(rh - 7);
+
+      if (!isMech && hash2(c * 3.1, r * 5.7) > (floorLitBias > 0.55 ? 0.42 : 0.68)) {
+        const temp = hash2(c * 1.7, r * 4.1);
+        const alpha = 0.28 + hash2(c * 7.3, r * 2.9) * 0.62;
+        ctx.fillStyle =
+          temp > 0.52
+            ? `rgba(212, 234, 255, ${alpha.toFixed(2)})`
+            : `rgba(255, 214, 156, ${alpha.toFixed(2)})`;
+        ctx.fillRect(x0, y0, ww, wh);
+      } else {
+        // Subtle reflective dark glass pane
+        ctx.fillStyle = isMech ? '#060a12' : 'rgba(26, 48, 82, 0.36)';
+        ctx.fillRect(x0, y0, ww, wh);
+      }
+    }
+    // Crisp structural floor spandrel beam
+    ctx.fillStyle = '#070c16';
+    ctx.fillRect(0, Math.round(r * rh), w, 4);
+  }
+
+  // Vertical stainless aluminum curtain-wall mullions
+  ctx.fillStyle = 'rgba(46, 68, 102, 0.55)';
+  for (let c = 0; c <= cols; c++) {
+    ctx.fillRect(Math.round(c * cw) - 1, 0, 2, h);
+  }
+
+  for (let y = 0; y < h; y++) {
+    const onSpandrel = y % Math.round(rh) < 4 ? 0.65 : 0;
+    for (let x = 0; x < w; x++) {
+      const onMullion = x % Math.round(cw) < 2 ? 0.55 : 0;
+      heightField[y * w + x] = Math.max(onSpandrel, onMullion);
+    }
+  }
+
+  const normalCanvas = heightToNormalCanvas(heightField, w, h, 1.35);
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAniso;
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = maxAniso;
+
+  return { map, normalMap };
+}
+
+/**
+ * Generates a realistic high-contrast metropolitan commercial LED billboard texture
+ * (tactile typography, clean automotive & architectural brands, zero garish solid-color blocks).
+ */
+function generateBillboardAtlasTexture(maxAniso: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const drawPanel = (
+    px: number,
+    py: number,
+    pw: number,
+    ph: number,
+    bgA: string,
+    bgB: string,
+    accent: string,
+    title: string,
+    sub: string,
+    code: string,
+  ) => {
+    const g = ctx.createLinearGradient(px, py, px + pw, py + ph);
+    g.addColorStop(0, bgA);
+    g.addColorStop(1, bgB);
+    ctx.fillStyle = g;
+    ctx.fillRect(px, py, pw, ph);
+
+    // Subtle LED scanline grid
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+    for (let y = py; y < py + ph; y += 4) {
+      ctx.fillRect(px, y, pw, 1);
+    }
+
+    // Accent diagonal graphic stripe
+    ctx.fillStyle = accent;
+    ctx.fillRect(px + 14, py + 16, 8, ph - 32);
+    ctx.fillRect(px + 14, py + ph - 22, pw - 28, 4);
+
+    // Crisp brand typography
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '800 30px "Oxanium", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(title, px + 32, py + ph * 0.44);
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 16px "JetBrains Mono", monospace';
+    ctx.fillText(sub, px + 32, py + ph * 0.68);
+
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
+    ctx.font = '600 13px "JetBrains Mono", monospace';
+    ctx.fillText(code, px + 32, py + ph * 0.84);
+  };
+
+  drawPanel(0, 0, 256, 256, '#091529', '#10284a', '#38bdf8', 'KAZE GT', 'TOKYO ENGINEERING', 'W1 // BAYSIDE');
+  drawPanel(256, 0, 256, 256, '#1f0b14', '#381224', '#fb7185', 'AERO // 09', 'CARBON PERFORMANCE', 'SHUTO CIRCUIT');
+  drawPanel(0, 256, 256, 256, '#161108', '#2e200d', '#f59e0b', 'HORIZON', 'GRAND BAY HOTEL', 'EXIT 4B · 1.2KM');
+  drawPanel(256, 256, 256, 256, '#071d18', '#0e362c', '#34d399', 'NEXUS', 'OPTICAL PRECISION', 'GINZA DISTRICT');
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Generates a realistic retro-reflective roadside highway sign (120 KM/H speed limit + hazard chevron band).
+ */
+function generateRoadsideSignTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Reflective weathered brushed aluminum sign face (realistic nocturnal luminance)
+  ctx.fillStyle = '#bcc8d6';
+  ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, size - 16, size - 16);
+
+  // Red circular speed limit ring
+  ctx.strokeStyle = '#b91c1c';
+  ctx.lineWidth = 18;
+  ctx.beginPath();
+  ctx.arc(size / 2, 108, 72, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 58px "Oxanium", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('120', size / 2, 128);
+
+  // Bottom yellow/black reflective highway caution stripe
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(14, 198, size - 28, 42);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '800 22px "JetBrains Mono", monospace';
+  ctx.fillText('EXPRESSWAY', size / 2, 226);
+
+  // Subtle rain weathering streaks across sign face
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.12)';
+  for (let i = 0; i < 18; i++) {
+    ctx.fillRect(hash2(i, 4.1) * size, 0, 2 + hash2(i, 9.2) * 3, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Generates an organic high-detail alpha-cutout wet nocturnal tree foliage bough texture:
+ * branching dark twigs layered with hundreds of individual overlapping pointed leaves
+ * and rain-damp highlights so roadside trees look like real botanical silhouettes instead of polygons.
+ */
+function generateTreeFoliageTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size * 0.5;
+  const cy = size * 0.52;
+
+  // 1. Woody branching twigs fanning outward from cluster hub
+  ctx.strokeStyle = '#1b140f';
+  ctx.lineCap = 'round';
+  for (let b = 0; b < 9; b++) {
+    const ang = (b / 9) * Math.PI * 2 + (hash2(b, 1.3) - 0.5) * 0.45;
+    const len = 125 + hash2(b, 5.7) * 75;
+    ctx.lineWidth = 4.5 + hash2(b, 8.1) * 3.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    const mx = cx + Math.cos(ang + 0.18) * len * 0.55;
+    const my = cy + Math.sin(ang + 0.18) * len * 0.55;
+    const ex = cx + Math.cos(ang) * len;
+    const ey = cy + Math.sin(ang) * len;
+    ctx.quadraticCurveTo(mx, my, ex, ey);
+    ctx.stroke();
+
+    // Secondary sub-twigs
+    ctx.lineWidth = 2.4;
+    for (const s of [-1, 1]) {
+      const sAng = ang + s * (0.45 + hash2(b + s, 3.3) * 0.35);
+      ctx.beginPath();
+      ctx.moveTo(mx, my);
+      ctx.lineTo(mx + Math.cos(sAng) * len * 0.42, my + Math.sin(sAng) * len * 0.42);
+      ctx.stroke();
+    }
+  }
+
+  // 2. Hundreds of individual layered botanical leaves (dark inner depth -> mid foliage -> wet outer rim)
+  const leafCount = 260;
+  for (let i = 0; i < leafCount; i++) {
+    const layer = i / leafCount;
+    const rDist = Math.pow(hash2(i, 2.7), 0.62) * (size * 0.41);
+    const angle = hash2(i, 9.1) * Math.PI * 2;
+    const lx = cx + Math.cos(angle) * rDist;
+    const ly = cy + Math.sin(angle) * rDist * 0.94;
+    const leafLen = (16 + hash2(i, 4.3) * 22) * (1.15 - rDist / (size * 0.72));
+    const leafWid = leafLen * (0.42 + hash2(i, 6.9) * 0.24);
+    const leafRot = angle + (hash2(i, 11.7) - 0.5) * 1.4;
+
+    const shade = hash2(i, 15.3);
+    // Deep realistic nocturnal forest & wet olive tones
+    const r = Math.round(12 + layer * 16 + shade * 12);
+    const g = Math.round(24 + layer * 30 + shade * 20);
+    const b = Math.round(16 + layer * 18 + shade * 12);
+
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(leafRot);
+
+    // Pointed botanical leaf silhouette via twin quadratic curves
+    ctx.beginPath();
+    ctx.moveTo(-leafLen * 0.55, 0);
+    ctx.quadraticCurveTo(0, -leafWid, leafLen * 0.6, 0);
+    ctx.quadraticCurveTo(0, leafWid, -leafLen * 0.55, 0);
+    ctx.closePath();
+    ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+    ctx.fill();
+
+    // Subtle rain-damp midrib vein highlight on upper leaves
+    if (layer > 0.58) {
+      ctx.strokeStyle = `rgba(${r + 28}, ${g + 42}, ${b + 30}, 0.45)`;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(-leafLen * 0.4, 0);
+      ctx.lineTo(leafLen * 0.42, 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
 export function createMaterialTextureLibrary(
   renderer: THREE.WebGLRenderer,
 ): MaterialTextureLibrary {
@@ -999,6 +1551,12 @@ export function createMaterialTextureLibrary(
     64,
   );
   const skylineWindowMap = generateSkylineWindowTexture(maxAniso);
+  const cityGround = generateCityGroundTextures(maxAniso);
+  const midrise = generateMidriseFacadeTextures(maxAniso);
+  const glassTower = generateGlassTowerTextures(maxAniso);
+  const billboardAtlasMap = generateBillboardAtlasTexture(maxAniso);
+  const roadsideSignMap = generateRoadsideSignTexture(maxAniso);
+  const treeFoliageMap = generateTreeFoliageTexture(maxAniso);
 
   return {
     road,
@@ -1022,6 +1580,15 @@ export function createMaterialTextureLibrary(
     softGlowMap,
     sprayParticleMap,
     skylineWindowMap,
+    cityGroundMap: cityGround.map,
+    cityGroundRoughness: cityGround.roughnessMap,
+    midriseFacadeMap: midrise.map,
+    midriseFacadeNormal: midrise.normalMap,
+    glassTowerMap: glassTower.map,
+    glassTowerNormal: glassTower.normalMap,
+    billboardAtlasMap,
+    roadsideSignMap,
+    treeFoliageMap,
     dispose: () => {
       road.map.dispose();
       road.roughnessMap.dispose();
@@ -1046,6 +1613,15 @@ export function createMaterialTextureLibrary(
       softGlowMap.dispose();
       sprayParticleMap.dispose();
       skylineWindowMap.dispose();
+      cityGround.map.dispose();
+      cityGround.roughnessMap.dispose();
+      midrise.map.dispose();
+      midrise.normalMap.dispose();
+      glassTower.map.dispose();
+      glassTower.normalMap.dispose();
+      billboardAtlasMap.dispose();
+      roadsideSignMap.dispose();
+      treeFoliageMap.dispose();
     },
   };
 }
