@@ -1,5 +1,17 @@
 import { getHighwayCurvature, getZoneAtDistance } from './generator';
 import {
+  RIVAL_APPROACH_SPEED_DELTA_MS,
+  RIVAL_APPROACH_START_Z,
+  RIVAL_INTRO_LOCK_SECONDS,
+  RIVAL_INTRO_STOP_Z,
+  RIVAL_LOSE_GAP_METERS,
+  RIVAL_PREFETCH_LEAD_METERS,
+  RIVAL_REPEAT_INTERVAL_M,
+  RIVAL_WIN_GAP_METERS,
+  getNextRivalTriggerDistance,
+  pickFallbackRival,
+} from './rivalDirector';
+import {
   computeTrafficDensityProfile,
   pickTrafficTypeFromProfile,
   type TrafficDensityProfile,
@@ -17,6 +29,8 @@ import type {
   NearMissTier,
   PlayerState,
   QualityPreset,
+  RivalEntity,
+  RivalProfile,
   RunStats,
   SimTickEvents,
   TimeOfDay,
@@ -524,6 +538,13 @@ export class RaceSimulation {
   private nearMissStreakTimes: number[] = []; // timestamps (elapsedPlayTime) of recent near-misses
   private draftingCarId: number | null = null;
 
+  // 1v1 Street Rival Outrun state
+  public activeRival: RivalEntity | null = null;
+  public rivalEncountersCompleted = 0;
+  public nextRivalTriggerMeters = getNextRivalTriggerDistance(0);
+  private bufferedRivalProfile: RivalProfile | null = null;
+  private rivalPrefetchTargetMeters = -1;
+
   private nextEntityId = 1;
   private nextEventId = 1;
   private spawnCooldown = 0;
@@ -622,6 +643,11 @@ export class RaceSimulation {
     this.nextCheckpointMeters = 1000;
     this.nearMissStreakTimes = [];
     this.draftingCarId = null;
+    this.activeRival = null;
+    this.rivalEncountersCompleted = 0;
+    this.nextRivalTriggerMeters = getNextRivalTriggerDistance(0);
+    this.bufferedRivalProfile = null;
+    this.rivalPrefetchTargetMeters = -1;
 
     // Seed an inviting opening traffic pack: lane 1 is completely open for >5 seconds without input!
     this.traffic = [];
@@ -636,6 +662,95 @@ export class RaceSimulation {
     for (const item of openingPack) {
       this.traffic.push(this.createTrafficVehicle(item.type, item.lane, item.z));
     }
+  }
+
+  public setBufferedRivalProfile(profile: RivalProfile | null): void {
+    this.bufferedRivalProfile = profile;
+  }
+
+  public hasBufferedRivalProfile(): boolean {
+    return this.bufferedRivalProfile !== null;
+  }
+
+  private pickAdjacentOpenLaneForRival(referenceZ: number): number {
+    // Prefer an adjacent lane right next to the player that is clear of traffic near referenceZ
+    let playerLane = 1;
+    let bestDist = Infinity;
+    for (let i = 0; i < LANE_COUNT; i++) {
+      const d = Math.abs(this.player.x - LANE_CENTERS[i]);
+      if (d < bestDist) {
+        bestDist = d;
+        playerLane = i;
+      }
+    }
+
+    const candidates: number[] = [];
+    if (playerLane + 1 < LANE_COUNT) candidates.push(playerLane + 1);
+    if (playerLane - 1 >= 0) candidates.push(playerLane - 1);
+    for (let i = 0; i < LANE_COUNT; i++) {
+      if (i !== playerLane && !candidates.includes(i)) candidates.push(i);
+    }
+
+    for (const lane of candidates) {
+      let clear = true;
+      for (const car of this.traffic) {
+        if (car.crashed) continue;
+        if (car.lane === lane || car.targetLane === lane) {
+          if (Math.abs(car.z - referenceZ) < 26) {
+            clear = false;
+            break;
+          }
+        }
+      }
+      if (clear) return lane;
+    }
+
+    return candidates[0] ?? (playerLane === 0 ? 1 : 0);
+  }
+
+  public triggerRivalEncounter(profileOverride?: RivalProfile): RivalEntity {
+    const profile =
+      profileOverride ??
+      this.bufferedRivalProfile ??
+      pickFallbackRival(this.rivalEncountersCompleted);
+    this.bufferedRivalProfile = null;
+
+    const lane = this.pickAdjacentOpenLaneForRival(RIVAL_APPROACH_START_Z);
+    const rival: RivalEntity = {
+      id: this.nextEntityId++,
+      profile,
+      phase: 'approaching',
+      lane,
+      targetLane: lane,
+      x: LANE_CENTERS[lane],
+      z: RIVAL_APPROACH_START_Z,
+      speedMs: this.player.speedMs + RIVAL_APPROACH_SPEED_DELTA_MS,
+      halfWidth: 1.04,
+      halfLength: 2.46,
+      yaw: 0,
+      roll: 0,
+      introLockRemaining: 0,
+      gapMeters: RIVAL_APPROACH_START_Z,
+      laneSwitchCooldown: 0.25,
+    };
+    this.activeRival = rival;
+    return rival;
+  }
+
+  public acceptRivalChallenge(force = false): boolean {
+    if (this.state !== 'rival_intro' || !this.activeRival) {
+      return false;
+    }
+    if (!force && this.activeRival.introLockRemaining > 0) {
+      return false;
+    }
+    this.state = 'playing';
+    this.activeRival.phase = 'racing';
+    this.activeRival.introLockRemaining = 0;
+    // Give the rival an assertive launch pace just above player's current speed so the duel is immediately tense
+    this.activeRival.speedMs = Math.max(this.player.speedMs + 5.5, 246 / 3.6);
+    this.activeRival.laneSwitchCooldown = 0.2;
+    return true;
   }
 
   public pause(): void {
@@ -660,6 +775,9 @@ export class RaceSimulation {
     this.coins = [];
     this.coinsCollectedInRun = 0;
     this.draftingCarId = null;
+    this.activeRival = null;
+    this.bufferedRivalProfile = null;
+    this.rivalPrefetchTargetMeters = -1;
     this.player = this.createInitialPlayer();
     this.seedTitleTraffic();
   }
@@ -799,9 +917,22 @@ export class RaceSimulation {
       slingshotPoints: 0,
       checkpointReached: false,
       streakCallout: null,
+      rivalPrefetchNeeded: false,
+      rivalApproaching: null,
+      rivalIntroTriggered: null,
+      rivalOutcome: null,
     };
 
     if (this.state === 'paused' || this.state === 'gameover') {
+      return events;
+    }
+
+    // Freeze simulation during dramatic Rival Dossier intro; tick down 0.5s safety lock in real time
+    if (this.state === 'rival_intro') {
+      if (this.activeRival && this.activeRival.introLockRemaining > 0) {
+        const realDt = Math.min(Math.max(rawDt, 0.0001), 1.0);
+        this.activeRival.introLockRemaining = Math.max(0, this.activeRival.introLockRemaining - realDt);
+      }
       return events;
     }
 
@@ -877,6 +1008,39 @@ export class RaceSimulation {
           if (lateralDiff < car.halfWidth + 0.42) {
             closestDist = longitudinalGap;
             draftCandidate = car;
+          }
+        }
+      }
+      // Allow drafting behind an active racing Rival supercar too!
+      if (this.activeRival && this.activeRival.phase === 'racing') {
+        const r = this.activeRival;
+        const longitudinalGap = -r.z - (PLAYER_HALF_LENGTH + r.halfLength);
+        if (longitudinalGap > 1.2 && longitudinalGap < closestDist) {
+          const lateralDiff = Math.abs(this.player.x - r.x);
+          if (lateralDiff < r.halfWidth + 0.55) {
+            closestDist = longitudinalGap;
+            draftCandidate = {
+              id: r.id,
+              type: 'supercar',
+              lane: r.lane,
+              targetLane: r.targetLane,
+              x: r.x,
+              z: r.z,
+              speedMs: r.speedMs,
+              halfWidth: r.halfWidth,
+              halfLength: r.halfLength,
+              height: 1.15,
+              colorIndex: 0,
+              nearMissed: true,
+              laneChangeTimer: 0,
+              blinkerDir: 0,
+              blinkerTime: 0,
+              crashed: false,
+              crashVx: 0,
+              crashVz: 0,
+              crashSpin: 0,
+              yaw: r.yaw,
+            };
           }
         }
       }
@@ -1112,6 +1276,12 @@ export class RaceSimulation {
       this.spawnCooldown = densityProfile.spawnIntervalSec * (0.76 + this.rand() * 0.48);
     }
 
+    // 5b. 1v1 Street Rival Outrun Director (prefetch, spawn, rear overtake, dramatic pause, head-to-head race)
+    this.advanceRival(simDt, events);
+    if (events.rivalIntroTriggered) {
+      return events;
+    }
+
     // 6. Collision & Near-Miss detection
     for (const car of this.traffic) {
       if (car.crashed) continue;
@@ -1335,6 +1505,204 @@ export class RaceSimulation {
 
       if (car.z > 42 || car.z < -380) {
         this.traffic.splice(i, 1);
+      }
+    }
+  }
+
+  private isRivalLaneClear(lane: number, rivalZ: number, lookAheadMeters: number): boolean {
+    for (const car of this.traffic) {
+      if (car.crashed) continue;
+      if (car.lane === lane || car.targetLane === lane) {
+        // Negative z is further ahead; check from slightly behind rival to lookAheadMeters ahead
+        if (car.z <= rivalZ + 9 && car.z >= rivalZ - lookAheadMeters) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private chooseBestRivalLane(rival: RivalEntity): number {
+    const lookAhead = 62;
+    if (this.isRivalLaneClear(rival.targetLane, rival.z, lookAhead)) {
+      return rival.targetLane;
+    }
+
+    // Score each lane by distance to nearest blocking traffic ahead + proximity to current lane
+    let bestLane = rival.targetLane;
+    let bestScore = -Infinity;
+    for (let lane = 0; lane < LANE_COUNT; lane++) {
+      let nearestAhead = 220;
+      let sideBlocked = false;
+      for (const car of this.traffic) {
+        if (car.crashed) continue;
+        if (car.lane === lane || car.targetLane === lane) {
+          const dzAhead = rival.z - car.z; // positive when car is ahead of rival
+          if (dzAhead > -7 && dzAhead < 8) {
+            sideBlocked = true;
+          }
+          if (dzAhead > 0 && dzAhead < nearestAhead) {
+            nearestAhead = dzAhead;
+          }
+        }
+      }
+
+      // Bonus for passing canSpawnInLane safety check at rival's Z
+      const spawnSafeBonus = this.canSpawnInLane(lane, rival.z, rival.halfLength) ? 18 : 0;
+      const laneMovePenalty = Math.abs(lane - rival.lane) * 9;
+      const score = nearestAhead + spawnSafeBonus - laneMovePenalty - (sideBlocked ? 180 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        bestLane = lane;
+      }
+    }
+    return bestLane;
+  }
+
+  private advanceRival(simDt: number, events: SimTickEvents): void {
+    // 1. Trigger asynchronous Gemini prefetch 500m before encounter distance
+    if (
+      !this.activeRival &&
+      this.distanceMeters >= this.nextRivalTriggerMeters - RIVAL_PREFETCH_LEAD_METERS &&
+      this.rivalPrefetchTargetMeters !== this.nextRivalTriggerMeters
+    ) {
+      this.rivalPrefetchTargetMeters = this.nextRivalTriggerMeters;
+      events.rivalPrefetchNeeded = true;
+    }
+
+    // 2. Spawn Rival behind player once encounter distance is reached
+    if (!this.activeRival && this.distanceMeters >= this.nextRivalTriggerMeters) {
+      const rival = this.triggerRivalEncounter();
+      events.rivalApproaching = rival.profile;
+    }
+
+    const rival = this.activeRival;
+    if (!rival) return;
+
+    if (rival.phase === 'approaching') {
+      // Choose an open adjacent lane away from player so the overtake is dramatic and never collides with player
+      rival.targetLane = this.pickAdjacentOpenLaneForRival(rival.z);
+      const targetX = LANE_CENTERS[rival.targetLane];
+      const prevX = rival.x;
+      rival.x = damp(rival.x, targetX, 7.2, simDt);
+      const latVel = (rival.x - prevX) / Math.max(simDt, 0.0001);
+      rival.yaw = damp(rival.yaw, clamp(-latVel * 0.018, -0.2, 0.2), 10, simDt);
+      rival.roll = damp(rival.roll, clamp(-latVel * 0.012, -0.14, 0.14), 10, simDt);
+
+      // Rocket past the player from z = +26m to z = -14m at +24 m/s relative speed
+      rival.speedMs = this.player.speedMs + RIVAL_APPROACH_SPEED_DELTA_MS;
+      rival.z += (this.player.speedMs - rival.speedMs) * simDt;
+      rival.gapMeters = rival.z;
+
+      if (rival.z <= RIVAL_INTRO_STOP_Z) {
+        rival.z = RIVAL_INTRO_STOP_Z;
+        rival.gapMeters = RIVAL_INTRO_STOP_Z;
+        rival.phase = 'intro_pause';
+        rival.introLockRemaining = RIVAL_INTRO_LOCK_SECONDS;
+        rival.yaw = 0;
+        rival.roll = 0;
+        this.state = 'rival_intro';
+        events.rivalIntroTriggered = rival.profile;
+      }
+      return;
+    }
+
+    if (rival.phase === 'racing') {
+      // Intelligent traffic-weaving lane selector
+      rival.laneSwitchCooldown -= simDt;
+      if (rival.laneSwitchCooldown <= 0) {
+        rival.laneSwitchCooldown = 0.16;
+        rival.targetLane = this.chooseBestRivalLane(rival);
+      }
+
+      const targetX = LANE_CENTERS[rival.targetLane];
+      const prevX = rival.x;
+      rival.x = damp(rival.x, targetX, 5.6, simDt);
+      if (Math.abs(rival.x - targetX) < 0.25) {
+        rival.lane = rival.targetLane;
+      }
+      const latVel = (rival.x - prevX) / Math.max(simDt, 0.0001);
+      rival.yaw = damp(rival.yaw, clamp(-latVel * 0.02, -0.22, 0.22), 10, simDt);
+      rival.roll = damp(rival.roll, clamp(-latVel * 0.013, -0.14, 0.14), 10, simDt);
+
+      // Dynamic competitive pacing:
+      // Cruises slightly faster than unboosted base speed so drafting, clean near-misses,
+      // slingshots, and Nitrous boosts are decisive to overtake and build a +150m lead.
+      const carSpec = CAR_CATALOG[this.selectedCar] ?? CAR_CATALOG.apex_gtr;
+      const progressionBonusKmh = Math.min(48, this.elapsedPlayTime * 0.72);
+      const baseCruiseKmh = (232 + progressionBonusKmh) * (carSpec.topSpeedKmh / 382);
+      const difficultyScale = 1 + Math.min(0.08, this.rivalEncountersCompleted * 0.02);
+
+      // Gentle rubber-banding keeps the duel thrilling without feeling unfair
+      let rubberBandKmh = 0;
+      if (rival.z < -55) {
+        // Rival is pulling far ahead: ease off slightly so player can catch with draft/NOS
+        rubberBandKmh = -12;
+      } else if (rival.z > 35) {
+        // Player is pulling away: rival pushes hard, but NOS/Overdrive/Slingshot still drops them
+        rubberBandKmh = 9;
+      }
+
+      // If rival is boxed closely behind traffic while changing lanes, bleed speed realistically
+      const blockedClose = !this.isRivalLaneClear(rival.lane, rival.z, 18);
+      const targetRivalKmh = clamp(
+        (baseCruiseKmh + 8 + rubberBandKmh) * difficultyScale - (blockedClose ? 22 : 0),
+        175,
+        carSpec.topSpeedKmh - 14,
+      );
+
+      rival.speedMs = damp(rival.speedMs, targetRivalKmh / 3.6, 2.2, simDt);
+      rival.z += (this.player.speedMs - rival.speedMs) * simDt;
+      rival.gapMeters = rival.z;
+
+      // Rubbin' is racin': side-by-side paint trading gently bumps apart instead of cheap instant-death
+      const dx = this.player.x - rival.x;
+      const dz = Math.abs(this.player.z - rival.z);
+      const minSepX = PLAYER_HALF_WIDTH + rival.halfWidth;
+      const minSepZ = PLAYER_HALF_LENGTH + rival.halfLength;
+      if (Math.abs(dx) < minSepX && dz < minSepZ) {
+        const pushSign = dx >= 0 ? 1 : -1;
+        this.player.x = clamp(this.player.x + pushSign * 0.35, -PLAYER_MAX_X, PLAYER_MAX_X);
+        this.player.vx += pushSign * 4.5;
+        rival.x = clamp(rival.x - pushSign * 0.35, -PLAYER_MAX_X, PLAYER_MAX_X);
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.18);
+      }
+
+      // Win condition: player pulls +150m ahead (rival.z >= +150)
+      if (rival.gapMeters >= RIVAL_WIN_GAP_METERS) {
+        const profile = rival.profile;
+        this.coinsCollectedInRun += profile.coinReward;
+        this.score += profile.scoreReward;
+        this.rivalEncountersCompleted += 1;
+        this.nextRivalTriggerMeters = Math.max(
+          getNextRivalTriggerDistance(this.rivalEncountersCompleted),
+          this.distanceMeters + RIVAL_REPEAT_INTERVAL_M,
+        );
+        this.activeRival = null;
+        events.rivalOutcome = {
+          won: true,
+          profile,
+          coinReward: profile.coinReward,
+          scoreReward: profile.scoreReward,
+        };
+        return;
+      }
+
+      // Lose condition: rival pulls 150m ahead (rival.z <= -150) — escapes cleanly without ending run
+      if (rival.gapMeters <= RIVAL_LOSE_GAP_METERS) {
+        const profile = rival.profile;
+        this.rivalEncountersCompleted += 1;
+        this.nextRivalTriggerMeters = Math.max(
+          getNextRivalTriggerDistance(this.rivalEncountersCompleted),
+          this.distanceMeters + RIVAL_REPEAT_INTERVAL_M,
+        );
+        this.activeRival = null;
+        events.rivalOutcome = {
+          won: false,
+          profile,
+          coinReward: 0,
+          scoreReward: 0,
+        };
       }
     }
   }

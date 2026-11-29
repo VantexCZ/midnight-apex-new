@@ -49,6 +49,7 @@ function createInitialHud(): HudSnapshot {
     selectedCar: loadSelectedCar(),
     unlockedCars: loadUnlockedCars(),
     checkpointFlash: false,
+    rival: null,
   };
 }
 
@@ -71,6 +72,8 @@ export default function App() {
   const fpsEl = useRef<HTMLSpanElement | null>(null);
   const distanceEl = useRef<HTMLSpanElement | null>(null);
   const coinsEl = useRef<HTMLSpanElement | null>(null);
+  const rivalGapEl = useRef<HTMLSpanElement | null>(null);
+  const rivalMeterBarEl = useRef<HTMLDivElement | null>(null);
 
   const hudDomRefs: HudDomRefs = {
     scoreEl,
@@ -86,6 +89,8 @@ export default function App() {
     fpsEl,
     distanceEl,
     coinsEl,
+    rivalGapEl,
+    rivalMeterBarEl,
   };
 
   const applyLiveTelemetry = useCallback((frame: LiveTelemetryFrame) => {
@@ -119,6 +124,20 @@ export default function App() {
     }
     if (coinsEl.current && frame.runCoins !== undefined) {
       coinsEl.current.textContent = String(frame.runCoins);
+    }
+    if (frame.rivalActive) {
+      if (rivalGapEl.current) {
+        if (frame.rivalPhase === 'approaching') {
+          rivalGapEl.current.textContent = 'INCOMING';
+        } else {
+          const roundedGap = Math.round(frame.rivalGapMeters);
+          rivalGapEl.current.textContent = `${roundedGap >= 0 ? '+' : ''}${roundedGap}m`;
+        }
+      }
+      if (rivalMeterBarEl.current && frame.rivalPhase === 'racing') {
+        const pct = Math.max(0, Math.min(100, ((frame.rivalGapMeters + 150) / 300) * 100));
+        rivalMeterBarEl.current.style.width = `${pct.toFixed(1)}%`;
+      }
     }
     if (rpmLedsRef.current) {
       const litCount = Math.round(frame.rpm * 10);
@@ -179,6 +198,27 @@ export default function App() {
             ctx.beginPath();
             ctx.arc(bx, by, 2.0, 0, Math.PI * 2);
             ctx.fill();
+            continue;
+          }
+
+          if (b.type === 'rival') {
+            const pulse = 0.65 + 0.35 * Math.sin(performance.now() * 0.012);
+            ctx.save();
+            ctx.strokeStyle = frame.rivalAccentHex || '#a855f7';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(bx, by, 5.5 + pulse * 3.5, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = frame.rivalAccentHex || '#a855f7';
+            ctx.beginPath();
+            ctx.moveTo(bx, by - 6);
+            ctx.lineTo(bx + 5, by);
+            ctx.lineTo(bx, by + 6);
+            ctx.lineTo(bx - 5, by);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
             continue;
           }
 
@@ -297,6 +337,9 @@ export default function App() {
     engineRef.current?.pauseGame();
     setShowSettings(true);
   }, []);
+  const handleAcceptRival = useCallback(() => {
+    engineRef.current?.acceptRivalChallenge();
+  }, []);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#04060b]">
@@ -320,7 +363,7 @@ export default function App() {
         />
       )}
 
-      {hud.gameState === 'playing' && (
+      {(hud.gameState === 'playing' || hud.gameState === 'rival_intro') && (
         <GameHud
           hud={hud}
           refs={hudDomRefs}
@@ -328,6 +371,7 @@ export default function App() {
           onCycleCamera={handleCycleCamera}
           onOpenSettings={handleOpenSettingsInGame}
           onPause={handlePause}
+          onAcceptRival={handleAcceptRival}
           onTouchBrake={handleTouchBrake}
           onTouchNitrous={handleTouchNitrous}
         />

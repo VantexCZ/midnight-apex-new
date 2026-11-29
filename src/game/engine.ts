@@ -3,6 +3,7 @@ import { SoundEngine } from './audio';
 import { WeatherAndEffects } from './effects';
 import { HighwayEnvironment } from './environment';
 import { getHighwayCurvature, getZoneAtDistance } from './generator';
+import { RIVAL_WIN_GAP_METERS, RivalStoryDirector } from './rivalDirector';
 import {
   PLAYER_MAX_X,
   ROAD_HALF_WIDTH,
@@ -30,12 +31,15 @@ import type {
   InputIntent,
   QualityPreset,
   RadarBlip,
+  RivalPhase,
   TimeOfDay,
 } from './types';
 import {
   TrafficVehicleFactory,
   buildPlayerHypercar,
+  buildRivalSupercar,
   type PlayerVehicleRig,
+  type RivalVehicleRig,
   type TrafficVehicleRig,
 } from './vehicles';
 
@@ -65,6 +69,10 @@ export interface LiveTelemetryFrame {
   playerNormX: number;
   radarBlipCount: number;
   radarBlips: RadarBlip[];
+  rivalActive: boolean;
+  rivalPhase: RivalPhase | null;
+  rivalGapMeters: number;
+  rivalAccentHex: string;
 }
 
 export interface EngineCallbacks {
@@ -102,6 +110,8 @@ export class MidnightApexEngine {
   private textures: MaterialTextureLibrary;
   private highway: HighwayEnvironment;
   private playerRig: PlayerVehicleRig;
+  private rivalRig: RivalVehicleRig;
+  private rivalDirector: RivalStoryDirector;
   private trafficFactory: TrafficVehicleFactory;
   private trafficMeshes = new Map<number, TrafficVehicleRig>();
   private effects: WeatherAndEffects;
@@ -110,6 +120,7 @@ export class MidnightApexEngine {
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
+  private rivalIntroWasLocked = false;
 
   // State & settings
   private cameraMode: CameraMode = 'chase';
@@ -191,6 +202,10 @@ export class MidnightApexEngine {
       type: 'sedan' as const,
       blinkerDir: 0 as const,
     })),
+    rivalActive: false,
+    rivalPhase: null,
+    rivalGapMeters: 0,
+    rivalAccentHex: '#a855f7',
   };
   private readonly _boundTick = (): void => this.tick();
   private camFov = 60;
@@ -287,6 +302,10 @@ export class MidnightApexEngine {
 
     this.playerRig = buildPlayerHypercar(this.textures, this.carColor, this.sim.selectedCar);
     this.scene.add(this.playerRig.group);
+
+    this.rivalRig = buildRivalSupercar(this.textures);
+    this.scene.add(this.rivalRig.group);
+    this.rivalDirector = new RivalStoryDirector({ endpointUrl: '/api/rival-story' });
 
     this.trafficFactory = new TrafficVehicleFactory(this.textures);
     this.scene.add(this.trafficFactory.poolRoot);
@@ -465,6 +484,14 @@ export class MidnightApexEngine {
       return;
     }
 
+    // Dramatic Rival Dossier dismissal via Space or Enter (respects 0.5s safety lock)
+    if (this.sim.state === 'rival_intro') {
+      if (code === 'Space' || code === 'Enter') {
+        this.acceptRivalChallenge();
+      }
+      return;
+    }
+
     // Title or Game Over instant start/restart via Enter or Space
     if (this.sim.state === 'title' && (code === 'Enter' || code === 'Space')) {
       this.startGame();
@@ -599,10 +626,68 @@ export class MidnightApexEngine {
     this.calloutTimer = 0;
     this.zoneBanner = null;
     this.zoneBannerTimer = 0;
+    this.rivalIntroWasLocked = false;
+    this.rivalRig.group.visible = false;
     this.sim.startRun(this.sim.selectedCar);
+
+    // Optional ?rival=1 or ?rival=dossier query parameter accelerates verification
+    const params = new URLSearchParams(window.location.search);
+    const rivalParam = params.get('rival');
+    if (rivalParam === '1') {
+      this.sim.nextRivalTriggerMeters = 50;
+    }
+
+    // Asynchronously pre-fetch first AI rival story in the background so encounter never stutters
+    this.rivalDirector.resetForNewRun();
+    this.prefetchRivalStory();
+
+    if (rivalParam === 'dossier') {
+      const rival = this.sim.triggerRivalEncounter();
+      rival.z = -12.8;
+      rival.gapMeters = -12.8;
+      this.rivalRig.setAccentHex(rival.profile.accentHex);
+    }
+
     this.lastZoneName = getZoneAtDistance(0).name;
     this.syncBodyState();
     this.pushHudState(true);
+  }
+
+  private prefetchRivalStory(): void {
+    if (this.sim.hasBufferedRivalProfile()) return;
+    const zone = getZoneAtDistance(this.sim.nextRivalTriggerMeters);
+    const carNames: Record<CarId, string> = {
+      apex_gtr: 'APEX GT-R',
+      phantom_hyperion: 'PHANTOM HYPERION',
+      titan_vulcan: 'TITAN VULCAN',
+      spectre_v12: 'SPECTRE V12',
+    };
+    const ctx = {
+      zoneName: zone.name,
+      biome: zone.biome,
+      distanceKm: Number((this.sim.nextRivalTriggerMeters / 1000).toFixed(1)),
+      playerCarName: carNames[this.sim.selectedCar] ?? 'APEX GT-R',
+      encounterIndex: this.sim.rivalEncountersCompleted,
+    };
+    void this.rivalDirector.prefetchNext(ctx).then(() => {
+      if (!this.disposed && !this.sim.activeRival && !this.sim.hasBufferedRivalProfile()) {
+        const profile = this.rivalDirector.consumeNext(ctx);
+        this.sim.setBufferedRivalProfile(profile);
+      }
+    });
+  }
+
+  public acceptRivalChallenge(): void {
+    if (this.sim.acceptRivalChallenge()) {
+      this.sound.unlock();
+      this.clearHeldInputs();
+      this.rivalIntroWasLocked = false;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      this.syncBodyState();
+      this.pushHudState(true);
+    }
   }
 
   public pauseGame(): void {
@@ -629,6 +714,7 @@ export class MidnightApexEngine {
     this.clearHeldInputs();
     this.callout = null;
     this.calloutTimer = 0;
+    this.rivalRig.group.visible = false;
     this.sim.returnToTitle();
     this.sound.setPaused(false);
     this.syncBodyState();
@@ -844,6 +930,16 @@ export class MidnightApexEngine {
       selectedCar: this.sim.selectedCar,
       unlockedCars: this.cachedUnlockedCars,
       checkpointFlash: this.checkpointFlashTimer > 0,
+      rival: this.sim.activeRival
+        ? {
+            phase: this.sim.activeRival.phase,
+            profile: this.sim.activeRival.profile,
+            gapMeters: Math.round(this.sim.activeRival.gapMeters),
+            targetGapMeters: RIVAL_WIN_GAP_METERS,
+            canDismissIntro: this.sim.activeRival.introLockRemaining <= 0,
+            introLockRemaining: this.sim.activeRival.introLockRemaining,
+          }
+        : null,
     });
   }
 
@@ -904,9 +1000,10 @@ export class MidnightApexEngine {
       fpsUpdated = true;
     }
 
-    // 1. Advance pure game simulation
+    // 1. Advance pure game simulation (use real wall-clock delta during rival_intro so 0.5s lock is accurate at any FPS)
     const prevState = this.sim.state;
-    const events = this.sim.step(dt, this.input);
+    const stepDt = this.sim.state === 'rival_intro' ? Math.min(rawDt, 1.0) : dt;
+    const events = this.sim.step(stepDt, this.input);
 
     // Handle discrete gameplay events (Audio + Particles + HUD Callouts)
     if (events.gearShift) {
@@ -1011,6 +1108,62 @@ export class MidnightApexEngine {
       this.pushHudState(true);
     }
 
+    // 1v1 Street Rival discrete events (Gemini prefetch, rear overtake roar, freeze-frame dossier, win/escape)
+    if (events.rivalPrefetchNeeded) {
+      this.prefetchRivalStory();
+    }
+
+    if (events.rivalApproaching) {
+      this.rivalRig.setAccentHex(events.rivalApproaching.accentHex);
+      const r = this.sim.activeRival;
+      const side: -1 | 1 = r && r.x < this.sim.player.x ? -1 : 1;
+      this.sound.playRivalOvertake(side);
+      this.pushHudState(true);
+    }
+
+    if (events.rivalIntroTriggered) {
+      this.rivalRig.setAccentHex(events.rivalIntroTriggered.accentHex);
+      this.sound.playRivalIntroSting();
+      this.clearHeldInputs();
+      this.rivalIntroWasLocked = true;
+      this.syncBodyState();
+      this.pushHudState(true);
+    }
+
+    // Push one clean HUD update the moment the 0.5s dossier safety lock expires
+    if (
+      this.sim.state === 'rival_intro' &&
+      this.rivalIntroWasLocked &&
+      this.sim.activeRival &&
+      this.sim.activeRival.introLockRemaining <= 0
+    ) {
+      this.rivalIntroWasLocked = false;
+      this.pushHudState(true);
+    }
+
+    if (events.rivalOutcome) {
+      if (events.rivalOutcome.won) {
+        this.sound.playRivalVictory();
+        this.callout = {
+          id: Date.now() + 11,
+          label: 'RIVAL DOMINATED',
+          sublabel: `+${events.rivalOutcome.coinReward} COINS  ·  +${events.rivalOutcome.scoreReward.toLocaleString()} PTS`,
+          tier: 'RIVAL_WIN',
+        };
+      } else {
+        this.sound.playRivalEscape();
+        this.callout = {
+          id: Date.now() + 12,
+          label: 'RIVAL ESCAPED',
+          sublabel: `${events.rivalOutcome.profile.driverName} PULLED AWAY`,
+          tier: 'RIVAL_LOSS',
+        };
+      }
+      this.calloutTimer = 2.4;
+      this.prefetchRivalStory();
+      this.pushHudState(true);
+    }
+
     // Zone transition detection during active driving
     if (this.sim.state === 'playing') {
       const zName = getZoneAtDistance(this.sim.distanceMeters).name;
@@ -1061,6 +1214,7 @@ export class MidnightApexEngine {
 
     this.syncPlayerVisuals(simDt);
     this.syncTrafficVisuals(simDt);
+    this.syncRivalVisuals(isMoving ? simDt : 0);
     this.highway.updateCoins(this.sim.coins, this.elapsedTime);
 
     // Atmospheric distant thunderstorm sheet lightning
@@ -1172,6 +1326,24 @@ export class MidnightApexEngine {
         b.type = 'coin';
         b.blinkerDir = 0;
       }
+      // Populate active Rival pulsing radar blip (clamped to radar horizon if rival is further ahead/behind)
+      const rival = this.sim.activeRival;
+      if (rival && blipIdx < MAX_RADAR_BLIPS) {
+        const b = tf.radarBlips[blipIdx++];
+        b.x = clamp(rival.x / ROAD_HALF_WIDTH, -1, 1);
+        b.z = clamp(rival.z, -172, 14);
+        b.type = 'rival';
+        b.blinkerDir = 0;
+        tf.rivalActive = true;
+        tf.rivalPhase = rival.phase;
+        tf.rivalGapMeters = rival.gapMeters;
+        tf.rivalAccentHex = rival.profile.accentHex;
+      } else {
+        tf.rivalActive = false;
+        tf.rivalPhase = null;
+        tf.rivalGapMeters = 0;
+      }
+
       tf.radarBlipCount = blipIdx;
 
       this.callbacks.onLiveTelemetry(tf);
@@ -1349,6 +1521,40 @@ export class MidnightApexEngine {
     }
   }
 
+  private syncRivalVisuals(simDt: number): void {
+    const rival = this.sim.activeRival;
+    if (!rival) {
+      this.rivalRig.group.visible = false;
+      return;
+    }
+
+    this.rivalRig.group.visible = true;
+    const curve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - rival.z));
+    this.rivalRig.group.position.set(rival.x + curve.lateralOffset, 0, rival.z);
+    this.rivalRig.group.rotation.y = rival.yaw - curve.curvature * 0.015;
+    this.rivalRig.bodyGroup.rotation.z = rival.roll;
+
+    const wheelSpin = (rival.speedMs * simDt) / 0.36;
+    for (let i = 0; i < this.rivalRig.wheels.length; i++) {
+      this.rivalRig.wheels[i].rotation.x -= wheelSpin;
+    }
+
+    // Pulse twin-turbo exhaust flames & underglow dramatically (even subtly during freeze-frame intro)
+    const isFreeze = this.sim.state === 'rival_intro';
+    const pulse = 0.78 + Math.sin(this.elapsedTime * 18) * 0.22;
+    this.rivalRig.underglowMat.opacity = isFreeze ? 0.54 + Math.sin(this.elapsedTime * 6) * 0.08 : 0.42;
+    this.rivalRig.tailLightMat.emissiveIntensity = isFreeze ? 5.2 : 4.2;
+
+    for (let i = 0; i < this.rivalRig.exhaustFlames.length; i++) {
+      const flame = this.rivalRig.exhaustFlames[i];
+      flame.visible = rival.phase === 'approaching' || rival.phase === 'intro_pause' || rival.speedMs > 62;
+      if (flame.visible) {
+        const len = isFreeze ? 0.85 * pulse : (0.75 + Math.random() * 0.55);
+        flame.scale.set(0.92, 0.92, len);
+      }
+    }
+  }
+
   private updateCamera(dt: number): void {
     const p = this.sim.player;
     const speedNorm = clamp((p.speedKmh - 140) / 230, 0, 1);
@@ -1363,6 +1569,26 @@ export class MidnightApexEngine {
       this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-4.5 * dt));
       this.camFov = damp(this.camFov, 50, 4, dt);
       this.camRoll = damp(this.camRoll, 0.01 * sway, 4, dt);
+    } else if (this.sim.state === 'rival_intro' && this.sim.activeRival) {
+      // Dramatic Rival Dossier freeze-frame: tighten FOV & angle slightly left so the glowing Rival Supercar
+      // sits unmistakably framed on the right half of the viewport beside the left-aligned Dossier card!
+      const r = this.sim.activeRival;
+      const pCurve = getHighwayCurvature(this.sim.distanceMeters);
+      const rCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - r.z));
+      const pWorldX = p.x + pCurve.lateralOffset;
+      const rWorldX = r.x + rCurve.lateralOffset;
+      const sway = Math.sin(this.elapsedTime * 0.85) * 0.24;
+
+      this._desiredCamPos.set(
+        pWorldX * 0.55 + rWorldX * 0.45 - 2.25 + sway,
+        1.52,
+        -2.4,
+      );
+      this._desiredCamLook.set(rWorldX - 2.4, 0.82, r.z);
+      this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-6.5 * dt));
+      this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-6.5 * dt));
+      this.camFov = damp(this.camFov, 46, 6.5, dt);
+      this.camRoll = damp(this.camRoll, -0.025, 6, dt);
     } else {
       // Active driving cameras: Tight Chase, Rain-Streaked Hood, or Low Bumper
       const curve = getHighwayCurvature(this.sim.distanceMeters);
@@ -1452,6 +1678,7 @@ export class MidnightApexEngine {
     this.sound.dispose();
     this.effects.dispose();
     this.playerRig.dispose();
+    this.rivalRig.dispose();
     this.trafficFactory.dispose();
     this.highway.dispose();
     this.textures.dispose();

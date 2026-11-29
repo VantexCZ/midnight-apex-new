@@ -602,3 +602,110 @@ test('coins never spawn overlapping existing traffic vehicles', () => {
   }
   assert.ok(spawnedCount > 0, 'Expected at least one safe coin line to spawn');
 });
+
+test('rival spawns at 1.2km, overtakes from +26m to -14m, freezes into rival_intro with 0.5s lock, and resumes into racing', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 90210);
+  sim.startRun();
+  sim.traffic = [];
+
+  // Advance close to prefetch window (700m -> 500m before 1200m trigger)
+  sim.distanceMeters = 710;
+  const prefetchTick = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(prefetchTick.rivalPrefetchNeeded, true);
+  assert.equal(sim.activeRival, null);
+
+  // Cross 1.2km trigger milestone
+  sim.distanceMeters = 1201;
+  const approachTick = sim.step(1 / 60, IDLE_INPUT);
+  assert.ok(approachTick.rivalApproaching !== null, 'Expected rivalApproaching event at 1.2km');
+  const approachingRival = (sim as RaceSimulation).activeRival;
+  if (!approachingRival) {
+    assert.fail('Expected activeRival to be spawned');
+  }
+  assert.equal(approachingRival.phase, 'approaching');
+  assert.ok(approachingRival.z <= 26 && approachingRival.z > 20);
+
+  // Step until rival rockets past player to z = -14m and freezes into rival_intro
+  let introTriggered = false;
+  for (let i = 0; i < 200; i++) {
+    sim.traffic = [];
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    if (ev.rivalIntroTriggered) {
+      introTriggered = true;
+      break;
+    }
+  }
+  assert.equal(introTriggered, true, 'Rival should reach z = -14m and trigger rival_intro');
+  assert.equal(sim.state, 'rival_intro');
+  assert.equal(approachingRival.phase, 'intro_pause');
+  assert.equal(approachingRival.z, -14);
+
+  // While in rival_intro, distance is frozen and acceptRivalChallenge rejects during 0.5s safety lock
+  const frozenDistance = sim.distanceMeters;
+  assert.equal(sim.acceptRivalChallenge(), false);
+  for (let i = 0; i < 15; i++) {
+    sim.step(1 / 60, IDLE_INPUT);
+  }
+  assert.equal(sim.distanceMeters, frozenDistance);
+  assert.equal(sim.acceptRivalChallenge(), false);
+
+  // After remaining lock expires (>0.5s total), acceptRivalChallenge succeeds and starts racing phase
+  for (let i = 0; i < 25; i++) {
+    sim.step(1 / 60, IDLE_INPUT);
+  }
+  assert.equal(sim.acceptRivalChallenge(), true);
+  assert.equal(sim.state, 'playing');
+  assert.equal(approachingRival.phase, 'racing');
+});
+
+test('pulling +150m ahead of active rival wins duel and awards exact coin & score bounty', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 5150);
+  sim.startRun();
+  sim.traffic = [];
+  const rival = sim.triggerRivalEncounter();
+  rival.phase = 'racing';
+  rival.z = 149.2;
+  rival.gapMeters = 149.2;
+  rival.speedMs = 40;
+  sim.player.speedMs = 95;
+
+  const coinsBefore = sim.coinsCollectedInRun;
+  const scoreBefore = sim.score;
+  const expectedCoins = rival.profile.coinReward;
+  const expectedScore = rival.profile.scoreReward;
+
+  const ev = sim.step(0.05, IDLE_INPUT);
+  assert.ok(ev.rivalOutcome !== null, 'Expected rivalOutcome win event');
+  assert.equal(ev.rivalOutcome.won, true);
+  assert.equal(ev.rivalOutcome.coinReward, expectedCoins);
+  assert.equal(ev.rivalOutcome.scoreReward, expectedScore);
+  assert.equal(sim.coinsCollectedInRun, coinsBefore + expectedCoins);
+  assert.ok(sim.score >= scoreBefore + expectedScore);
+  assert.equal(sim.activeRival, null);
+  assert.equal(sim.rivalEncountersCompleted, 1);
+  assert.ok(sim.nextRivalTriggerMeters >= 3200);
+});
+
+test('falling -150m behind active rival lets rival escape cleanly without ending the run', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 6160);
+  sim.startRun();
+  sim.traffic = [];
+  const rival = sim.triggerRivalEncounter();
+  rival.phase = 'racing';
+  rival.z = -149.4;
+  rival.gapMeters = -149.4;
+  rival.speedMs = 90;
+  sim.player.speedMs = 40;
+
+  const coinsBefore = sim.coinsCollectedInRun;
+  const ev = sim.step(0.05, { ...IDLE_INPUT, brakeHeld: true });
+
+  assert.ok(ev.rivalOutcome !== null, 'Expected rivalOutcome escape event');
+  assert.equal(ev.rivalOutcome.won, false);
+  assert.equal(ev.rivalOutcome.coinReward, 0);
+  assert.equal(sim.coinsCollectedInRun, coinsBefore);
+  assert.equal(sim.activeRival, null);
+  assert.equal(sim.state, 'playing', 'Rival escape must not end the player run');
+  assert.equal(sim.rivalEncountersCompleted, 1);
+});
+

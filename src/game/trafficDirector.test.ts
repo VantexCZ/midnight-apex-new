@@ -119,6 +119,7 @@ test('RaceSimulation spawns higher traffic frequency and wider vehicle variety a
   const sampleTrafficAtDistance = (startMeters: number) => {
     const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 424242);
     sim.startRun('apex_gtr');
+    sim.nextRivalTriggerMeters = Number.POSITIVE_INFINITY;
     sim.distanceMeters = startMeters;
     sim.elapsedPlayTime = 12; // past 3s safe-lane window
     sim.traffic = [];

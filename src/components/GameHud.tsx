@@ -15,6 +15,8 @@ export interface HudDomRefs {
   fpsEl: React.RefObject<HTMLSpanElement | null>;
   distanceEl?: React.RefObject<HTMLSpanElement | null>;
   coinsEl?: React.RefObject<HTMLSpanElement | null>;
+  rivalGapEl?: React.RefObject<HTMLSpanElement | null>;
+  rivalMeterBarEl?: React.RefObject<HTMLDivElement | null>;
 }
 
 interface GameHudProps {
@@ -24,6 +26,7 @@ interface GameHudProps {
   onCycleCamera: () => void;
   onOpenSettings?: () => void;
   onPause: () => void;
+  onAcceptRival?: () => void;
   onTouchBrake?: (held: boolean) => void;
   onTouchNitrous?: (held: boolean) => void;
 }
@@ -44,19 +47,38 @@ export const GameHud: React.FC<GameHudProps> = ({
   onCycleCamera,
   onOpenSettings,
   onPause,
+  onAcceptRival,
   onTouchBrake,
   onTouchNitrous,
 }) => {
+  const isRivalIntro = hud.gameState === 'rival_intro' && hud.rival !== null;
   const calloutAccent =
-    hud.callout?.tier === 'SLINGSHOT'
-      ? 'text-emerald-300'
-      : hud.callout?.tier === 'OVERDRIVE'
-        ? 'text-amber-300'
-        : hud.callout?.tier === 'INSANE'
-          ? 'text-rose-400'
-          : hud.callout?.tier === 'RAZOR EDGE'
-            ? 'text-amber-400'
-            : 'text-sky-300';
+    hud.callout?.tier === 'RIVAL_WIN'
+      ? 'text-amber-300'
+      : hud.callout?.tier === 'RIVAL_LOSS'
+        ? 'text-rose-400'
+        : hud.callout?.tier === 'SLINGSHOT'
+          ? 'text-emerald-300'
+          : hud.callout?.tier === 'OVERDRIVE'
+            ? 'text-amber-300'
+            : hud.callout?.tier === 'INSANE'
+              ? 'text-rose-400'
+              : hud.callout?.tier === 'RAZOR EDGE'
+                ? 'text-amber-400'
+                : 'text-sky-300';
+
+  const rivalAccent = hud.rival?.profile.accentHex ?? '#a855f7';
+  const rivalProgressPct = hud.rival
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          ((hud.rival.gapMeters + hud.rival.targetGapMeters) /
+            (hud.rival.targetGapMeters * 2)) *
+            100,
+        ),
+      )
+    : 50;
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none p-4 sm:p-6">
@@ -248,6 +270,9 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
+      {/* Driving HUD clusters hidden cleanly during dramatic rival_intro freeze-frame */}
+      {!isRivalIntro && (
+        <>
       {/* TOP-LEFT: Status, Run Coins & Perks */}
       <div className="fixed top-4 sm:top-5 left-4 sm:left-6 flex flex-col gap-2">
         {hud.showFps && (
@@ -381,7 +406,62 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        {/* Crisp Near-Miss Callout Flash */}
+        {/* Live 1v1 Street Rival Gap Meter during approaching & racing phases */}
+        {hud.gameState === 'playing' && hud.rival && (
+          <div
+            data-testid="hud-rival-meter"
+            className="hud-panel hud-chamfer-sm w-full px-3.5 py-2 mt-0.5 flex flex-col gap-1.5 border border-white/15 bg-black/80"
+            style={{ borderTopColor: rivalAccent, borderTopWidth: '2px' }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col min-w-0">
+                <span
+                  className="text-[9px] font-display font-bold tracking-[0.2em] uppercase truncate"
+                  style={{ color: rivalAccent }}
+                >
+                  {hud.rival.phase === 'approaching'
+                    ? 'RIVAL APPROACHING'
+                    : hud.rival.profile.crewTag}
+                </span>
+                <span className="font-display font-bold text-xs tracking-wider text-white truncate">
+                  {hud.rival.profile.driverName}
+                </span>
+              </div>
+              <span
+                ref={refs.rivalGapEl}
+                data-testid="hud-rival-gap"
+                className="font-mono-num text-sm font-bold tabular-nums text-white shrink-0"
+              >
+                {hud.rival.phase === 'approaching'
+                  ? 'INCOMING'
+                  : `${hud.rival.gapMeters >= 0 ? '+' : ''}${hud.rival.gapMeters}m`}
+              </span>
+            </div>
+
+            {hud.rival.phase === 'racing' && (
+              <>
+                <div className="relative w-full h-2 bg-white/10 overflow-hidden">
+                  {/* Center zero-gap marker */}
+                  <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/40 z-10" />
+                  <div
+                    ref={refs.rivalMeterBarEl}
+                    className="h-full transition-[width] duration-75"
+                    style={{
+                      width: `${rivalProgressPct}%`,
+                      background: `linear-gradient(90deg, #f43f5e 0%, ${rivalAccent} 50%, #34d399 100%)`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[9px] font-mono-num tracking-[0.12em] uppercase text-slate-400">
+                  <span>-150m ESCAPING</span>
+                  <span>+150m DROP RIVAL</span>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Crisp Near-Miss / Rival Callout Flash */}
         {hud.callout && (
           <div
             key={hud.callout.id}
@@ -661,6 +741,131 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
       </div>
+        </>
+      )}
+
+      {/* DRAMATIC FREEZE-FRAME RIVAL CHALLENGE DOSSIER (aligned left so 3D Rival Supercar shines on right) */}
+      {isRivalIntro && hud.rival && (
+        <div
+          data-testid="rival-dossier-overlay"
+          className="fixed inset-0 z-30 flex items-center justify-start p-5 sm:p-10 pointer-events-auto"
+          style={{
+            background:
+              'linear-gradient(90deg, rgba(4, 7, 14, 0.88) 0%, rgba(4, 7, 14, 0.62) 44%, rgba(4, 7, 14, 0.08) 76%, rgba(4, 7, 14, 0.0) 100%)',
+          }}
+        >
+          <div
+            className="hud-panel hud-chamfer w-full max-w-[500px] bg-[#070b14]/92 border border-white/15 p-6 sm:p-7 flex flex-col gap-5 shadow-[0_24px_80px_rgba(0,0,0,0.75)]"
+            style={{ borderTopColor: rivalAccent, borderTopWidth: '3px' }}
+          >
+            {/* Header: Rival Identity, Crew Tag & Machine */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-3 text-[11px] font-display font-bold tracking-[0.22em] uppercase">
+                <span style={{ color: rivalAccent }}>STREET RIVAL ENCOUNTER</span>
+                <span className="text-slate-400 font-mono-num">1V1 OUTRUN</span>
+              </div>
+
+              <h2
+                data-testid="rival-driver-name"
+                className="font-display font-extrabold text-2xl sm:text-3xl tracking-[0.04em] text-white leading-tight"
+              >
+                {hud.rival.profile.driverName}
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium tracking-[0.14em] uppercase text-slate-300">
+                <span style={{ color: rivalAccent }} className="font-bold">
+                  {hud.rival.profile.crewTag}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span>{hud.rival.profile.carTitle}</span>
+              </div>
+            </div>
+
+            {/* Race Title */}
+            <div className="border-t border-white/10 pt-3.5">
+              <div
+                className="font-display font-bold text-sm sm:text-base tracking-[0.14em] uppercase text-white"
+              >
+                {hud.rival.profile.raceTitle}
+              </div>
+            </div>
+
+            {/* Narrative Breakdown: THE RACE / THE GRUDGE / HIDDEN STAKES */}
+            <div className="flex flex-col gap-3.5 text-sm leading-relaxed">
+              <div className="flex flex-col gap-1">
+                <span className="text-[10px] font-display font-bold tracking-[0.22em] uppercase text-slate-400">
+                  THE RACE
+                </span>
+                <p className="text-slate-100 font-normal">
+                  {hud.rival.profile.whatItsAbout}
+                </p>
+              </div>
+
+              <div className="border-t border-white/8 pt-3 flex flex-col gap-1">
+                <span className="text-[10px] font-display font-bold tracking-[0.22em] uppercase text-slate-400">
+                  THE GRUDGE
+                </span>
+                <p className="text-slate-200 font-normal">
+                  {hud.rival.profile.whyItStarted}
+                </p>
+              </div>
+
+              <div className="border-t border-white/8 pt-3 flex flex-col gap-1">
+                <span
+                  className="text-[10px] font-display font-bold tracking-[0.22em] uppercase"
+                  style={{ color: rivalAccent }}
+                >
+                  HIDDEN STAKES
+                </span>
+                <p className="text-slate-300 font-normal">
+                  {hud.rival.profile.whatsBehindIt}
+                </p>
+              </div>
+            </div>
+
+            {/* Bounty & Win Objective */}
+            <div className="border-t border-white/12 pt-4 flex items-center justify-between gap-4 text-xs">
+              <div className="flex items-center gap-4 font-mono-num">
+                <span className="text-amber-300 font-bold">
+                  +{hud.rival.profile.coinReward} COINS
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-sky-300 font-bold">
+                  +{hud.rival.profile.scoreReward.toLocaleString()} PTS
+                </span>
+              </div>
+              <span className="text-[10px] font-display font-semibold tracking-[0.18em] text-slate-400 uppercase">
+                DROP BY +150m
+              </span>
+            </div>
+
+            {/* Primary CTA Button */}
+            <button
+              type="button"
+              data-testid="rival-accept-btn"
+              data-ui-interactive="true"
+              disabled={!hud.rival.canDismissIntro}
+              onClick={() => onAcceptRival?.()}
+              className={`hud-chamfer-sm w-full py-3.5 px-5 font-display font-extrabold text-sm tracking-[0.18em] uppercase transition-all ${
+                hud.rival.canDismissIntro
+                  ? 'text-slate-950 hover:brightness-110 cursor-pointer shadow-[0_0_28px_rgba(255,255,255,0.2)]'
+                  : 'bg-white/15 text-slate-400 cursor-wait'
+              }`}
+              style={
+                hud.rival.canDismissIntro
+                  ? {
+                      background: `linear-gradient(90deg, #f8fafc 0%, ${rivalAccent} 100%)`,
+                    }
+                  : undefined
+              }
+            >
+              {hud.rival.canDismissIntro
+                ? 'ACCEPT & FLOOR IT  [SPACE / CLICK]'
+                : 'ENGAGING LAUNCH CONTROL...'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

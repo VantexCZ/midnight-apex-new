@@ -1,4 +1,4 @@
-export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
+export type GameState = 'title' | 'playing' | 'rival_intro' | 'paused' | 'gameover';
 
 export type TimeOfDay = 'midnight' | 'sunset';
 
@@ -18,6 +18,59 @@ export type TrafficVehicleType =
   | 'supercar';
 
 export type CarId = 'apex_gtr' | 'phantom_hyperion' | 'titan_vulcan' | 'spectre_v12';
+
+export type RivalPhase = 'approaching' | 'intro_pause' | 'racing';
+
+export interface RivalProfile {
+  id: string;
+  driverName: string;
+  crewTag: string;
+  carTitle: string;
+  accentHex: string;
+  raceTitle: string;
+  whatItsAbout: string;
+  whyItStarted: string;
+  whatsBehindIt: string;
+  coinReward: number;
+  scoreReward: number;
+  source: 'gemini' | 'fallback';
+}
+
+export interface RivalEntity {
+  id: number;
+  profile: RivalProfile;
+  phase: RivalPhase;
+  lane: number;
+  targetLane: number;
+  x: number;
+  z: number; // relative to player; negative = ahead, positive = behind
+  speedMs: number;
+  halfWidth: number;
+  halfLength: number;
+  yaw: number;
+  roll: number;
+  laneSwitchCooldown: number;
+  /** Player lead over rival in meters (+ = player ahead, - = rival ahead). */
+  gapMeters: number;
+  /** Remaining input-lock seconds during intro_pause so player cannot dismiss mid-steer. */
+  introLockRemaining: number;
+}
+
+export interface RivalHudState {
+  profile: RivalProfile;
+  phase: RivalPhase;
+  gapMeters: number;
+  targetGapMeters: number;
+  canDismissIntro: boolean;
+  introLockRemaining: number;
+}
+
+export interface RivalOutcomeEvent {
+  won: boolean;
+  profile: RivalProfile;
+  coinReward: number;
+  scoreReward: number;
+}
 
 export interface CarSpec {
   id: CarId;
@@ -79,13 +132,13 @@ export interface HudCallout {
   id: number;
   label: string;
   sublabel: string;
-  tier: NearMissTier | 'OVERDRIVE' | 'SLINGSHOT';
+  tier: NearMissTier | 'OVERDRIVE' | 'SLINGSHOT' | 'RIVAL_WIN' | 'RIVAL_LOSS';
 }
 
 export interface RadarBlip {
   x: number; // -1..1 normalized road X
   z: number; // relative meters (-180..+15)
-  type: TrafficVehicleType | 'coin';
+  type: TrafficVehicleType | 'coin' | 'rival';
   blinkerDir: -1 | 0 | 1;
 }
 
@@ -123,6 +176,7 @@ export interface HudSnapshot {
   selectedCar: CarId;
   unlockedCars: CarId[];
   checkpointFlash?: boolean;
+  rival: RivalHudState | null;
 }
 
 export interface TrafficEntity {
@@ -196,6 +250,10 @@ export interface SimTickEvents {
   slingshotPoints: number;
   checkpointReached: boolean;
   streakCallout: string | null;
+  rivalPrefetchNeeded: boolean;
+  rivalApproaching: RivalProfile | null;
+  rivalIntroTriggered: RivalProfile | null;
+  rivalOutcome: RivalOutcomeEvent | null;
 }
 
 export interface LeaderboardEntry {

@@ -2383,3 +2383,432 @@ export class TrafficVehicleFactory {
     }
   }
 }
+
+export interface RivalVehicleRig {
+  group: THREE.Group;
+  bodyGroup: THREE.Group;
+  wheels: THREE.Object3D[];
+  exhaustFlames: THREE.Mesh[];
+  tailLightMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  underglowMat: THREE.MeshBasicMaterial;
+  tailGroundMat: THREE.MeshBasicMaterial;
+  flameMat: THREE.ShaderMaterial;
+  setAccentHex: (hex: string) => void;
+  dispose: () => void;
+}
+
+export function buildRivalSupercar(textures: MaterialTextureLibrary): RivalVehicleRig {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(item: T): T => {
+    disposables.push(item);
+    return item;
+  };
+
+  // Satin midnight obsidian base coat with deep clearcoat reflection
+  const paintMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0b0f18,
+      metalness: 0.92,
+      roughness: 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+      envMapIntensity: 2.3,
+    }),
+  );
+
+  // Forged carbon aero package
+  const carbonMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x161c26,
+      map: textures.carbonMap,
+      roughness: 0.24,
+      metalness: 0.45,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: 1.5,
+    }),
+  );
+
+  // Dynamic rival signature accent (livery stripes, aero blades, calipers, roof fin)
+  const accentMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xa855f7,
+      emissive: 0xa855f7,
+      emissiveIntensity: 1.85,
+      roughness: 0.22,
+      metalness: 0.4,
+    }),
+  );
+
+  // Blazing signature OLED rear lightbar
+  const tailLightMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xff2846,
+      emissive: 0xff1638,
+      emissiveIntensity: 4.4,
+      roughness: 0.12,
+    }),
+  );
+
+  const headLightMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xf4faff,
+      emissive: 0xbce6ff,
+      emissiveIntensity: 4.8,
+      roughness: 0.08,
+    }),
+  );
+
+  const glassMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x04070e,
+      metalness: 0.18,
+      roughness: 0.04,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 2.5,
+    }),
+  );
+
+  const titaniumMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x9fb0c8,
+      metalness: 0.92,
+      roughness: 0.24,
+    }),
+  );
+
+  // Widebody wedge hypercar hull (distinct low aggressive silhouette)
+  const hullStations: BodyStation[] = [
+    { z: -2.52, yBot: 0.20, yBelt: 0.34, yTop: 0.36, wBot: 0.58, wBelt: 0.66, wTop: 0.44, crownLift: 0.02, sideSculpt: 0.04 },
+    { z: -2.26, yBot: 0.17, yBelt: 0.46, yTop: 0.50, wBot: 0.90, wBelt: 0.98, wTop: 0.74, crownLift: 0.03, sideSculpt: 0.06 },
+    { z: -1.62, yBot: 0.16, yBelt: 0.60, yTop: 0.66, wBot: 1.00, wBelt: 1.08, wTop: 0.80, crownLift: 0.03, sideSculpt: 0.08 },
+    { z: -0.92, yBot: 0.16, yBelt: 0.66, yTop: 0.76, wBot: 0.96, wBelt: 1.04, wTop: 0.76, crownLift: 0.02, sideSculpt: 0.10 },
+    { z: -0.20, yBot: 0.16, yBelt: 0.70, yTop: 1.09, wBot: 0.98, wBelt: 1.06, wTop: 0.54, crownLift: 0.04, sideSculpt: 0.10 },
+    { z: 0.62, yBot: 0.16, yBelt: 0.76, yTop: 1.08, wBot: 1.04, wBelt: 1.12, wTop: 0.52, crownLift: 0.03, sideSculpt: 0.08 },
+    { z: 1.48, yBot: 0.18, yBelt: 0.80, yTop: 0.88, wBot: 1.06, wBelt: 1.14, wTop: 0.74, crownLift: 0.02, sideSculpt: 0.06 },
+    { z: 2.26, yBot: 0.23, yBelt: 0.76, yTop: 0.82, wBot: 0.98, wBelt: 1.06, wTop: 0.84, crownLift: 0.01, sideSculpt: 0.04 },
+    { z: 2.48, yBot: 0.28, yBelt: 0.68, yTop: 0.74, wBot: 0.88, wBelt: 0.94, wTop: 0.78, crownLift: 0.0, sideSculpt: 0.02 },
+  ];
+  const rawBody = loftSymmetricCarBody(hullStations, 42);
+  const paintParts: THREE.BufferGeometry[] = [bakePart(rawBody)];
+  rawBody.dispose();
+
+  // Tinted fighter-jet canopy greenhouse
+  const canopyStations: BodyStation[] = [
+    { z: -1.04, yBot: 0.68, yBelt: 0.74, yTop: 0.78, wBot: 0.66, wBelt: 0.68, wTop: 0.56, crownLift: 0.02 },
+    { z: -0.32, yBot: 0.70, yBelt: 0.96, yTop: 1.11, wBot: 0.70, wBelt: 0.72, wTop: 0.48, crownLift: 0.03 },
+    { z: 0.58, yBot: 0.74, yBelt: 0.98, yTop: 1.09, wBot: 0.68, wBelt: 0.70, wTop: 0.44, crownLift: 0.02 },
+    { z: 1.38, yBot: 0.76, yBelt: 0.86, yTop: 0.89, wBot: 0.60, wBelt: 0.62, wTop: 0.38, crownLift: 0.01 },
+  ];
+  const rawCanopy = loftSymmetricCarBody(canopyStations, 40);
+  const glassMesh = new THREE.Mesh(track(rawCanopy), glassMat);
+  bodyGroup.add(glassMesh);
+
+  // Carbon aero kit: front splitter, side skirts, rear diffuser + tall swan-neck GT wing
+  const carbonParts: THREE.BufferGeometry[] = [];
+  const rawSplitter = new THREE.BoxGeometry(2.14, 0.06, 0.62);
+  carbonParts.push(bakePart(rawSplitter, 0, 0.14, -2.32));
+  rawSplitter.dispose();
+
+  const rawSkirt = new THREE.BoxGeometry(0.14, 0.10, 2.72);
+  carbonParts.push(
+    bakePart(rawSkirt, -1.07, 0.16, 0.02),
+    bakePart(rawSkirt, 1.07, 0.16, 0.02),
+  );
+  rawSkirt.dispose();
+
+  const rawDiffuser = new THREE.BoxGeometry(1.92, 0.24, 0.48);
+  carbonParts.push(bakePart(rawDiffuser, 0, 0.24, 2.34));
+  rawDiffuser.dispose();
+
+  const rawFin = new THREE.BoxGeometry(0.036, 0.20, 0.42);
+  for (const fx of [-0.66, -0.34, 0, 0.34, 0.66]) {
+    carbonParts.push(bakePart(rawFin, fx, 0.22, 2.40));
+  }
+  rawFin.dispose();
+
+  // Swan-neck GT rear wing
+  const wingSpan = 2.18;
+  const rawWing = createAirfoilWingGeometry(wingSpan, 0.34, 0.055);
+  carbonParts.push(bakePart(rawWing, 0, 1.18, 2.28, 0.12, 0, 0));
+  rawWing.dispose();
+
+  const rawEndplate = new THREE.BoxGeometry(0.032, 0.28, 0.44);
+  carbonParts.push(
+    bakePart(rawEndplate, -wingSpan * 0.5, 1.16, 2.30),
+    bakePart(rawEndplate, wingSpan * 0.5, 1.16, 2.30),
+  );
+  rawEndplate.dispose();
+
+  const rawPylon = createSwanNeckPylonGeometry(0.42, 0.22, 0.036);
+  carbonParts.push(
+    bakePart(rawPylon, -0.44, 0.80, 2.14),
+    bakePart(rawPylon, 0.44, 0.80, 2.14),
+  );
+  rawPylon.dispose();
+
+  // Aero mirrors
+  const rawMirror = createAeroMirrorGeometry();
+  carbonParts.push(
+    bakePart(rawMirror, -0.84, 0.78, -0.48, 0, 0.16, 0),
+    bakePart(rawMirror, 0.84, 0.78, -0.48, 0, -0.16, 0),
+  );
+  rawMirror.dispose();
+
+  // Rival custom glowing accent trim (side strakes, wing endplate trim, roof shark-fin, front canards, rear diffuser lip)
+  const accentParts: THREE.BufferGeometry[] = [];
+  const rawRoofFin = new THREE.BoxGeometry(0.035, 0.11, 0.84);
+  accentParts.push(bakePart(rawRoofFin, 0, 1.12, 0.34));
+  rawRoofFin.dispose();
+
+  const rawSideBlade = new THREE.BoxGeometry(0.035, 0.045, 2.48);
+  accentParts.push(
+    bakePart(rawSideBlade, -1.12, 0.21, 0.04),
+    bakePart(rawSideBlade, 1.12, 0.21, 0.04),
+  );
+  rawSideBlade.dispose();
+
+  const rawWingTrim = new THREE.BoxGeometry(0.04, 0.05, 0.44);
+  accentParts.push(
+    bakePart(rawWingTrim, -wingSpan * 0.5 - 0.01, 1.26, 2.30),
+    bakePart(rawWingTrim, wingSpan * 0.5 + 0.01, 1.26, 2.30),
+  );
+  rawWingTrim.dispose();
+
+  const rawRearAccent = new THREE.BoxGeometry(1.88, 0.032, 0.05);
+  accentParts.push(bakePart(rawRearAccent, 0, 0.37, 2.50));
+  rawRearAccent.dispose();
+
+  const rawHoodStripe = new THREE.BoxGeometry(0.08, 0.018, 1.35);
+  accentParts.push(
+    bakePart(rawHoodStripe, -0.26, 0.63, -1.55, 0.14, 0, 0),
+    bakePart(rawHoodStripe, 0.26, 0.63, -1.55, 0.14, 0, 0),
+  );
+  rawHoodStripe.dispose();
+
+  // Signature razor-sharp full-width OLED rear lightbar + stacked corner blades
+  const tailParts: THREE.BufferGeometry[] = [];
+  const rawTailBar = new THREE.BoxGeometry(1.94, 0.055, 0.06);
+  const rawTailWing = new THREE.BoxGeometry(0.42, 0.04, 0.06);
+  tailParts.push(
+    bakePart(rawTailBar, 0, 0.68, 2.48),
+    bakePart(rawTailWing, -0.76, 0.61, 2.49),
+    bakePart(rawTailWing, 0.76, 0.61, 2.49),
+  );
+  rawTailBar.dispose();
+  rawTailWing.dispose();
+
+  // Sharp laser headlights
+  const headParts: THREE.BufferGeometry[] = [];
+  const rawHead = new THREE.BoxGeometry(0.42, 0.05, 0.08);
+  headParts.push(
+    bakePart(rawHead, -0.74, 0.46, -2.42, 0, 0.26, 0),
+    bakePart(rawHead, 0.74, 0.46, -2.42, 0, -0.26, 0),
+  );
+  rawHead.dispose();
+
+  // Twin-turbo center-quad titanium exhaust pipes
+  const exhaustParts: THREE.BufferGeometry[] = [];
+  const rawPipe = new THREE.CylinderGeometry(0.068, 0.072, 0.26, 14);
+  rawPipe.rotateX(Math.PI / 2);
+  const pipeXs = [-0.52, -0.34, 0.34, 0.52];
+  for (const px of pipeXs) {
+    exhaustParts.push(bakePart(rawPipe, px, 0.32, 2.44));
+  }
+  rawPipe.dispose();
+
+  const paintMesh = new THREE.Mesh(track(mergeBucket(paintParts)), paintMat);
+  paintMesh.castShadow = true;
+  paintMesh.receiveShadow = true;
+
+  const carbonMesh = new THREE.Mesh(track(mergeBucket(carbonParts)), carbonMat);
+  carbonMesh.castShadow = true;
+
+  bodyGroup.add(
+    paintMesh,
+    carbonMesh,
+    new THREE.Mesh(track(mergeBucket(accentParts)), accentMat),
+    new THREE.Mesh(track(mergeBucket(tailParts)), tailLightMat),
+    new THREE.Mesh(track(mergeBucket(headParts)), headLightMat),
+    new THREE.Mesh(track(mergeBucket(exhaustParts)), titaniumMat),
+  );
+
+  // Forged Y-spoke wheels
+  const wheelBundle = createSculptedWheelBundle(0.36, 0.30, true, 'y_spoke');
+  track(wheelBundle.tireGeo);
+  track(wheelBundle.rimGeo);
+  track(wheelBundle.rotorGeo);
+  if (wheelBundle.caliperGeo) track(wheelBundle.caliperGeo);
+
+  const tireMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x0c0e13,
+      roughness: 0.72,
+      metalness: 0.08,
+    }),
+  );
+  const rimMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e2430,
+      metalness: 0.94,
+      roughness: 0.16,
+    }),
+  );
+  const rotorMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x626b78,
+      emissive: 0xff4218,
+      emissiveIntensity: 1.2,
+      metalness: 0.85,
+      roughness: 0.32,
+    }),
+  );
+
+  const wheels: THREE.Object3D[] = [];
+  const wheelCoords: Array<[number, number, number]> = [
+    [-0.98, 0.36, -1.52],
+    [0.98, 0.36, -1.52],
+    [-1.02, 0.36, 1.46],
+    [1.02, 0.36, 1.46],
+  ];
+  for (const [wx, wy, wz] of wheelCoords) {
+    const wGroup = new THREE.Group();
+    wGroup.position.set(wx, wy, wz);
+    const tire = new THREE.Mesh(wheelBundle.tireGeo, tireMat);
+    const rim = new THREE.Mesh(wheelBundle.rimGeo, rimMat);
+    const rotor = new THREE.Mesh(wheelBundle.rotorGeo, rotorMat);
+    if (wx < 0) {
+      rim.rotation.y = Math.PI;
+    }
+    wGroup.add(tire, rim, rotor);
+    if (wheelBundle.caliperGeo) {
+      const caliper = new THREE.Mesh(wheelBundle.caliperGeo, accentMat);
+      if (wx < 0) caliper.rotation.y = Math.PI;
+      wGroup.add(caliper);
+    }
+    root.add(wGroup);
+    wheels.push(wGroup);
+  }
+
+  // Contact shadow + dramatic rival tarmac underglow + crimson rear taillight wash
+  const shadowMat = track(
+    new THREE.MeshBasicMaterial({
+      map: textures.contactShadowMap,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    }),
+  );
+  const shadowGeo = track(new THREE.PlaneGeometry(2.95, 5.8));
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+  shadowMesh.position.set(0, 0.015, 0.04);
+  root.add(shadowMesh);
+
+  const underglowMat = track(
+    new THREE.MeshBasicMaterial({
+      map: textures.softGlowMap,
+      color: 0xa855f7,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const underglowGeo = track(new THREE.PlaneGeometry(3.8, 6.4));
+  underglowGeo.rotateX(-Math.PI / 2);
+  const underglowMesh = new THREE.Mesh(underglowGeo, underglowMat);
+  underglowMesh.position.set(0, 0.022, 0.05);
+  root.add(underglowMesh);
+
+  const tailGroundMat = track(
+    new THREE.MeshBasicMaterial({
+      map: textures.softGlowMap,
+      color: 0xff1c44,
+      transparent: true,
+      opacity: 0.36,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const tailGroundGeo = track(new THREE.PlaneGeometry(3.2, 4.4));
+  tailGroundGeo.rotateX(-Math.PI / 2);
+  const tailGroundMesh = new THREE.Mesh(tailGroundGeo, tailGroundMat);
+  tailGroundMesh.position.set(0, 0.024, 3.85);
+  root.add(tailGroundMesh);
+
+  // Twin-turbo rearward exhaust plasma flames
+  const flameGeo = track(new THREE.ConeGeometry(0.068, 0.92, 10, 1, true));
+  flameGeo.translate(0, 0.46, 0);
+  flameGeo.rotateX(Math.PI / 2);
+
+  const flameMat = track(
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uColor: { value: new THREE.Color(0xa855f7) },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        void main() {
+          float fade = pow(1.0 - vUv.y, 1.7);
+          float core = smoothstep(0.65, 0.0, vUv.y);
+          vec3 col = mix(uColor, vec3(1.0, 0.97, 0.92), core * 0.72);
+          gl_FragColor = vec4(col, fade * 0.92);
+        }
+      `,
+    }),
+  );
+
+  const exhaustFlames: THREE.Mesh[] = [];
+  for (const px of pipeXs) {
+    const flame = new THREE.Mesh(flameGeo, flameMat);
+    flame.position.set(px, 0.32, 2.54);
+    bodyGroup.add(flame);
+    exhaustFlames.push(flame);
+  }
+
+  const setAccentHex = (hex: string): void => {
+    const parsed = new THREE.Color(hex || '#a855f7');
+    accentMat.color.copy(parsed);
+    accentMat.emissive.copy(parsed);
+    underglowMat.color.copy(parsed);
+    flameMat.uniforms.uColor.value.copy(parsed);
+  };
+
+  root.visible = false;
+
+  return {
+    group: root,
+    bodyGroup,
+    wheels,
+    exhaustFlames,
+    tailLightMat,
+    accentMat,
+    underglowMat,
+    tailGroundMat,
+    flameMat,
+    setAccentHex,
+    dispose: () => {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+

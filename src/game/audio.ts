@@ -596,6 +596,166 @@ export class SoundEngine {
     });
   }
 
+  /** Aggressive twin-turbo exhaust roar + Doppler air-whoosh as a Rival rockets past from behind */
+  public playRivalOvertake(side: -1 | 1 = 1): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(side * 0.4, now);
+    panner.pan.linearRampToValueAtTime(side * 0.85, now + 0.55);
+    panner.pan.linearRampToValueAtTime(side * 0.2, now + 1.45);
+    panner.connect(this.masterGain);
+
+    // Sawtooth V12/twin-turbo Doppler scream rising then falling as rival rockets past
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(115, now);
+    osc.frequency.exponentialRampToValueAtTime(285, now + 0.65);
+    osc.frequency.exponentialRampToValueAtTime(160, now + 1.45);
+
+    const harmonic = this.ctx.createOscillator();
+    harmonic.type = 'triangle';
+    harmonic.frequency.setValueAtTime(230, now);
+    harmonic.frequency.exponentialRampToValueAtTime(570, now + 0.65);
+    harmonic.frequency.exponentialRampToValueAtTime(320, now + 1.45);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420, now);
+    lp.frequency.exponentialRampToValueAtTime(2600, now + 0.65);
+    lp.frequency.exponentialRampToValueAtTime(900, now + 1.45);
+    lp.Q.value = 3.6;
+
+    const engGain = this.ctx.createGain();
+    engGain.gain.setValueAtTime(0.001, now);
+    engGain.gain.linearRampToValueAtTime(0.24, now + 0.55);
+    engGain.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+
+    osc.connect(lp);
+    harmonic.connect(lp);
+    lp.connect(engGain);
+    engGain.connect(panner);
+    osc.start(now);
+    harmonic.start(now);
+    osc.stop(now + 1.52);
+    harmonic.stop(now + 1.52);
+
+    // Turbulent Doppler air whoosh + turbo wastegate flutter
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(340, now);
+    bp.frequency.exponentialRampToValueAtTime(2200, now + 0.68);
+    bp.frequency.exponentialRampToValueAtTime(500, now + 1.35);
+    bp.Q.value = 1.9;
+
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.001, now);
+    nGain.gain.linearRampToValueAtTime(0.28, now + 0.62);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 1.38);
+
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(panner);
+    noise.start(now);
+    noise.stop(now + 1.42);
+  }
+
+  /** Dramatic freeze-frame bass drop & tension chord when Rival Dossier snaps in */
+  public playRivalIntroSting(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const sub = this.ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(118, now);
+    sub.frequency.exponentialRampToValueAtTime(36, now + 0.58);
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.32, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.64);
+    sub.connect(subGain);
+    subGain.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.66);
+
+    // Dark minor-9th nocturnal tension stab
+    const chord = [220, 261.63, 329.63, 493.88];
+    for (const freq of chord) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.065, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.75);
+    }
+  }
+
+  /** Triumphant ascending harmonic fanfare when player dominates a Rival (+150m) */
+  public playRivalVictory(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const notes = [440, 554.37, 659.25, 880, 1108.73];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.085;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      const shimmer = this.ctx.createOscillator();
+      shimmer.type = 'sine';
+      shimmer.frequency.setValueAtTime(freq * 1.5, t);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.52);
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.04, t);
+      sg.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+
+      osc.connect(g);
+      shimmer.connect(sg);
+      sg.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      shimmer.start(t);
+      osc.stop(t + 0.55);
+      shimmer.stop(t + 0.55);
+    });
+  }
+
+  /** Moody descending synth sting when a Rival escapes (-150m) */
+  public playRivalEscape(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const notes = [392, 311.13, 233.08];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.12;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1100;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.42);
+    });
+  }
+
   public dispose(): void {
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
