@@ -51,6 +51,9 @@ const TRAFFIC_PALETTE = [
   0xdce3ec, // Glacier Metallic Pearl
   0x10382e, // British Racing Emerald
   0x22242a, // Obsidian Black Metallic
+  0x0f4c5c, // Deep Midnight Teal
+  0x8a3b14, // Burnt Copper Metallic
+  0x1e40af, // Electric Cobalt Metallic
 ];
 
 const _bakeMat = new THREE.Matrix4();
@@ -1243,10 +1246,12 @@ export class TrafficVehicleFactory {
   private archetypes: Record<TrafficVehicleType, ArchetypeGeometries>;
   private freePools: Record<TrafficVehicleType, TrafficVehicleRig[]> = {
     sedan: [],
-    sports: [],
     suv: [],
+    van: [],
+    sports: [],
     truck: [],
     motorcycle: [],
+    supercar: [],
   };
   private allRigs: TrafficVehicleRig[] = [];
 
@@ -1368,17 +1373,21 @@ export class TrafficVehicleFactory {
 
     this.archetypes = {
       sedan: this.buildSedanArchetype(),
-      sports: this.buildSportsArchetype(),
       suv: this.buildSuvArchetype(),
+      van: this.buildVanArchetype(),
+      sports: this.buildSportsArchetype(),
       truck: this.buildTruckArchetype(),
       motorcycle: this.buildMotorcycleArchetype(),
+      supercar: this.buildSupercarArchetype(),
     };
 
-    this.prewarmPool('sedan', 7);
-    this.prewarmPool('sports', 5);
-    this.prewarmPool('suv', 6);
-    this.prewarmPool('truck', 4);
-    this.prewarmPool('motorcycle', 4);
+    this.prewarmPool('sedan', 8);
+    this.prewarmPool('suv', 7);
+    this.prewarmPool('van', 6);
+    this.prewarmPool('sports', 7);
+    this.prewarmPool('truck', 5);
+    this.prewarmPool('motorcycle', 6);
+    this.prewarmPool('supercar', 5);
   }
 
   private prewarmPool(type: TrafficVehicleType, count: number): void {
@@ -2086,6 +2095,252 @@ export class TrafficVehicleFactory {
       ...this.buildGroundGeos(3.05, 9.2, 4.34, -4.34),
       wheelPositions,
       wheelGeos: createSculptedWheelBundle(0.48, 0.34, false, 'deep_six'),
+    };
+  }
+
+  /**
+   * Sculpted Nocturnal Express Cargo Van (Mercedes Sprinter / High-Roof Commercial silhouette)
+   */
+  private buildVanArchetype(): ArchetypeGeometries {
+    const bodyRaw = loftSymmetricCarBody(
+      [
+        { z: -2.74, yBot: 0.30, yBelt: 0.86, yTop: 0.96, wBot: 0.86, wBelt: 0.94, wTop: 0.78 },
+        { z: -2.30, yBot: 0.30, yBelt: 1.12, yTop: 1.24, wBot: 0.98, wBelt: 1.04, wTop: 0.90 },
+        { z: -1.52, yBot: 0.30, yBelt: 1.62, yTop: 2.22, wBot: 1.00, wBelt: 1.06, wTop: 0.92, crownLift: 0.04 },
+        { z: 0.65, yBot: 0.30, yBelt: 1.66, yTop: 2.24, wBot: 1.00, wBelt: 1.06, wTop: 0.92, crownLift: 0.04 },
+        { z: 2.58, yBot: 0.32, yBelt: 1.62, yTop: 2.18, wBot: 0.98, wBelt: 1.04, wTop: 0.90 },
+        { z: 2.74, yBot: 0.36, yBelt: 1.48, yTop: 2.04, wBot: 0.92, wBelt: 0.98, wTop: 0.86 },
+      ],
+      40,
+    );
+    const mirrorRaw = new THREE.BoxGeometry(0.12, 0.28, 0.07);
+    const paintGeo = mergeBucket([
+      bakePart(bodyRaw),
+      bakePart(mirrorRaw, -1.12, 1.38, -1.78),
+      bakePart(mirrorRaw, 1.12, 1.38, -1.78),
+    ]);
+    bodyRaw.dispose();
+    mirrorRaw.dispose();
+
+    const frontGlassRaw = new THREE.BoxGeometry(1.74, 0.72, 0.10);
+    const sideGlassRaw = new THREE.BoxGeometry(0.06, 0.52, 0.92);
+    const glassGeo = mergeBucket([
+      bakePart(frontGlassRaw, 0, 1.64, -2.02, -0.44, 0, 0),
+      bakePart(sideGlassRaw, -1.03, 1.56, -1.25),
+      bakePart(sideGlassRaw, 1.03, 1.56, -1.25),
+    ]);
+    frontGlassRaw.dispose();
+    sideGlassRaw.dispose();
+
+    const wheelPositions: Array<[number, number, number]> = [
+      [-0.98, 0.38, -1.68],
+      [0.98, 0.38, -1.68],
+      [-0.98, 0.38, 1.72],
+      [0.98, 0.38, 1.72],
+    ];
+
+    const bumperFrontRaw = new THREE.BoxGeometry(1.98, 0.28, 0.22);
+    const bumperRearRaw = new THREE.BoxGeometry(2.02, 0.24, 0.18);
+    const grilleRaw = new THREE.BoxGeometry(1.22, 0.34, 0.10);
+    const rubStripRaw = new THREE.BoxGeometry(0.06, 0.16, 3.85);
+    const doorSeamRaw = new THREE.BoxGeometry(0.03, 1.54, 0.04);
+    const trimParts = [
+      bakePart(bumperFrontRaw, 0, 0.42, -2.72),
+      bakePart(bumperRearRaw, 0, 0.42, 2.72),
+      bakePart(grilleRaw, 0, 0.78, -2.74),
+      bakePart(rubStripRaw, -1.04, 0.62, 0.08),
+      bakePart(rubStripRaw, 1.04, 0.62, 0.08),
+      bakePart(doorSeamRaw, 0, 1.28, 2.75),
+    ];
+    bumperFrontRaw.dispose();
+    bumperRearRaw.dispose();
+    grilleRaw.dispose();
+    rubStripRaw.dispose();
+    doorSeamRaw.dispose();
+    this.addWellParts(trimParts, wheelPositions, 0.43);
+    const trimGeo = mergeBucket(trimParts);
+
+    const rackRailRaw = new THREE.BoxGeometry(0.05, 0.05, 3.65);
+    const crossBarRaw = new THREE.BoxGeometry(1.48, 0.04, 0.06);
+    const plateRaw = new THREE.BoxGeometry(0.46, 0.11, 0.02);
+    const alloyGeo = mergeBucket([
+      bakePart(rackRailRaw, -0.72, 2.30, 0.45),
+      bakePart(rackRailRaw, 0.72, 2.30, 0.45),
+      bakePart(crossBarRaw, 0, 2.31, -0.95),
+      bakePart(crossBarRaw, 0, 2.31, 0.45),
+      bakePart(crossBarRaw, 0, 2.31, 1.85),
+      bakePart(plateRaw, -0.34, 0.76, 2.76),
+    ]);
+    rackRailRaw.dispose();
+    crossBarRaw.dispose();
+    plateRaw.dispose();
+
+    const tailPillarRaw = new THREE.BoxGeometry(0.11, 0.64, 0.06);
+    const highStopRaw = new THREE.BoxGeometry(0.34, 0.05, 0.05);
+    const tailGeo = mergeBucket([
+      bakePart(tailPillarRaw, -0.92, 1.18, 2.75),
+      bakePart(tailPillarRaw, 0.92, 1.18, 2.75),
+      bakePart(highStopRaw, 0, 2.12, 2.72),
+    ]);
+    tailPillarRaw.dispose();
+    highStopRaw.dispose();
+
+    const hlRaw = new THREE.BoxGeometry(0.36, 0.14, 0.08);
+    const headGeo = mergeBucket([
+      bakePart(hlRaw, -0.72, 0.88, -2.72, 0, 0.14, 0),
+      bakePart(hlRaw, 0.72, 0.88, -2.72, 0, -0.14, 0),
+    ]);
+    hlRaw.dispose();
+
+    const leftBlinkerGeo = new THREE.BoxGeometry(0.14, 0.12, 0.06);
+    leftBlinkerGeo.translate(-0.92, 0.76, 2.76);
+    const rightBlinkerGeo = new THREE.BoxGeometry(0.14, 0.12, 0.06);
+    rightBlinkerGeo.translate(0.92, 0.76, 2.76);
+
+    const stripeGeo = new THREE.BoxGeometry(1.88, 0.07, 0.05);
+    stripeGeo.translate(0, 0.56, 2.76);
+
+    return {
+      paintGeo,
+      glassGeo,
+      trimGeo,
+      smokedGeo: null,
+      alloyGeo,
+      tailGeo,
+      headGeo,
+      cargoGeo: null,
+      stripeGeo,
+      leftBlinkerGeo,
+      rightBlinkerGeo,
+      ...this.buildGroundGeos(2.65, 6.0, 2.74, -2.74),
+      wheelPositions,
+      wheelGeos: createSculptedWheelBundle(0.38, 0.25, false, 'standard'),
+    };
+  }
+
+  /**
+   * Sculpted Ultra-Low Widebody Midnight Exotic Supercar (Mid-Engine Wedge Interceptor)
+   */
+  private buildSupercarArchetype(): ArchetypeGeometries {
+    const bodyRaw = loftSymmetricCarBody(
+      [
+        { z: -2.38, yBot: 0.14, yBelt: 0.34, yTop: 0.36, wBot: 0.78, wBelt: 0.88, wTop: 0.62 },
+        { z: -1.88, yBot: 0.14, yBelt: 0.58, yTop: 0.56, wBot: 0.98, wBelt: 1.06, wTop: 0.76, crownLift: 0.03 },
+        { z: -0.96, yBot: 0.14, yBelt: 0.66, yTop: 0.68, wBot: 0.96, wBelt: 1.02, wTop: 0.78, sideSculpt: 0.11 },
+        { z: 0.24, yBot: 0.14, yBelt: 0.74, yTop: 0.76, wBot: 0.98, wBelt: 1.06, wTop: 0.78, sideSculpt: 0.13 },
+        { z: 1.38, yBot: 0.16, yBelt: 0.82, yTop: 0.82, wBot: 1.04, wBelt: 1.12, wTop: 0.82 },
+        { z: 2.26, yBot: 0.24, yBelt: 0.74, yTop: 0.76, wBot: 0.94, wBelt: 1.02, wTop: 0.74 },
+        { z: 2.38, yBot: 0.30, yBelt: 0.66, yTop: 0.68, wBot: 0.86, wBelt: 0.94, wTop: 0.68 },
+      ],
+      48,
+    );
+    const mirrorRaw = createAeroMirrorGeometry();
+    const paintGeo = mergeBucket([
+      bakePart(bodyRaw),
+      bakePart(mirrorRaw, -1.04, 0.78, -0.58),
+      bakePart(mirrorRaw, 1.04, 0.78, -0.58),
+    ]);
+    bodyRaw.dispose();
+    mirrorRaw.dispose();
+
+    const glassGeo = loftSymmetricCarBody(
+      [
+        { z: -1.04, yBot: 0.66, yBelt: 0.72, yTop: 0.74, wBot: 0.66, wBelt: 0.62, wTop: 0.48 },
+        { z: -0.26, yBot: 0.70, yBelt: 0.98, yTop: 1.09, wBot: 0.72, wBelt: 0.60, wTop: 0.44, crownLift: 0.03 },
+        { z: 0.56, yBot: 0.72, yBelt: 0.98, yTop: 1.07, wBot: 0.68, wBelt: 0.54, wTop: 0.38, crownLift: 0.02 },
+        { z: 1.72, yBot: 0.76, yBelt: 0.82, yTop: 0.84, wBot: 0.58, wBelt: 0.48, wTop: 0.34 },
+      ],
+      50,
+    );
+
+    const wheelPositions: Array<[number, number, number]> = [
+      [-1.00, 0.34, -1.36],
+      [1.00, 0.34, -1.36],
+      [-1.04, 0.36, 1.34],
+      [1.04, 0.36, 1.34],
+    ];
+
+    const splitterRaw = new THREE.BoxGeometry(2.02, 0.04, 0.42);
+    const skirtRaw = new THREE.BoxGeometry(0.10, 0.08, 2.35);
+    const diffuserRaw = new THREE.BoxGeometry(1.92, 0.24, 0.24);
+    const wingRaw = createAirfoilWingGeometry(2.04, 0.30, 0.045, 0.024);
+    const strutRaw = new THREE.BoxGeometry(0.04, 0.28, 0.24);
+    const louverRaw = new THREE.BoxGeometry(0.74, 0.024, 0.14);
+    const trimParts = [
+      bakePart(splitterRaw, 0, 0.14, -2.32),
+      bakePart(skirtRaw, -1.01, 0.16, -0.02),
+      bakePart(skirtRaw, 1.01, 0.16, -0.02),
+      bakePart(diffuserRaw, 0, 0.24, 2.32),
+      bakePart(wingRaw, 0, 0.99, 2.18, 0.09, 0, 0),
+      bakePart(strutRaw, -0.52, 0.84, 2.16),
+      bakePart(strutRaw, 0.52, 0.84, 2.16),
+      bakePart(louverRaw, 0, 0.85, 1.08, -0.14, 0, 0),
+      bakePart(louverRaw, 0, 0.83, 1.34, -0.14, 0, 0),
+      bakePart(louverRaw, 0, 0.81, 1.60, -0.14, 0, 0),
+    ];
+    splitterRaw.dispose();
+    skirtRaw.dispose();
+    diffuserRaw.dispose();
+    wingRaw.dispose();
+    strutRaw.dispose();
+    louverRaw.dispose();
+    this.addWellParts(trimParts, wheelPositions, 0.40);
+    const trimGeo = mergeBucket(trimParts);
+
+    const tipRaw = new THREE.CylinderGeometry(0.052, 0.052, 0.20, 10);
+    tipRaw.rotateX(Math.PI / 2);
+    const plateRaw = new THREE.BoxGeometry(0.44, 0.10, 0.02);
+    const alloyGeo = mergeBucket([
+      bakePart(tipRaw, -0.22, 0.34, 2.40),
+      bakePart(tipRaw, -0.08, 0.34, 2.40),
+      bakePart(tipRaw, 0.08, 0.34, 2.40),
+      bakePart(tipRaw, 0.22, 0.34, 2.40),
+      bakePart(plateRaw, 0, 0.46, 2.39),
+    ]);
+    tipRaw.dispose();
+    plateRaw.dispose();
+
+    const smokedGeo = new THREE.BoxGeometry(1.90, 0.16, 0.08);
+    smokedGeo.translate(0, 0.62, 2.35);
+
+    const bladeOuter = new THREE.BoxGeometry(0.48, 0.032, 0.045);
+    const bladeInner = new THREE.BoxGeometry(0.28, 0.026, 0.045);
+    const tailGeo = mergeBucket([
+      bakePart(bladeOuter, -0.66, 0.64, 2.40),
+      bakePart(bladeOuter, 0.66, 0.64, 2.40),
+      bakePart(bladeInner, -0.66, 0.57, 2.40),
+      bakePart(bladeInner, 0.66, 0.57, 2.40),
+    ]);
+    bladeOuter.dispose();
+    bladeInner.dispose();
+
+    const hlRaw = new THREE.BoxGeometry(0.38, 0.044, 0.08);
+    const headGeo = mergeBucket([
+      bakePart(hlRaw, -0.70, 0.42, -2.34, 0, 0.26, 0),
+      bakePart(hlRaw, 0.70, 0.42, -2.34, 0, -0.26, 0),
+    ]);
+    hlRaw.dispose();
+
+    const leftBlinkerGeo = new THREE.BoxGeometry(0.18, 0.036, 0.05);
+    leftBlinkerGeo.translate(-0.88, 0.58, 2.40);
+    const rightBlinkerGeo = new THREE.BoxGeometry(0.18, 0.036, 0.05);
+    rightBlinkerGeo.translate(0.88, 0.58, 2.40);
+
+    return {
+      paintGeo,
+      glassGeo,
+      trimGeo,
+      smokedGeo,
+      alloyGeo,
+      tailGeo,
+      headGeo,
+      cargoGeo: null,
+      stripeGeo: null,
+      leftBlinkerGeo,
+      rightBlinkerGeo,
+      ...this.buildGroundGeos(2.70, 5.25, 2.38, -2.38),
+      wheelPositions,
+      wheelGeos: createSculptedWheelBundle(0.35, 0.28, false, 'y_spoke'),
     };
   }
 

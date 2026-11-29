@@ -183,9 +183,11 @@ export default function App() {
           }
 
           const isTruck = b.type === 'truck';
+          const isVan = b.type === 'van';
           const isMoto = b.type === 'motorcycle';
-          const bw = isTruck ? 10 : isMoto ? 4 : 8;
-          const bh = isTruck ? 16 : isMoto ? 6 : 9;
+          const isSupercar = b.type === 'supercar';
+          const bw = isTruck ? 10 : isVan ? 9 : isMoto ? 4 : 8;
+          const bh = isTruck ? 16 : isVan ? 12 : isMoto ? 6 : isSupercar ? 10 : 9;
           const closeThreat = b.z > -45 && b.z < 6;
 
           ctx.fillStyle =
@@ -193,7 +195,9 @@ export default function App() {
               ? '#f59e0b'
               : closeThreat
                 ? '#fb7185'
-                : '#94a3b8';
+                : isSupercar
+                  ? '#c084fc'
+                  : '#94a3b8';
           ctx.fillRect(bx - bw * 0.5, by - bh * 0.5, bw, bh);
 
           // Lane-change warning chevron pointing toward target lane

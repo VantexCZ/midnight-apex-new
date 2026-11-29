@@ -39,7 +39,7 @@ import {
   type TrafficVehicleRig,
 } from './vehicles';
 
-export const MAX_RADAR_BLIPS = 32;
+export const MAX_RADAR_BLIPS = 40;
 
 export interface LiveTelemetryFrame {
   speedKmh: number;

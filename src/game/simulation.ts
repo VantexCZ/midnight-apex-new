@@ -1,4 +1,9 @@
 import { getHighwayCurvature, getZoneAtDistance } from './generator';
+import {
+  computeTrafficDensityProfile,
+  pickTrafficTypeFromProfile,
+  type TrafficDensityProfile,
+} from './trafficDirector';
 import type {
   BestRecords,
   CameraMode,
@@ -288,7 +293,16 @@ export const VEHICLE_SPECS: Record<TrafficVehicleType, VehicleSpec> = {
     height: 1.76,
     minSpeedKmh: 92,
     maxSpeedKmh: 118,
-    weight: 0.27,
+    weight: 0.24,
+  },
+  van: {
+    type: 'van',
+    halfWidth: 1.05,
+    halfLength: 2.75,
+    height: 2.26,
+    minSpeedKmh: 84,
+    maxSpeedKmh: 110,
+    weight: 0.14,
   },
   sports: {
     type: 'sports',
@@ -297,7 +311,7 @@ export const VEHICLE_SPECS: Record<TrafficVehicleType, VehicleSpec> = {
     height: 1.24,
     minSpeedKmh: 118,
     maxSpeedKmh: 152,
-    weight: 0.21,
+    weight: 0.17,
   },
   truck: {
     type: 'truck',
@@ -306,7 +320,7 @@ export const VEHICLE_SPECS: Record<TrafficVehicleType, VehicleSpec> = {
     height: 2.95,
     minSpeedKmh: 76,
     maxSpeedKmh: 96,
-    weight: 0.16,
+    weight: 0.13,
   },
   motorcycle: {
     type: 'motorcycle',
@@ -315,7 +329,16 @@ export const VEHICLE_SPECS: Record<TrafficVehicleType, VehicleSpec> = {
     height: 1.18,
     minSpeedKmh: 128,
     maxSpeedKmh: 198,
-    weight: 0.08,
+    weight: 0.11,
+  },
+  supercar: {
+    type: 'supercar',
+    halfWidth: 1.04,
+    halfLength: 2.38,
+    height: 1.12,
+    minSpeedKmh: 148,
+    maxSpeedKmh: 196,
+    weight: 0.10,
   },
 };
 
@@ -660,7 +683,7 @@ export class RaceSimulation {
       halfWidth: spec.halfWidth,
       halfLength: spec.halfLength,
       height: spec.height,
-      colorIndex: Math.floor(this.rand() * 8),
+      colorIndex: Math.floor(this.rand() * 12),
       nearMissed: false,
       laneChangeTimer: 1.6 + this.rand() * 3.8,
       blinkerDir: 0,
@@ -673,42 +696,66 @@ export class RaceSimulation {
     };
   }
 
-  public pickRandomVehicleType(): TrafficVehicleType {
-    const r = this.rand();
-    let acc = 0;
-    const types: TrafficVehicleType[] = ['sedan', 'suv', 'sports', 'truck', 'motorcycle'];
-    for (const t of types) {
-      acc += VEHICLE_SPECS[t].weight;
-      if (r <= acc) return t;
-    }
-    return 'sedan';
+  public getTrafficDensityProfile(): TrafficDensityProfile {
+    return computeTrafficDensityProfile(this.distanceMeters, this.apexOverdrive);
+  }
+
+  public pickRandomVehicleType(profile?: TrafficDensityProfile): TrafficVehicleType {
+    const activeProfile = profile ?? this.getTrafficDensityProfile();
+    return pickTrafficTypeFromProfile(this.rand(), activeProfile);
   }
 
   public canSpawnInLane(lane: number, spawnZ: number, halfLength: number): boolean {
     // 1. Check same-lane clearance
     for (const car of this.traffic) {
       if (car.lane === lane || car.targetLane === lane) {
-        const minGap = halfLength + car.halfLength + 18;
+        const minGap = halfLength + car.halfLength + 20;
         if (Math.abs(car.z - spawnZ) < minGap) {
           return false;
         }
       }
     }
 
-    // 2. Guarantee at least 1 completely passable lane across any 26m longitudinal window
-    const occupiedLanes = new Set<number>([lane]);
+    // 2. Guarantee at least 1 completely passable lane across any 26m window around spawnZ
+    //    AND around any existing neighbor car affected by this spawn
+    const occupiedAtSpawn = new Set<number>([lane]);
+    const nearbyCars: TrafficEntity[] = [];
     for (const car of this.traffic) {
       if (Math.abs(car.z - spawnZ) < 26) {
-        occupiedLanes.add(car.lane);
-        occupiedLanes.add(car.targetLane);
+        occupiedAtSpawn.add(car.lane);
+        occupiedAtSpawn.add(car.targetLane);
+        nearbyCars.push(car);
       }
     }
-    return occupiedLanes.size < LANE_COUNT;
+    if (occupiedAtSpawn.size >= LANE_COUNT) {
+      return false;
+    }
+
+    for (const anchor of nearbyCars) {
+      const occupiedAtAnchor = new Set<number>([lane, anchor.lane, anchor.targetLane]);
+      for (const other of this.traffic) {
+        if (Math.abs(other.z - anchor.z) < 26) {
+          occupiedAtAnchor.add(other.lane);
+          occupiedAtAnchor.add(other.targetLane);
+        }
+      }
+      if (occupiedAtAnchor.size >= LANE_COUNT) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
-  private trySpawnTraffic(safePlayerLaneOnly = false): void {
-    const spawnZ = -290 - this.rand() * 45;
-    const type = this.pickRandomVehicleType();
+  private trySpawnTraffic(
+    safePlayerLaneOnly = false,
+    profile?: TrafficDensityProfile,
+    spawnZOverride?: number,
+    excludeLane = -1,
+  ): { lane: number; z: number } | null {
+    const activeProfile = profile ?? this.getTrafficDensityProfile();
+    const spawnZ = spawnZOverride ?? -285 - this.rand() * 68;
+    const type = this.pickRandomVehicleType(activeProfile);
     const spec = VEHICLE_SPECS[type];
 
     // Try lanes in shuffled order
@@ -722,15 +769,16 @@ export class RaceSimulation {
 
     for (const lane of lanes) {
       if (safePlayerLaneOnly && lane === 1) continue;
+      if (lane === excludeLane) continue;
       if (this.canSpawnInLane(lane, spawnZ, spec.halfLength)) {
         const entity = this.createTrafficVehicle(type, lane, spawnZ);
-        // Scale traffic speed up slightly in Apex Overdrive / deep runs
-        const speedBoost = 1 + Math.min(0.24, this.elapsedPlayTime * 0.002) + (this.apexOverdrive ? 0.08 : 0);
-        entity.speedMs *= speedBoost;
+        // Scale traffic speed smoothly with distance progression & Overdrive
+        entity.speedMs *= activeProfile.speedMultiplier;
         this.traffic.push(entity);
-        return;
+        return { lane, z: spawnZ };
       }
     }
+    return null;
   }
 
   public step(rawDt: number, input: InputIntent): SimTickEvents {
@@ -1041,21 +1089,27 @@ export class RaceSimulation {
       }
     }
 
-    // 5. Advance traffic & spawn new vehicles
-    this.advanceTraffic(simDt, dt, true);
+    // 5. Advance traffic & spawn new vehicles using distance-driven density & variety director
+    const densityProfile = this.getTrafficDensityProfile();
+    this.advanceTraffic(simDt, dt, true, densityProfile);
     this.advanceCoins(simDt, events);
 
     this.spawnCooldown -= simDt;
-    const densityFactor = Math.min(1, this.elapsedPlayTime / 75);
-    // Traffic density scaling: more vehicles and faster spawns as distance increases
-    const distKm = this.distanceMeters / 1000;
-    const distanceDensityBonus = distKm >= 5 ? 4 : distKm >= 2 ? 2 : 0;
-    const targetTrafficCount = Math.min(20, Math.round(7 + densityFactor * 6 + distanceDensityBonus + (this.apexOverdrive ? 2 : 0)));
-    const distanceSpawnBonus = distKm >= 5 ? 0.18 : distKm >= 2 ? 0.09 : 0;
-    if (this.spawnCooldown <= 0 && this.traffic.length < targetTrafficCount) {
-      this.trySpawnTraffic(this.elapsedPlayTime < 3.0);
-      const minInterval = Math.max(0.22, 0.88 - densityFactor * 0.42 - distanceSpawnBonus - (this.apexOverdrive ? 0.08 : 0));
-      this.spawnCooldown = minInterval * (0.75 + this.rand() * 0.5);
+    if (this.spawnCooldown <= 0 && this.traffic.length < densityProfile.targetTrafficCount) {
+      const safePlayerLaneOnly = this.elapsedPlayTime < 3.0;
+      const primary = this.trySpawnTraffic(safePlayerLaneOnly, densityProfile);
+
+      // At deeper distances, occasionally spawn a staggered companion vehicle in another safe lane
+      if (
+        primary &&
+        this.traffic.length < densityProfile.targetTrafficCount &&
+        this.rand() < densityProfile.packSpawnChance
+      ) {
+        const companionZ = primary.z - (27 + this.rand() * 19);
+        this.trySpawnTraffic(safePlayerLaneOnly, densityProfile, companionZ, primary.lane);
+      }
+
+      this.spawnCooldown = densityProfile.spawnIntervalSec * (0.76 + this.rand() * 0.48);
     }
 
     // 6. Collision & Near-Miss detection
@@ -1182,7 +1236,13 @@ export class RaceSimulation {
     }
   }
 
-  private advanceTraffic(simDt: number, realDt: number, allowLaneChange: boolean): void {
+  private advanceTraffic(
+    simDt: number,
+    realDt: number,
+    allowLaneChange: boolean,
+    densityProfile?: TrafficDensityProfile,
+  ): void {
+    const profile = allowLaneChange ? (densityProfile ?? this.getTrafficDensityProfile()) : null;
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const car = this.traffic[i];
       if (car.crashed) {
@@ -1190,15 +1250,47 @@ export class RaceSimulation {
         car.z += (this.player.speedMs - car.speedMs + car.crashVz) * simDt;
         car.yaw += car.crashSpin * simDt;
       } else {
+        // Same-lane adaptive cruise spacing + 4-lane rolling-wall prevention
+        let wallOtherLanes = 0;
+        let wallSlowestSpeed = Infinity;
+        for (let j = 0; j < this.traffic.length; j++) {
+          if (j === i) continue;
+          const other = this.traffic[j];
+          if (other.crashed) continue;
+
+          // Negative z is further ahead down the highway; positive zDelta means `other` is ahead of `car`
+          const zDelta = car.z - other.z;
+          if (other.lane === car.lane || other.targetLane === car.lane) {
+            const gap = zDelta - (car.halfLength + other.halfLength);
+            if (gap > 0 && gap < 14 && car.speedMs > other.speedMs) {
+              car.speedMs = damp(car.speedMs, other.speedMs, 7.5, simDt);
+            }
+          } else if (zDelta > -6 && zDelta < 24) {
+            wallOtherLanes |= (1 << other.lane) | (1 << other.targetLane);
+            if (other.speedMs < wallSlowestSpeed) {
+              wallSlowestSpeed = other.speedMs;
+            }
+          }
+        }
+        // If all 3 other lanes are occupied just ahead, hold back slightly so 4th lane never seals into a wall
+        const allOtherLanesMask = ((1 << LANE_COUNT) - 1) & ~(1 << car.lane);
+        if (
+          (wallOtherLanes & allOtherLanesMask) === allOtherLanesMask &&
+          car.speedMs > wallSlowestSpeed
+        ) {
+          car.speedMs = damp(car.speedMs, Math.max(16, wallSlowestSpeed - 2.5), 10, simDt);
+        }
+
         // Relative longitudinal motion: player moves toward -Z, so slower cars move toward +Z in player frame
         const relSpeed = this.player.speedMs - car.speedMs;
         car.z += relSpeed * simDt;
 
-        // Telegraphed lane changes for sedans & sports cars well ahead of player
+        // Telegraphed lane changes for unlocked lane-changing archetypes well ahead of player
         if (
           allowLaneChange &&
+          profile &&
           this.elapsedPlayTime > 8 &&
-          (car.type === 'sedan' || car.type === 'sports') &&
+          profile.laneChangerTypes.includes(car.type) &&
           car.z < -42 &&
           car.z > -185
         ) {
@@ -1221,7 +1313,8 @@ export class RaceSimulation {
           } else {
             car.laneChangeTimer -= simDt;
             if (car.laneChangeTimer <= 0) {
-              car.laneChangeTimer = 4.5 + this.rand() * 4.0;
+              car.laneChangeTimer =
+                (4.5 + this.rand() * 4.0) * profile.laneChangeCadenceMultiplier;
               const dir: -1 | 1 = this.rand() < 0.5 ? -1 : 1;
               const candidate = car.lane + dir;
               if (

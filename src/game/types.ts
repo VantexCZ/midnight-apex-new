@@ -8,7 +8,14 @@ export type QualityPreset = 'ultra' | 'high' | 'smooth';
 
 export type NearMissTier = 'CLOSE CALL' | 'RAZOR EDGE' | 'INSANE';
 
-export type TrafficVehicleType = 'sedan' | 'suv' | 'sports' | 'truck' | 'motorcycle';
+export type TrafficVehicleType =
+  | 'sedan'
+  | 'suv'
+  | 'van'
+  | 'sports'
+  | 'truck'
+  | 'motorcycle'
+  | 'supercar';
 
 export type CarId = 'apex_gtr' | 'phantom_hyperion' | 'titan_vulcan' | 'spectre_v12';
 
