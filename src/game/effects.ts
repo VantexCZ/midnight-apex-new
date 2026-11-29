@@ -23,6 +23,7 @@ const CinematicRainLensShader = {
     uRainStrength: { value: 1.0 },
     uLightning: { value: 0 },
     uAspect: { value: 1.77 },
+    uExposure: { value: 1.28 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -40,6 +41,7 @@ const CinematicRainLensShader = {
     uniform float uRainStrength;
     uniform float uLightning;
     uniform float uAspect;
+    uniform float uExposure;
     varying vec2 vUv;
 
     float hash12(vec2 p) {
@@ -155,27 +157,29 @@ const CinematicRainLensShader = {
         col += vec3(0.12, 0.16, 0.28) * uLightning;
       }
 
-      // 6. Photorealistic Color Grading (Deep nocturnal contrast, lifted darks, crisp neon saturation)
-      float contrast = 1.05 + uOverdrive * 0.12;
+      // 6. Linear HDR Exposure -> ACES Filmic Tone Mapping -> sRGB Display Space
+      col = max(col, 0.0) * uExposure;
+      col = acesFilmic(col);
+      col = pow(col, vec3(1.0 / 2.2));
+
+      // 7. Subtle Photographic Color Grading (Nocturnal contrast & subtle split-toning)
+      float contrast = 1.04 + uOverdrive * 0.10;
       col = (col - 0.5) * contrast + 0.5;
       float luma = dot(col, vec3(0.299, 0.587, 0.114));
 
-      // Cinema Teal-Amber split-toning in shadows and highlights
-      vec3 shadowTint = vec3(0.92, 0.98, 1.08); // cool nocturnal teal shadows
-      vec3 highlightTint = vec3(1.06, 1.02, 0.94); // warm golden luminaire highlights
-      col = mix(col * shadowTint, col * highlightTint, smoothstep(0.15, 0.85, luma));
-      col = mix(vec3(luma), col, 1.06 + uOverdrive * 0.15 + uNitrous * 0.08);
-
-      // 7. Organic highlight rolloff (Renderer handles primary ACESFilmicToneMapping)
-      col = max(col, 0.0);
+      // Subtle Teal-Amber split-toning in shadows and highlights
+      vec3 shadowTint = vec3(0.95, 0.99, 1.05);
+      vec3 highlightTint = vec3(1.04, 1.01, 0.96);
+      col = mix(col * shadowTint, col * highlightTint, smoothstep(0.18, 0.85, luma));
+      col = mix(vec3(luma), col, 1.05 + uOverdrive * 0.14 + uNitrous * 0.06);
 
       // 8. Fine Organic 35mm Cinema Film Grain
-      float grain = (hash12(uv * 1024.0 + fract(uTime * 19.7)) - 0.5) * 0.022;
+      float grain = (hash12(uv * 1024.0 + fract(uTime * 19.7)) - 0.5) * 0.018;
       col += grain;
 
       // 9. Calibrated Optical Lens Vignette
-      float vig = smoothstep(0.92, 0.32, dist * (1.02 + uNitrous * 0.08));
-      col *= mix(0.74, 1.0, vig);
+      float vig = smoothstep(0.94, 0.34, dist * (1.01 + uNitrous * 0.07));
+      col *= mix(0.76, 1.0, vig);
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }
@@ -679,6 +683,9 @@ export class WeatherAndEffects {
     quality: QualityPreset,
   ): void {
     if (!isSoftwareGl && this.composer && quality !== 'smooth') {
+      if (this.lensPass) {
+        this.lensPass.uniforms.uExposure.value = renderer.toneMappingExposure;
+      }
       this.composer.render();
     } else {
       renderer.render(scene, camera);

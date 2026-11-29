@@ -19,6 +19,7 @@ import {
 import {
   createMaterialTextureLibrary,
   createNightCityEnvironment,
+  createSunsetCityEnvironment,
   type MaterialTextureLibrary,
 } from './textures';
 import type {
@@ -96,7 +97,8 @@ export class MidnightApexEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private envMap: THREE.Texture;
+  private nightEnvMap: THREE.Texture;
+  private sunsetEnvMap: THREE.Texture | null = null;
   private textures: MaterialTextureLibrary;
   private highway: HighwayEnvironment;
   private playerRig: PlayerVehicleRig;
@@ -107,6 +109,7 @@ export class MidnightApexEngine {
   private sim: RaceSimulation;
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
 
   // State & settings
   private cameraMode: CameraMode = 'chase';
@@ -216,7 +219,7 @@ export class MidnightApexEngine {
       this.sound.setMuted(true);
     }
 
-    // 1. Modern HDR WebGLRenderer (capped pixelRatio <= 1.5x Ultra, shadows disabled for locked 60+ FPS)
+    // 1. Modern HDR WebGLRenderer (capped pixelRatio <= 1.5x Ultra, tight GPU-only shadow map)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
@@ -225,7 +228,8 @@ export class MidnightApexEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.25;
     this.renderer.setPixelRatio(this.computeTargetPixelRatio(this.quality));
-    this.renderer.shadowMap.enabled = false;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const initW = Math.max(1, container.clientWidth || window.innerWidth);
     const initH = Math.max(1, container.clientHeight || window.innerHeight);
@@ -236,36 +240,49 @@ export class MidnightApexEngine {
     this.renderer.domElement.setAttribute('data-testid', 'game-canvas');
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene, horizon-matched rain mist FogExp2 & PMREM Night-City HDRI
+    // 2. Scene, horizon-matched rain mist FogExp2 & PMREM HDRI
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x040812);
-    this.scene.fog = new THREE.FogExp2(0x040812, 0.0096);
+    this.scene.fog = new THREE.FogExp2(0x040812, 0.0082);
 
-    this.envMap = createNightCityEnvironment(this.renderer);
-    this.scene.environment = this.envMap;
+    this.nightEnvMap = createNightCityEnvironment(this.renderer);
+    this.scene.environment = this.nightEnvMap;
 
     // 3. Camera
     this.camera = new THREE.PerspectiveCamera(60, initW / initH, 0.15, 520);
     this.camera.position.copy(this._camPos);
 
-    // 4. Strict 4-Light Nocturnal Rig (ZERO real-time shadows, ZERO SpotLights):
-    //    1x HemisphereLight + 1x DirectionalLight + 2x pooled leapfrogging overhead PointLights
+    // 4. Sculpted 3-Point Nocturnal/Sunset Rig + 2x pooled leapfrogging overhead PointLights
     this.hemiLight = new THREE.HemisphereLight(0x5c86c8, 0x1a1510, 1.38);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffbe78, 2.15);
-    this.keyLight.position.set(14, 28, 10);
-    this.keyLight.castShadow = false;
+    this.keyLight = new THREE.DirectionalLight(0xffbe78, 2.2);
+    this.keyLight.position.set(14, 26, 10);
+    this.keyLight.castShadow = !this.isSoftwareGl && this.quality !== 'smooth';
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 68;
+    this.keyLight.shadow.camera.left = -16;
+    this.keyLight.shadow.camera.right = 16;
+    this.keyLight.shadow.camera.top = 18;
+    this.keyLight.shadow.camera.bottom = -16;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.025;
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
+
+    // Cool opposing rim light to carve out specular body lines along car flanks
+    this.rimLight = new THREE.DirectionalLight(0x52b6ff, 0.85);
+    this.rimLight.position.set(-16, 12, -14);
+    this.rimLight.castShadow = false;
+    this.scene.add(this.rimLight);
 
     this.applyQualitySettings(this.quality);
 
-    // 5. Build procedural PBR textures, instanced highway, merged hypercar, pooled traffic & effects
+    // 5. Build procedural PBR textures, instanced highway, sculpted hypercar, pooled traffic & effects
     this.textures = createMaterialTextureLibrary(this.renderer);
     this.highway = new HighwayEnvironment(this.textures);
-    if (this.timeOfDay === 'sunset') {
-      this.highway.setSunset(1);
-    }
+    this.applyTimeOfDayVisuals();
     this.scene.add(this.highway.group);
 
     this.playerRig = buildPlayerHypercar(this.textures, this.carColor, this.sim.selectedCar);
@@ -300,9 +317,9 @@ export class MidnightApexEngine {
     // Snap camera to initial framing and render Frame 0 synchronously so first paint is never black
     const p = this.sim.player;
     if (this.sim.state === 'title') {
-      this._camPos.set(p.x - 1.95, 1.52, 4.75);
-      this._camLook.set(p.x - 1.25, 0.78, -16);
-      this.camFov = 54;
+      this._camPos.set(p.x - 2.45, 1.56, 5.85);
+      this._camLook.set(p.x - 1.15, 0.72, -6.5);
+      this.camFov = 50;
     } else {
       this._camPos.set(p.x * 0.94, 2.08, 5.45);
       this._camLook.set(p.x, 0.95, -24);
@@ -632,26 +649,73 @@ export class MidnightApexEngine {
 
   private applyQualitySettings(preset: QualityPreset): void {
     if (preset === 'ultra') {
-      this.renderer.toneMappingExposure = 1.30;
+      this.renderer.toneMappingExposure = 1.28;
       if (this.hemiLight) this.hemiLight.intensity = 1.38;
-      if (this.keyLight) this.keyLight.intensity = 2.15;
+      if (this.keyLight) {
+        this.keyLight.intensity = 2.2;
+        this.keyLight.castShadow = !this.isSoftwareGl;
+      }
+      if (this.rimLight) this.rimLight.intensity = 0.88;
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.density = 0.0078;
+        this.scene.fog.density = 0.0076;
       }
     } else if (preset === 'high') {
-      this.renderer.toneMappingExposure = 1.35;
-      if (this.hemiLight) this.hemiLight.intensity = 1.18;
-      if (this.keyLight) this.keyLight.intensity = 1.85;
+      this.renderer.toneMappingExposure = 1.32;
+      if (this.hemiLight) this.hemiLight.intensity = 1.22;
+      if (this.keyLight) {
+        this.keyLight.intensity = 1.92;
+        this.keyLight.castShadow = !this.isSoftwareGl;
+      }
+      if (this.rimLight) this.rimLight.intensity = 0.72;
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.density = 0.0088;
+        this.scene.fog.density = 0.0086;
       }
     } else {
       this.renderer.toneMappingExposure = 1.25;
-      if (this.hemiLight) this.hemiLight.intensity = 1.05;
-      if (this.keyLight) this.keyLight.intensity = 1.65;
+      if (this.hemiLight) this.hemiLight.intensity = 1.08;
+      if (this.keyLight) {
+        this.keyLight.intensity = 1.68;
+        this.keyLight.castShadow = false;
+      }
+      if (this.rimLight) this.rimLight.intensity = 0.58;
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.scene.fog.density = 0.0096;
       }
+    }
+  }
+
+  private applyTimeOfDayVisuals(): void {
+    const isSunset = this.timeOfDay === 'sunset';
+    if (isSunset) {
+      if (!this.sunsetEnvMap) {
+        this.sunsetEnvMap = createSunsetCityEnvironment(this.renderer);
+      }
+      this.scene.environment = this.sunsetEnvMap;
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.setHex(0x1f0f1d);
+      }
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(0x2a1424);
+      }
+      this.keyLight.color.setHex(0xff9b52);
+      this.hemiLight.color.setHex(0xffb480);
+      this.hemiLight.groundColor.setHex(0x261420);
+      this.rimLight.color.setHex(0x8bb6ff);
+    } else {
+      this.scene.environment = this.nightEnvMap;
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.setHex(0x040812);
+      }
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(0x040812);
+      }
+      this.keyLight.color.setHex(0xffbe78);
+      this.hemiLight.color.setHex(0x5c86c8);
+      this.hemiLight.groundColor.setHex(0x1a1510);
+      this.rimLight.color.setHex(0x52b6ff);
+    }
+    if (this.highway) {
+      this.highway.setSunset(isSunset ? 1 : 0);
     }
   }
 
@@ -689,7 +753,7 @@ export class MidnightApexEngine {
 
   public setTimeOfDay(tod: TimeOfDay): void {
     this.timeOfDay = tod;
-    this.highway.setSunset(tod === 'sunset' ? 1 : 0);
+    this.applyTimeOfDayVisuals();
     saveSettings({ timeOfDay: tod });
     this.pushHudState(true);
   }
@@ -1131,8 +1195,16 @@ export class MidnightApexEngine {
   private syncPlayerVisuals(simDt: number): void {
     const p = this.sim.player;
     const curve = getHighwayCurvature(this.sim.distanceMeters);
-    this.playerRig.group.position.set(p.x + curve.lateralOffset, 0, p.z);
+    const pWorldX = p.x + curve.lateralOffset;
+    this.playerRig.group.position.set(pWorldX, 0, p.z);
     this.playerRig.group.rotation.y = p.yaw;
+
+    // Keep tight GPU shadow frustum centered around player & nearby traffic
+    if (this.keyLight.castShadow) {
+      this.keyLight.position.set(pWorldX + 12, 24, p.z + 8);
+      this.keyLight.target.position.set(pWorldX, 0, p.z - 6);
+      this.keyLight.target.updateMatrixWorld();
+    }
 
     // Suspension roll & squat on bodyGroup while wheels stay planted flush on tarmac!
     this.playerRig.bodyGroup.rotation.z = p.roll;
@@ -1159,8 +1231,8 @@ export class MidnightApexEngine {
 
     // Dynamic OLED brake light surge when player applies tactical brakes
     this.playerRig.tailLightMat.emissiveIntensity = p.braking
-      ? 7.8
-      : 3.0 + this.sim.overdriveIntensity * 0.8;
+      ? 5.6
+      : 2.1 + this.sim.overdriveIntensity * 0.65;
 
     // Translucent 3D Kinetic Aegis energy shell around Titan Vulcan while shield is intact
     const showShield =
@@ -1282,15 +1354,15 @@ export class MidnightApexEngine {
     const speedNorm = clamp((p.speedKmh - 140) / 230, 0, 1);
 
     if (this.sim.state === 'title') {
-      // Sweeping low cinematic showcase framing the hypercar on the right-center focal region,
-      // leaving calm dark rain-mist space on the lower-left for the bespoke SVG Title Lockup.
-      const sway = Math.sin(this.elapsedTime * 0.38);
-      this._desiredCamPos.set(p.x - 1.95 + sway * 0.45, 1.52 + Math.cos(this.elapsedTime * 0.31) * 0.14, 4.75);
-      this._desiredCamLook.set(p.x - 1.25, 0.78, -16);
+      // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center,
+      // leaving calm dark rain-mist space on the lower-left for the Title Lockup & garage cards.
+      const sway = Math.sin(this.elapsedTime * 0.36);
+      this._desiredCamPos.set(p.x - 2.45 + sway * 0.38, 1.56 + Math.cos(this.elapsedTime * 0.31) * 0.12, 5.85);
+      this._desiredCamLook.set(p.x - 1.15, 0.72, -6.5);
       this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-4.5 * dt));
       this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-4.5 * dt));
-      this.camFov = damp(this.camFov, 54, 4, dt);
-      this.camRoll = damp(this.camRoll, 0.012 * sway, 4, dt);
+      this.camFov = damp(this.camFov, 50, 4, dt);
+      this.camRoll = damp(this.camRoll, 0.01 * sway, 4, dt);
     } else {
       // Active driving cameras: Tight Chase, Rain-Streaked Hood, or Low Bumper
       const curve = getHighwayCurvature(this.sim.distanceMeters);
@@ -1383,7 +1455,8 @@ export class MidnightApexEngine {
     this.trafficFactory.dispose();
     this.highway.dispose();
     this.textures.dispose();
-    this.envMap.dispose();
+    this.nightEnvMap.dispose();
+    this.sunsetEnvMap?.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }

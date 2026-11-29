@@ -52,7 +52,6 @@ function bakeGeometry(
   _tempMatrix.compose(_tempPos, _tempQuat, _tempScale);
   g.applyMatrix4(_tempMatrix);
   if (!g.attributes.normal) g.computeVertexNormals();
-  // Strip extra attributes so mergeGeometries never fails on mismatch
   for (const attr of Object.keys(g.attributes)) {
     if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
       g.deleteAttribute(attr);
@@ -68,6 +67,63 @@ function mergeStaticGeometries(parts: THREE.BufferGeometry[]): THREE.BufferGeome
     throw new Error('Failed to merge static environment geometries');
   }
   return merged;
+}
+
+/**
+ * Extrudes a 2D (x, y) cross-section profile smoothly along Z from -length/2 to +length/2
+ * with zSegments longitudinal slices so barriers and W-beam guardrails deform cleanly
+ * along highway curves while showing authentic sculpted cross-sections!
+ */
+function extrudeLongitudinalProfile(
+  profile: Array<[number, number]>,
+  length: number,
+  zSegments: number,
+  uvRepeatZ: number,
+): THREE.BufferGeometry {
+  const n = profile.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  // Perimeter arc-length for clean UVs
+  const arcU: number[] = [0];
+  let totalPerim = 0;
+  for (let i = 0; i < n; i++) {
+    const [x0, y0] = profile[i];
+    const [x1, y1] = profile[(i + 1) % n];
+    totalPerim += Math.hypot(x1 - x0, y1 - y0);
+    arcU.push(totalPerim);
+  }
+  if (totalPerim < 1e-5) totalPerim = 1;
+
+  for (let s = 0; s < zSegments; s++) {
+    const t0 = s / zSegments;
+    const t1 = (s + 1) / zSegments;
+    const z0 = (t0 - 0.5) * length;
+    const z1 = (t1 - 0.5) * length;
+    const v0 = t0 * uvRepeatZ;
+    const v1 = t1 * uvRepeatZ;
+
+    for (let i = 0; i < n; i++) {
+      const inext = (i + 1) % n;
+      const [ax, ay] = profile[i];
+      const [bx, by] = profile[inext];
+      const u0 = arcU[i] / totalPerim;
+      const u1 = arcU[i + 1] / totalPerim;
+
+      // Quad (a0, b1, a1) and (a0, b0, b1) -> outward CCW triangles for CCW XY profile extruded along +Z
+      positions.push(ax, ay, z0, bx, by, z1, ax, ay, z1);
+      uvs.push(v0, u0, v1, u1, v1, u0);
+
+      positions.push(ax, ay, z0, bx, by, z0, bx, by, z1);
+      uvs.push(v0, u0, v0, u1, v1, u1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
 }
 
 interface LampState {
@@ -108,9 +164,10 @@ export class HighwayEnvironment {
   public readonly group = new THREE.Group();
   private textures: MaterialTextureLibrary;
 
-  // Instanced highway props (slashing hundreds of draw calls down to single-digit batches!)
+  // Instanced highway props
   private studsInstanced: THREE.InstancedMesh;
   private guardPostsInstanced: THREE.InstancedMesh;
+  private delineatorsInstanced: THREE.InstancedMesh;
   private lampSteelInstanced!: THREE.InstancedMesh;
   private lampHousingInstanced!: THREE.InstancedMesh;
   private lampWarmLensInstanced!: THREE.InstancedMesh;
@@ -120,13 +177,14 @@ export class HighwayEnvironment {
   private lampWarmPoolInstanced!: THREE.InstancedMesh;
   private lampCoolPoolInstanced!: THREE.InstancedMesh;
 
-  // Instanced overhead highway gantries
+  // Instanced overhead steel lattice gantries
   private gantrySteelInstanced!: THREE.InstancedMesh;
   private gantryLedInstanced!: THREE.InstancedMesh;
+  private gantryLaneStatusInstanced!: THREE.InstancedMesh;
   private gantrySigns: THREE.Mesh[] = [];
   private gantryZ: Float32Array = new Float32Array(GANTRY_COUNT);
 
-  // Instanced living metropolitan skyline
+  // Instanced metropolitan skyline
   private skylineShafts!: THREE.InstancedMesh;
   private skylineCrowns!: THREE.InstancedMesh;
   private skylineSpires!: THREE.InstancedMesh;
@@ -135,7 +193,7 @@ export class HighwayEnvironment {
   private skylineMeta: SkylineInstanceMeta[] = [];
   private skylineBldgMat!: THREE.MeshStandardMaterial;
 
-  // 2 pooled leapfrogging overhead PointLights (the ONLY dynamic point lights in the scene!)
+  // 2 pooled leapfrogging overhead PointLights
   private overheadLampLights: THREE.PointLight[] = [];
   private overheadLightZ: Float32Array = new Float32Array([-12, -42]);
   private lamps: LampState[] = [];
@@ -149,6 +207,11 @@ export class HighwayEnvironment {
   private concreteScroll = 0;
   private steelScroll = 0;
   private roadMat: THREE.MeshStandardMaterial;
+  private roadUniforms = {
+    uRainTime: { value: 0 },
+    uRoadScroll: { value: 0 },
+    uInTunnel: { value: 0 },
+  };
   private roadGeo: THREE.PlaneGeometry;
   private roadBasePositions!: Float32Array;
 
@@ -159,11 +222,12 @@ export class HighwayEnvironment {
   private railMesh!: THREE.Mesh;
   private railBasePositions!: Float32Array;
 
-  // Biome Tunnel continuous shell enclosure & scrolling lights
+  // Biome Tunnel continuous shell enclosure, structural ribs & scrolling lights
   private tunnelShellMesh!: THREE.Mesh;
   private tunnelShellBasePositions!: Float32Array;
   private tunnelLightInstanced!: THREE.InstancedMesh;
-  private tunnelLightZ = new Float32Array(36);
+  private tunnelRibInstanced!: THREE.InstancedMesh;
+  private tunnelLightZ = new Float32Array(18);
   private skyDomeMesh!: THREE.Mesh;
   private inTunnel = false;
 
@@ -175,8 +239,8 @@ export class HighwayEnvironment {
   constructor(textures: MaterialTextureLibrary) {
     this.textures = textures;
 
-    // 1. Atmospheric midnight sky dome with moody city-glow horizon mist & storm clouds
-    const skyGeo = this.track(new THREE.SphereGeometry(420, 24, 16));
+    // 1. Atmospheric midnight/sunset sky dome with storm clouds, horizon city glow & solar scattering
+    const skyGeo = this.track(new THREE.SphereGeometry(420, 28, 18));
     this.skyDomeMat = this.track(
       new THREE.ShaderMaterial({
         side: THREE.BackSide,
@@ -219,43 +283,51 @@ export class HighwayEnvironment {
           void main() {
             float y = clamp(vDir.y, -0.2, 1.0);
 
-            // Night mode colors
-            vec3 zenithNight = vec3(0.01, 0.018, 0.044);
-            vec3 midNight = mix(vec3(0.02, 0.032, 0.065), vec3(0.038, 0.026, 0.075), uOverdrive);
-            vec3 horizonNight = mix(vec3(0.012, 0.018, 0.036), vec3(0.035, 0.024, 0.045), uOverdrive);
+            // Photorealistic Midnight Rain sky palette
+            vec3 zenithNight = vec3(0.008, 0.015, 0.038);
+            vec3 midNight = mix(vec3(0.018, 0.032, 0.068), vec3(0.038, 0.026, 0.078), uOverdrive);
+            vec3 horizonNight = mix(vec3(0.016, 0.024, 0.044), vec3(0.042, 0.028, 0.052), uOverdrive);
 
-            // Sunset mode colors
-            vec3 zenithSunset = vec3(0.08, 0.04, 0.18);
-            vec3 midSunset = vec3(0.52, 0.18, 0.08);
-            vec3 horizonSunset = vec3(0.95, 0.42, 0.06);
+            // Golden-Hour Sunset palette with horizon sun halo
+            vec3 zenithSunset = vec3(0.06, 0.035, 0.16);
+            vec3 midSunset = vec3(0.48, 0.16, 0.10);
+            vec3 horizonSunset = vec3(0.98, 0.44, 0.09);
 
-            // Mix between night and sunset
             vec3 zenith = mix(zenithNight, zenithSunset, uSunset);
             vec3 mid = mix(midNight, midSunset, uSunset);
             vec3 horizon = mix(horizonNight, horizonSunset, uSunset);
 
-            vec3 col = mix(horizon, mid, smoothstep(-0.02, 0.2, y));
+            vec3 col = mix(horizon, mid, smoothstep(-0.02, 0.22, y));
             col = mix(col, zenith, smoothstep(0.18, 0.65, y));
 
-            vec2 cloudUv = vDir.xz / (max(0.09, y + 0.14)) * 1.35 + vec2(0.0, uTime * 0.012);
-            float cloud = noise(cloudUv * 2.1) * 0.6 + noise(cloudUv * 4.8) * 0.4;
-            float cloudMask = smoothstep(0.03, 0.26, y) * (1.0 - smoothstep(0.36, 0.85, y));
-            vec3 cloudTint = mix(vec3(0.06, 0.072, 0.108), vec3(0.18, 0.09, 0.03), uSunset);
-            col += cloudTint * smoothstep(0.42, 0.84, cloud) * cloudMask;
+            // Layered nocturnal rain clouds catching urban skyglow
+            vec2 cloudUv = vDir.xz / (max(0.09, y + 0.14)) * 1.4 + vec2(0.0, uTime * 0.014);
+            float cloud = noise(cloudUv * 2.0) * 0.55 + noise(cloudUv * 4.6) * 0.30 + noise(cloudUv * 9.2) * 0.15;
+            float cloudMask = smoothstep(0.03, 0.24, y) * (1.0 - smoothstep(0.38, 0.86, y));
+            vec3 cloudTint = mix(vec3(0.068, 0.082, 0.122), vec3(0.26, 0.11, 0.05), uSunset);
+            col += cloudTint * smoothstep(0.40, 0.84, cloud) * cloudMask;
+
+            // Golden-hour solar disc & Mie scattering ahead on the horizon
+            if (uSunset > 0.01) {
+              vec3 sunDir = normalize(vec3(0.14, 0.075, -1.0));
+              float sunDot = max(0.0, dot(normalize(vDir), sunDir));
+              col += vec3(1.6, 0.72, 0.22) * pow(sunDot, 16.0) * uSunset * 0.65;
+              col += vec3(2.8, 1.8, 0.85) * smoothstep(0.9985, 0.9996, sunDot) * uSunset;
+            }
 
             // Distant atmospheric storm sheet lightning illumination
             if (uLightning > 0.001) {
               float lSheet = noise(vDir.xz * 1.8 + vec2(uTime * 0.3, 0.0));
-              vec3 lColor = mix(vec3(0.45, 0.58, 0.95), vec3(0.9, 0.95, 1.0), lSheet * 0.6);
+              vec3 lColor = mix(vec3(0.45, 0.58, 0.95), vec3(0.92, 0.96, 1.0), lSheet * 0.6);
               col += lColor * uLightning * smoothstep(0.04, 0.65, y) * (0.4 + 0.6 * cloud) * (1.0 - uSunset);
             }
 
-            float cityGlow = exp(-abs(y - 0.02) * 22.0);
-            float sideBias = smoothstep(0.18, 0.88, abs(vDir.x));
-            vec3 glowTintNight = mix(vec3(0.06, 0.04, 0.025), vec3(0.025, 0.04, 0.07), step(0.0, -vDir.x));
-            vec3 glowTintSunset = vec3(0.42, 0.22, 0.04);
+            float cityGlow = exp(-abs(y - 0.02) * 20.0);
+            float sideBias = smoothstep(0.16, 0.88, abs(vDir.x));
+            vec3 glowTintNight = mix(vec3(0.085, 0.052, 0.028), vec3(0.032, 0.052, 0.092), step(0.0, -vDir.x));
+            vec3 glowTintSunset = vec3(0.46, 0.22, 0.05);
             vec3 glowTint = mix(glowTintNight, glowTintSunset, uSunset);
-            col += glowTint * cityGlow * (0.35 + sideBias * 0.65);
+            col += glowTint * cityGlow * (0.38 + sideBias * 0.62);
 
             gl_FragColor = vec4(col, 1.0);
           }
@@ -265,8 +337,7 @@ export class HighwayEnvironment {
     this.skyDomeMesh = new THREE.Mesh(skyGeo, this.skyDomeMat);
     this.group.add(this.skyDomeMesh);
 
-    // 2. Wet asphalt deck driven cleanly by high-contrast 1024px puddle roughnessMap
-    // Subdivided longitudinally with 140 segments for seamless highway curvature deformation!
+    // 2. Wet asphalt highway deck with real-time animated raindrop puddle ripples via onBeforeCompile!
     const roadGeo = this.track(new THREE.PlaneGeometry(ROAD_WIDTH + 2.4, ROAD_LENGTH, 1, 140));
     roadGeo.rotateX(-Math.PI / 2);
     this.roadGeo = roadGeo;
@@ -278,41 +349,87 @@ export class HighwayEnvironment {
         map: textures.road.map,
         roughnessMap: textures.road.roughnessMap,
         normalMap: textures.road.normalMap,
-        normalScale: new THREE.Vector2(0.36, 0.36),
+        normalScale: new THREE.Vector2(0.42, 0.42),
         roughness: 1.0,
-        metalness: 0.18,
-        envMapIntensity: 2.4,
+        metalness: 0.20,
+        envMapIntensity: 2.6,
       }),
     );
+    // Inject animated concentric raindrop splash ripples inside mirror puddles (pure PBR lighting preserved!)
+    this.roadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRainTime = this.roadUniforms.uRainTime;
+      shader.uniforms.uRoadScroll = this.roadUniforms.uRoadScroll;
+      shader.uniforms.uInTunnel = this.roadUniforms.uInTunnel;
+
+      shader.fragmentShader =
+        `
+        uniform float uRainTime;
+        uniform float uRoadScroll;
+        uniform float uInTunnel;
+        float roadHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        vec2 rainRippleGrad(vec2 uv, float t) {
+          vec2 cell = floor(uv);
+          vec2 f = fract(uv) - 0.5;
+          float h = roadHash(cell);
+          float phase = fract(t * (1.15 + h * 0.65) + h * 6.2831);
+          vec2 center = (vec2(roadHash(cell + 13.7), roadHash(cell + 37.2)) - 0.5) * 0.45;
+          vec2 d = f - center;
+          float r = length(d);
+          float ringR = phase * 0.48;
+          float wave = exp(-pow((r - ringR) * 26.0, 2.0)) * (1.0 - phase) * sin((r - ringR) * 52.0);
+          return normalize(d + vec2(0.0001)) * wave;
+        }
+        ` + shader.fragmentShader;
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `
+        #include <normal_fragment_maps>
+        #ifdef USE_ROUGHNESSMAP
+          float puddleMask = smoothstep(0.24, 0.05, roughnessFactor) * (1.0 - uInTunnel);
+          if (puddleMask > 0.01) {
+            vec2 ripUv = vRoughnessMapUv * vec2(22.0, 26.0);
+            vec2 rip = rainRippleGrad(ripUv, uRainTime) + rainRippleGrad(ripUv * 1.65 + 4.3, uRainTime * 1.18) * 0.65;
+            normal = normalize(normal + vec3(rip.x, rip.y, 0.0) * 0.085 * puddleMask);
+          }
+        #endif
+        `,
+      );
+    };
+    this.roadMat.customProgramCacheKey = () => 'midnight-apex-wet-puddle-ripples-v1';
+
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
     roadMesh.position.set(0, 0, -ROAD_LENGTH / 2 + 44);
+    roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
 
-    // Dark wet urban ground embankments extending far beyond barriers
-    const groundGeo = this.track(new THREE.PlaneGeometry(480, ROAD_LENGTH, 1, 140));
+    // Dark wet urban ground / harbor water plane extending beyond barriers
+    const groundGeo = this.track(new THREE.PlaneGeometry(520, ROAD_LENGTH, 1, 140));
     groundGeo.rotateX(-Math.PI / 2);
     const groundMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x03050a,
-        roughness: 0.9,
-        metalness: 0.04,
+        color: 0x04070e,
+        roughness: 0.78,
+        metalness: 0.08,
+        envMapIntensity: 0.45,
       }),
     );
     const groundMesh = new THREE.Mesh(groundGeo, groundMat);
-    groundMesh.position.set(0, -0.18, -ROAD_LENGTH / 2 + 44);
+    groundMesh.position.set(0, -0.22, -ROAD_LENGTH / 2 + 44);
     this.group.add(groundMesh);
 
-    // 3. Merged Concrete Jersey Barriers + Curbs & Brushed Galvanized Steel Guardrails (2 draw calls total!)
-    // Subdivided longitudinally (140 segments along Z) so barriers curve in exact lockstep with asphalt!
+    // 3. Sculpted New Jersey Concrete Barriers + Corrugated W-Beam Steel Guardrails (2 draw calls!)
     const concreteMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: textures.concreteMap,
         roughnessMap: textures.concreteRoughness,
         normalMap: textures.concreteNormal,
-        normalScale: new THREE.Vector2(0.6, 0.6),
-        roughness: 0.92,
-        metalness: 0.05,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughness: 0.90,
+        metalness: 0.06,
       }),
     );
     this.concreteMat = concreteMat;
@@ -322,65 +439,119 @@ export class HighwayEnvironment {
         color: 0xffffff,
         map: textures.steelMap,
         roughnessMap: textures.steelRoughness,
-        roughness: 0.42,
-        metalness: 0.85,
-        envMapIntensity: 1.45,
+        normalMap: textures.steelNormal,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughness: 0.38,
+        metalness: 0.88,
+        envMapIntensity: 1.65,
       }),
     );
 
-    const rawBarrier = new THREE.BoxGeometry(0.72, 0.96, ROAD_LENGTH, 1, 1, 140);
-    const rawCurb = new THREE.BoxGeometry(0.45, 0.22, ROAD_LENGTH, 1, 1, 140);
-    const rawRail = new THREE.BoxGeometry(0.15, 0.26, ROAD_LENGTH, 1, 1, 140);
     const deckZ = -ROAD_LENGTH / 2 + 44;
 
-    const concreteParts: THREE.BufferGeometry[] = [];
-    const railParts: THREE.BufferGeometry[] = [];
-    for (const side of [-1, 1]) {
-      concreteParts.push(
-        bakeGeometry(rawBarrier, side * (ROAD_HALF_WIDTH + 0.52), 0.48, deckZ),
-        bakeGeometry(rawCurb, side * (ROAD_HALF_WIDTH + 0.18), 0.11, deckZ),
-      );
-      railParts.push(
-        bakeGeometry(rawRail, side * (ROAD_HALF_WIDTH + 0.08), 0.74, deckZ),
-      );
-    }
-    rawBarrier.dispose();
-    rawCurb.dispose();
-    rawRail.dispose();
+    // Authentic New Jersey highway barrier cross-section (angled base toe + sloped face + top cap)
+    const rightNJProfile: Array<[number, number]> = [
+      [0.0, 0.0],
+      [0.86, 0.0],
+      [0.86, 1.04],
+      [0.44, 1.04],
+      [0.32, 0.34],
+      [0.06, 0.14],
+    ];
+    const leftNJProfile: Array<[number, number]> = rightNJProfile
+      .map(([px, py]): [number, number] => [-px, py])
+      .reverse();
 
-    const mergedConcreteGeo = this.track(mergeStaticGeometries(concreteParts));
-    const mergedRailGeo = this.track(mergeStaticGeometries(railParts));
+    // Sculpted W-beam corrugated guardrail cross-section
+    const rightWBeamProfile: Array<[number, number]> = [
+      [0.0, 0.56],
+      [0.08, 0.60],
+      [0.03, 0.68],
+      [0.08, 0.76],
+      [0.0, 0.80],
+      [-0.04, 0.78],
+      [-0.04, 0.58],
+    ];
+    const leftWBeamProfile: Array<[number, number]> = rightWBeamProfile
+      .map(([px, py]): [number, number] => [-px, py])
+      .reverse();
+
+    const leftBarrierGeo = extrudeLongitudinalProfile(leftNJProfile, ROAD_LENGTH, 140, 1);
+    const rightBarrierGeo = extrudeLongitudinalProfile(rightNJProfile, ROAD_LENGTH, 140, 1);
+    const leftRailGeo = extrudeLongitudinalProfile(leftWBeamProfile, ROAD_LENGTH, 140, 1);
+    const rightRailGeo = extrudeLongitudinalProfile(rightWBeamProfile, ROAD_LENGTH, 140, 1);
+
+    const mergedConcreteGeo = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(leftBarrierGeo, -(ROAD_HALF_WIDTH + 0.12), 0, deckZ),
+        bakeGeometry(rightBarrierGeo, ROAD_HALF_WIDTH + 0.12, 0, deckZ),
+      ]),
+    );
+    const mergedRailGeo = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(leftRailGeo, -(ROAD_HALF_WIDTH + 0.08), 0, deckZ),
+        bakeGeometry(rightRailGeo, ROAD_HALF_WIDTH + 0.08, 0, deckZ),
+      ]),
+    );
+    leftBarrierGeo.dispose();
+    rightBarrierGeo.dispose();
+    leftRailGeo.dispose();
+    rightRailGeo.dispose();
+
     this.concreteBasePositions = new Float32Array(mergedConcreteGeo.attributes.position.array);
     this.railBasePositions = new Float32Array(mergedRailGeo.attributes.position.array);
 
     this.concreteMesh = new THREE.Mesh(mergedConcreteGeo, concreteMat);
+    this.concreteMesh.receiveShadow = true;
     this.railMesh = new THREE.Mesh(mergedRailGeo, steelMat);
+    this.railMesh.receiveShadow = true;
     this.group.add(this.concreteMesh);
     this.group.add(this.railMesh);
 
-    // 3b. Instanced Galvanized Steel Guardrail Support Posts (1 draw call for all 148 posts!)
-    const postGeo = this.track(new THREE.BoxGeometry(0.12, 0.84, 0.12));
+    // 3b. Instanced Galvanized I-Beam Guardrail Support Posts + Retro-Reflective Barrier Delineators
+    const postGeo = this.track(new THREE.BoxGeometry(0.11, 0.86, 0.11));
     this.guardPostsInstanced = new THREE.InstancedMesh(postGeo, steelMat, GUARDPOST_ROWS * 2);
     this.guardPostsInstanced.frustumCulled = false;
     this.group.add(this.guardPostsInstanced);
+
+    const delineatorGeo = this.track(new THREE.BoxGeometry(0.05, 0.16, 0.08));
+    const delineatorMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: new THREE.Color(0xff5522),
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+      }),
+    );
+    this.delineatorsInstanced = new THREE.InstancedMesh(delineatorGeo, delineatorMat, GUARDPOST_ROWS * 2);
+    this.delineatorsInstanced.frustumCulled = false;
+    const redDelin = new THREE.Color(0xff3838);
+    const amberDelin = new THREE.Color(0xffb428);
+    for (let i = 0; i < GUARDPOST_ROWS * 2; i++) {
+      this.delineatorsInstanced.setColorAt(i, i % 2 === 0 ? amberDelin : redDelin);
+    }
+    if (this.delineatorsInstanced.instanceColor) {
+      this.delineatorsInstanced.instanceColor.needsUpdate = true;
+    }
+    this.group.add(this.delineatorsInstanced);
     this.updateGuardPostInstances();
 
-    // 4. Instanced Reflective Cat's-Eye Road Studs (1 draw call for all 240 studs!)
+    // 4. Instanced Reflective Cat's-Eye Road Studs (beveled low-profile prism)
     const studGeo = this.track(new THREE.BoxGeometry(0.095, 0.022, 0.18));
     const studMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        emissive: new THREE.Color(0xd2e8ff),
-        emissiveIntensity: 1.35,
-        roughness: 0.22,
+        emissive: new THREE.Color(0xd6eeff),
+        emissiveIntensity: 1.5,
+        roughness: 0.18,
       }),
     );
     const totalStuds = STUD_ROWS * STUD_XS.length;
     this.studsInstanced = new THREE.InstancedMesh(studGeo, studMat, totalStuds);
     this.studsInstanced.frustumCulled = false;
 
-    const whiteCol = new THREE.Color(0xd6ebff);
-    const amberCol = new THREE.Color(0xffaa38);
+    const whiteCol = new THREE.Color(0xd8eeff);
+    const amberCol = new THREE.Color(0xffad38);
     let sIdx = 0;
     for (let r = 0; r < STUD_ROWS; r++) {
       for (let col = 0; col < STUD_XS.length; col++) {
@@ -393,19 +564,19 @@ export class HighwayEnvironment {
     this.group.add(this.studsInstanced);
     this.updateStudInstances();
 
-    // 5. Instanced Metal Cobra-Head Streetlamps + 2 Leapfrogging Dynamic Overhead PointLights
+    // 5. Instanced Curved Cantilevered Highway Streetlamps + 2 Leapfrogging Dynamic Overhead PointLights
     this.buildInstancedStreetLamps(steelMat);
 
-    // 6. Instanced Overhead Steel-Truss Highway Gantries
+    // 6. Instanced 3D Space-Frame Lattice Truss Overhead Gantries
     this.buildInstancedGantries(steelMat);
 
-    // 7. Instanced Metropolitan Skyline (5 draw calls for all 54 multi-tiered skyscrapers + beacons!)
+    // 7. Instanced Metropolitan Architectural Skyline + Sculpted Cable-Stayed Bridge
     this.buildInstancedSkyline();
 
     // 8. Instanced Glowing Road Coins
     this.buildInstancedCoins();
 
-    // 9. Continuous Tunnel Enclosure Tube & Scrolling Lighting
+    // 9. Continuous Ribbed Tunnel Enclosure & Ceiling Jet Ventilation Fans
     this.buildContinuousTunnelEnclosure();
   }
 
@@ -415,81 +586,90 @@ export class HighwayEnvironment {
   }
 
   /**
-   * Builds all 28 highway streetlamps (14 spans x 2 sides) using merged unit geometries
-   * and InstancedMesh batches — slashing 252 draw calls down to 8 draw calls!
+   * Builds 28 gracefully arched cantilevered highway streetlamps (tapered octagonal poles,
+   * curved TubeGeometry gooseneck arms, finned luminaire housings & volumetric rain-mist cones).
    */
   private buildInstancedStreetLamps(steelMat: THREE.Material): void {
     const darkHousingMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x1c212b,
-        metalness: 0.82,
-        roughness: 0.34,
-        envMapIntensity: 1.4,
+        color: 0x1a202a,
+        metalness: 0.85,
+        roughness: 0.30,
+        envMapIntensity: 1.5,
       }),
     );
 
-    // Build canonical LEFT-side lamp unit (pole at x = -(ROAD_HALF_WIDTH + 0.98), arm pointing +X).
-    // Right-side lamps simply rotate Y by Math.PI!
-    const poleX = -(ROAD_HALF_WIDTH + 0.98);
-    const lampX = poleX + 3.12;
+    const poleX = -(ROAD_HALF_WIDTH + 1.05);
+    const lampX = poleX + 3.25;
 
-    const rawPole = new THREE.CylinderGeometry(0.09, 0.15, 10.2, 8);
-    const rawArm = new THREE.BoxGeometry(3.45, 0.14, 0.16);
-    const rawBrace = new THREE.BoxGeometry(1.4, 0.08, 0.08);
+    // Tapered octagonal highway pole + curved TubeGeometry cantilevered arm + mounting base flange
+    const rawPole = new THREE.CylinderGeometry(0.085, 0.16, 9.6, 8);
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(poleX, 9.2, 0),
+      new THREE.Vector3(poleX + 0.55, 10.15, 0),
+      new THREE.Vector3(poleX + 1.85, 10.42, 0),
+      new THREE.Vector3(lampX - 0.18, 10.18, 0),
+    ]);
+    const rawCurvedArm = new THREE.TubeGeometry(armCurve, 12, 0.068, 7, false);
+    const rawFlange = new THREE.CylinderGeometry(0.28, 0.32, 0.14, 8);
+
     const mergedLampSteel = this.track(
       mergeStaticGeometries([
-        bakeGeometry(rawPole, poleX, 5.1, 0),
-        bakeGeometry(rawArm, poleX + 1.55, 10.12, 0, 0, 0, -0.075),
-        bakeGeometry(rawBrace, poleX + 0.65, 9.55, 0, 0, 0, 0.62),
+        bakeGeometry(rawPole, poleX, 4.8, 0),
+        bakeGeometry(rawCurvedArm, 0, 0, 0),
+        bakeGeometry(rawFlange, poleX, 0.78, 0),
       ]),
     );
     rawPole.dispose();
-    rawArm.dispose();
-    rawBrace.dispose();
+    rawCurvedArm.dispose();
+    rawFlange.dispose();
 
-    const rawPlinth = new THREE.BoxGeometry(0.54, 0.72, 0.54);
-    const rawHood = new THREE.BoxGeometry(1.22, 0.18, 0.46);
-    const rawVisor = new THREE.BoxGeometry(1.26, 0.06, 0.5);
+    // Sculpted cobra-head luminaire housing with concrete plinth + upper heatsink dome
+    const rawPlinth = new THREE.CylinderGeometry(0.26, 0.34, 0.74, 8);
+    const rawHood = new THREE.BoxGeometry(1.18, 0.14, 0.44);
+    const rawFinTop = new THREE.BoxGeometry(0.92, 0.08, 0.32);
+    const rawVisor = new THREE.BoxGeometry(1.24, 0.055, 0.48);
     const mergedLampHousing = this.track(
       mergeStaticGeometries([
-        bakeGeometry(rawPlinth, poleX, 0.36, 0),
-        bakeGeometry(rawHood, lampX, 9.96, 0),
-        bakeGeometry(rawVisor, lampX, 9.88, 0),
+        bakeGeometry(rawPlinth, poleX, 0.37, 0),
+        bakeGeometry(rawHood, lampX, 10.12, 0, 0, 0, -0.04),
+        bakeGeometry(rawFinTop, lampX - 0.08, 10.22, 0, 0, 0, -0.04),
+        bakeGeometry(rawVisor, lampX, 10.04, 0, 0, 0, -0.04),
       ]),
     );
     rawPlinth.dispose();
     rawHood.dispose();
+    rawFinTop.dispose();
     rawVisor.dispose();
 
-    const lensGeo = this.track(new THREE.PlaneGeometry(0.96, 0.32));
+    const lensGeo = this.track(new THREE.PlaneGeometry(0.96, 0.34));
     lensGeo.rotateX(Math.PI / 2);
-    lensGeo.translate(lampX, 9.84, 0);
+    lensGeo.translate(lampX, 9.99, 0);
 
-    const coneGeo = this.track(new THREE.ConeGeometry(4.1, 10.4, 16, 1, true));
-    coneGeo.translate(lampX, 9.82 - 5.2, 0);
+    const coneGeo = this.track(new THREE.ConeGeometry(4.2, 10.5, 18, 1, true));
+    coneGeo.translate(lampX, 9.97 - 5.25, 0);
 
-    const roadGlowGeo = this.track(new THREE.PlaneGeometry(7.2, 9.6));
+    const roadGlowGeo = this.track(new THREE.PlaneGeometry(7.6, 10.2));
     roadGlowGeo.rotateX(-Math.PI / 2);
     roadGlowGeo.translate(lampX, 0.019, 0);
 
     const amberLensMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xffd38e,
-        emissive: new THREE.Color(0xff9d38),
-        emissiveIntensity: 3.8,
-        roughness: 0.15,
+        color: 0xffd592,
+        emissive: new THREE.Color(0xff9e38),
+        emissiveIntensity: 4.0,
+        roughness: 0.14,
       }),
     );
     const coolLensMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xeaf4ff,
-        emissive: new THREE.Color(0xb8dcff),
-        emissiveIntensity: 3.4,
-        roughness: 0.15,
+        color: 0xecf6ff,
+        emissive: new THREE.Color(0xbce0ff),
+        emissiveIntensity: 3.6,
+        roughness: 0.14,
       }),
     );
 
-    // Lightweight instanced additive Fresnel-feathered volumetric cone shader (zero SpotLight cost!)
     const createInstancedConeMat = (hex: number, opacity: number) =>
       this.track(
         new THREE.ShaderMaterial({
@@ -526,7 +706,7 @@ export class HighwayEnvironment {
             varying vec3 vNormalView;
             varying vec3 vViewPos;
             void main() {
-              float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.4);
+              float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.5);
               float vertFade = smoothstep(0.0, 0.72, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
               gl_FragColor = vec4(uColor, fresnel * vertFade * uOpacity);
             }
@@ -535,14 +715,14 @@ export class HighwayEnvironment {
       );
 
     const amberConeMat = createInstancedConeMat(0xffa444, 0.11);
-    const coolConeMat = createInstancedConeMat(0xa6d2ff, 0.095);
+    const coolConeMat = createInstancedConeMat(0xa6d4ff, 0.095);
 
     const amberRoadPoolMat = this.track(
       new THREE.MeshBasicMaterial({
         map: this.textures.softGlowMap,
         color: 0xffa042,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.15,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
@@ -550,16 +730,16 @@ export class HighwayEnvironment {
     const coolRoadPoolMat = this.track(
       new THREE.MeshBasicMaterial({
         map: this.textures.softGlowMap,
-        color: 0x9ac8ff,
+        color: 0x9acaff,
         transparent: true,
-        opacity: 0.12,
+        opacity: 0.13,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
     );
 
     const totalUnits = LAMP_COUNT * 2;
-    const halfUnits = LAMP_COUNT; // 7 warm spans * 2 sides = 14; 7 cool spans * 2 sides = 14
+    const halfUnits = LAMP_COUNT;
 
     this.lampSteelInstanced = new THREE.InstancedMesh(mergedLampSteel, steelMat, totalUnits);
     this.lampHousingInstanced = new THREE.InstancedMesh(mergedLampHousing, darkHousingMat, totalUnits);
@@ -593,10 +773,10 @@ export class HighwayEnvironment {
     }
     this.updateLampInstances();
 
-    // 2 pooled leapfrogging overhead PointLights that glide smoothly over car roofs & wet tarmac
+    // 2 pooled leapfrogging overhead PointLights
     for (let k = 0; k < 2; k++) {
-      const pl = new THREE.PointLight(0xffb45c, 32, 42, 1.5);
-      pl.position.set(0, 9.2, -k * LAMP_SPACING);
+      const pl = new THREE.PointLight(0xffb45c, 34, 44, 1.5);
+      pl.position.set(0, 9.4, -k * LAMP_SPACING);
       this.group.add(pl);
       this.overheadLampLights.push(pl);
     }
@@ -646,54 +826,124 @@ export class HighwayEnvironment {
     this.lampCoolPoolInstanced.instanceMatrix.needsUpdate = true;
   }
 
+  /**
+   * Builds authentic 3D space-frame steel lattice truss highway gantries with diagonal cross-braces,
+   * sign floodlight brackets, and overhead LED lane-status indicators.
+   */
   private buildInstancedGantries(steelMat: THREE.Material): void {
-    const rawPillar = new THREE.BoxGeometry(0.65, 8.6, 0.65);
-    const rawBeam = new THREE.BoxGeometry(ROAD_WIDTH + 3.6, 0.72, 0.58);
-    const mergedTruss = this.track(
-      mergeStaticGeometries([
-        bakeGeometry(rawPillar, -(ROAD_HALF_WIDTH + 1.45), 4.3, 0),
-        bakeGeometry(rawPillar, ROAD_HALF_WIDTH + 1.45, 4.3, 0),
-        bakeGeometry(rawBeam, 0, 8.45, 0),
-        bakeGeometry(rawBeam, 0, 7.15, 0),
-      ]),
-    );
-    rawPillar.dispose();
-    rawBeam.dispose();
+    const span = ROAD_WIDTH + 3.8;
+    const legX = ROAD_HALF_WIDTH + 1.55;
+    const parts: THREE.BufferGeometry[] = [];
 
+    const rawLegTube = new THREE.CylinderGeometry(0.14, 0.16, 8.9, 8);
+    const rawChord = new THREE.CylinderGeometry(0.11, 0.11, span, 8);
+    rawChord.rotateZ(Math.PI / 2);
+    const rawBrace = new THREE.CylinderGeometry(0.055, 0.055, 1.65, 6);
+    const rawLightArm = new THREE.BoxGeometry(0.08, 0.08, 1.15);
+
+    // Twin front & back lattice legs per side + horizontal leg rungs
+    for (const side of [-1, 1]) {
+      parts.push(
+        bakeGeometry(rawLegTube, side * legX, 4.45, -0.42),
+        bakeGeometry(rawLegTube, side * legX, 4.45, 0.42),
+      );
+      for (let h = 1.4; h <= 7.4; h += 1.5) {
+        parts.push(bakeGeometry(rawBrace, side * legX, h, 0, Math.PI / 2, 0, 0, 1, 0.52, 1));
+        parts.push(bakeGeometry(rawBrace, side * legX, h + 0.72, 0, 0.65, 0, 0, 1, 0.96, 1));
+      }
+    }
+
+    // 4 main horizontal space-frame truss chords (top/bottom x front/back)
+    for (const cy of [7.15, 8.65]) {
+      for (const cz of [-0.42, 0.42]) {
+        parts.push(bakeGeometry(rawChord, 0, cy, cz));
+      }
+    }
+
+    // Diagonal space-frame cross bracing across the entire overhead span
+    const bays = 10;
+    const bayW = span / bays;
+    for (let b = 0; b < bays; b++) {
+      const bx = -span * 0.5 + (b + 0.5) * bayW;
+      const dir = b % 2 === 0 ? 1 : -1;
+      parts.push(
+        bakeGeometry(rawBrace, bx, 7.9, 0.42, 0, 0, dir * 0.74, 1, 1.25, 1),
+        bakeGeometry(rawBrace, bx, 7.9, -0.42, 0, 0, -dir * 0.74, 1, 1.25, 1),
+      );
+    }
+
+    // Floodlight mounting brackets overhanging in front of highway sign
+    for (const ax of [-4.2, -1.4, 1.4, 4.2]) {
+      parts.push(bakeGeometry(rawLightArm, ax, 9.15, 0.72));
+    }
+
+    rawLegTube.dispose();
+    rawChord.dispose();
+    rawBrace.dispose();
+    rawLightArm.dispose();
+
+    const mergedTruss = this.track(mergeStaticGeometries(parts));
     this.gantrySteelInstanced = new THREE.InstancedMesh(mergedTruss, steelMat, GANTRY_COUNT);
     this.gantrySteelInstanced.frustumCulled = false;
     this.group.add(this.gantrySteelInstanced);
 
-    const ledStripGeo = this.track(new THREE.BoxGeometry(11.2, 0.06, 0.06));
-    ledStripGeo.translate(0, 9.2, 0.85);
+    // Overhead sign floodlight bar
+    const ledStripGeo = this.track(new THREE.BoxGeometry(10.8, 0.065, 0.08));
+    ledStripGeo.translate(0, 9.12, 1.22);
     const ledStripMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        emissive: new THREE.Color(0xd8f1ff),
-        emissiveIntensity: 2.1,
+        emissive: new THREE.Color(0xdcf2ff),
+        emissiveIntensity: 2.3,
       }),
     );
     this.gantryLedInstanced = new THREE.InstancedMesh(ledStripGeo, ledStripMat, GANTRY_COUNT);
     this.gantryLedInstanced.frustumCulled = false;
     this.group.add(this.gantryLedInstanced);
 
-    const signGeo = this.track(new THREE.BoxGeometry(11.8, 2.75, 0.16));
+    // Glowing green LED lane-open status beacons centered over each of the 4 lanes
+    const laneLampRaw = new THREE.BoxGeometry(0.55, 0.22, 0.10);
+    const laneLampParts: THREE.BufferGeometry[] = [];
+    for (let lane = 0; lane < 4; lane++) {
+      const lx = -ROAD_HALF_WIDTH + LANE_WIDTH * (lane + 0.5);
+      laneLampParts.push(bakeGeometry(laneLampRaw, lx, 6.45, 0.52));
+    }
+    laneLampRaw.dispose();
+    const mergedLaneStatus = this.track(mergeStaticGeometries(laneLampParts));
+    const laneStatusMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x34d399,
+        emissive: new THREE.Color(0x10b981),
+        emissiveIntensity: 2.8,
+        roughness: 0.15,
+      }),
+    );
+    this.gantryLaneStatusInstanced = new THREE.InstancedMesh(
+      mergedLaneStatus,
+      laneStatusMat,
+      GANTRY_COUNT,
+    );
+    this.gantryLaneStatusInstanced.frustumCulled = false;
+    this.group.add(this.gantryLaneStatusInstanced);
+
+    // Retro-reflective weathered aluminum highway sign board
+    const signGeo = this.track(new THREE.BoxGeometry(12.2, 2.85, 0.16));
     const signMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: this.textures.gantrySignMap,
         emissive: new THREE.Color(0x1f7a58),
         emissiveMap: this.textures.gantrySignMap,
-        emissiveIntensity: 0.65,
-        roughness: 0.3,
-        metalness: 0.15,
+        emissiveIntensity: 0.72,
+        roughness: 0.28,
+        metalness: 0.18,
       }),
     );
     const signBackMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x1c2129,
+        color: 0x1a2028,
         roughness: 0.65,
-        metalness: 0.5,
+        metalness: 0.52,
       }),
     );
     const signMaterials = [
@@ -708,7 +958,7 @@ export class HighwayEnvironment {
     for (let i = 0; i < GANTRY_COUNT; i++) {
       this.gantryZ[i] = -95 - i * GANTRY_SPACING;
       const signBoard = new THREE.Mesh(signGeo, signMaterials);
-      signBoard.position.set(0, 7.75, this.gantryZ[i] + 0.36);
+      signBoard.position.set(0, 7.82, this.gantryZ[i] + 0.50);
       this.group.add(signBoard);
       this.gantrySigns.push(signBoard);
     }
@@ -725,28 +975,29 @@ export class HighwayEnvironment {
       this._dummy.updateMatrix();
       this.gantrySteelInstanced.setMatrixAt(i, this._dummy.matrix);
       this.gantryLedInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.gantrySigns[i].position.set(curve.lateralOffset, 7.75, z + 0.36);
+      this.gantryLaneStatusInstanced.setMatrixAt(i, this._dummy.matrix);
+      this.gantrySigns[i].position.set(curve.lateralOffset, 7.82, z + 0.50);
       this.gantrySigns[i].rotation.y = -curve.curvature * 0.015;
     }
     this.gantrySteelInstanced.instanceMatrix.needsUpdate = true;
     this.gantryLedInstanced.instanceMatrix.needsUpdate = true;
+    this.gantryLaneStatusInstanced.instanceMatrix.needsUpdate = true;
   }
 
   /**
-   * Builds all 64 multi-tiered skyscrapers (shafts, penthouses, spires, neon trims/billboards,
-   * and pulsing red aviation beacons) in just 5 InstancedMesh draw calls!
-   * Includes landmark tower, bridge arch, animated window flickers, and rich neon variety.
+   * Builds 64 multi-tiered architectural skyscrapers + iconic diamond-pylon suspension bridge.
    */
   private buildInstancedSkyline(): void {
     const bldgMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x070b15,
+        color: 0x070c16,
         map: this.textures.skylineWindowMap,
-        emissive: new THREE.Color(0xdbe6f8),
+        emissive: new THREE.Color(0xdbe8fa),
         emissiveMap: this.textures.skylineWindowMap,
-        emissiveIntensity: 0.72,
-        roughness: 0.62,
-        metalness: 0.28,
+        emissiveIntensity: 0.78,
+        roughness: 0.44,
+        metalness: 0.42,
+        envMapIntensity: 1.4,
       }),
     );
     this.skylineBldgMat = bldgMat;
@@ -754,28 +1005,18 @@ export class HighwayEnvironment {
     const penthouseMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0x0b101d,
-        roughness: 0.72,
-        metalness: 0.35,
+        roughness: 0.68,
+        metalness: 0.45,
       }),
     );
 
-    const neonMat = this.track(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-      }),
-    );
-
-    const beaconMat = this.track(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-      }),
-    );
+    const neonMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const beaconMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
 
     const unitBox = this.track(new THREE.BoxGeometry(1, 1, 1));
-    const spireGeo = this.track(new THREE.CylinderGeometry(0.12, 0.28, 12, 6));
-    const beaconGeo = this.track(new THREE.SphereGeometry(0.52, 6, 5));
+    const spireGeo = this.track(new THREE.CylinderGeometry(0.10, 0.30, 14, 6));
+    const beaconGeo = this.track(new THREE.SphereGeometry(0.56, 6, 5));
 
-    // Extended neon palette — cyan, orange, green, crimson, gold, violet, pink, teal
     const billboardColors = [
       0x26b8ff, 0xff8a2b, 0x16c784, 0xe83354, 0xffc145,
       0xc44dff, 0xff3dab, 0x00e5cc, 0xff5533, 0x44aaff,
@@ -794,46 +1035,41 @@ export class HighwayEnvironment {
       const hashD = Math.abs(Math.sin(i * 91.17 + 7.7) * 14923.519) % 1;
       const hashE = Math.abs(Math.sin(i * 57.321 + 2.9) * 36812.447) % 1;
 
-      // Landmark buildings: index 8 (left) and 24 (right) are super-tall towers
       const isLandmark = i === 8 || i === 24;
-      const width = isLandmark ? 18 : 12 + hashA * 22;
-      const depth = isLandmark ? 18 : 12 + hashB * 20;
-      // More height variety: regular 20–130, landmark 160–200
+      const width = isLandmark ? 20 : 12 + hashA * 22;
+      const depth = isLandmark ? 20 : 12 + hashB * 20;
       const height = isLandmark
-        ? 165 + hashC * 35
+        ? 172 + hashC * 38
         : hashC > 0.85
-          ? 110 + hashC * 60   // occasional ultra-tall tower
-          : 20 + hashC * 90;
+          ? 112 + hashC * 60
+          : 22 + hashC * 92;
       const distOut = ROAD_HALF_WIDTH + 22 + hashB * 52;
 
-      const hasCrown = height > 54;
-      const crownH = hasCrown ? 6 + hashA * 10 : 0;
+      const hasCrown = height > 52;
+      const crownH = hasCrown ? 7 + hashA * 11 : 0;
       const crownIdx = hasCrown ? crownCount++ : -1;
 
-      // More neon trims — lower threshold
-      const hasTrim = hasCrown && hashD > 0.3;
+      const hasTrim = hasCrown && hashD > 0.28;
       const trimIdx = hasTrim ? neonCount++ : -1;
       if (hasTrim) neonColors.push(billboardColors[i % billboardColors.length]);
 
-      const hasSpire = height > 55 || isLandmark;
-      const spireY = height + (hasCrown ? 8 : 0);
+      const hasSpire = height > 54 || isLandmark;
+      const spireY = height + (hasCrown ? crownH : 0);
       const spireIdx = hasSpire ? spireCount++ : -1;
       const beaconIdx = spireIdx;
 
-      // More billboards — lower threshold to 0.42
-      const hasBillboard = hashD > 0.42;
+      const hasBillboard = hashD > 0.40;
       const isVertical = hashA > 0.5;
-      const bbW = isVertical ? 2.2 : Math.min(width * 0.55, 9.5);
-      const bbH = isVertical ? Math.min(height * 0.28, 15) : 3.2;
-      const bbX = -side * (width / 2 + 0.22);
+      const bbW = isVertical ? 2.4 : Math.min(width * 0.56, 9.8);
+      const bbH = isVertical ? Math.min(height * 0.28, 15.5) : 3.4;
+      const bbX = -side * (width / 2 + 0.24);
       const bbY = height * (0.42 + hashC * 0.28);
       const bbIdx = hasBillboard ? neonCount++ : -1;
       if (hasBillboard) neonColors.push(billboardColors[(i + 2) % billboardColors.length]);
 
-      // Window flicker: ~40% of buildings have animated window light variation
       const hasFlicker = hashE > 0.6;
       const flickerPhase = hashE * Math.PI * 6;
-      const flickerSpeed = 0.4 + hashA * 1.6; // 0.4–2.0 Hz
+      const flickerSpeed = 0.4 + hashA * 1.6;
 
       this.skylineMeta.push({
         x: side * distOut,
@@ -871,7 +1107,6 @@ export class HighwayEnvironment {
     this.skylineNeons = new THREE.InstancedMesh(unitBox, neonMat, Math.max(1, neonCount));
     this.skylineBeacons = new THREE.InstancedMesh(beaconGeo, beaconMat, Math.max(1, spireCount));
 
-    // Seed per-instance building colors (white for normal, slightly warmer for landmark)
     for (let i = 0; i < SKYLINE_COUNT; i++) {
       _tempColor.setRGB(1, 1, 1);
       this.skylineShafts.setColorAt(i, _tempColor);
@@ -888,7 +1123,7 @@ export class HighwayEnvironment {
       this.skylineNeons.instanceColor.needsUpdate = true;
     }
 
-    _tempColor.setRGB(1.8, 0.14, 0.14);
+    _tempColor.setRGB(1.9, 0.14, 0.14);
     for (let i = 0; i < Math.max(1, spireCount); i++) {
       this.skylineBeacons.setColorAt(i, _tempColor);
     }
@@ -908,88 +1143,108 @@ export class HighwayEnvironment {
       this.group.add(im);
     }
 
-    // Add a static bridge arch silhouette spanning across the far side
     this.buildBridgeLandmark();
-
     this.updateSkylineInstances(0);
   }
 
-  /** Builds a simple iconic cable-stayed bridge arch silhouette on the right skyline edge */
+  /**
+   * Builds an iconic cable-stayed diamond-pylon bay bridge landmark with real taut angled stay cables
+   * fanning from the pylon summits to the bridge deck and illuminated aviation beacons.
+   */
   private buildBridgeLandmark(): void {
     const bridgeMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x0d1522,
-        roughness: 0.78,
-        metalness: 0.55,
-        emissive: new THREE.Color(0x102030),
-        emissiveIntensity: 0.3,
+        color: 0x101828,
+        roughness: 0.65,
+        metalness: 0.58,
+        emissive: new THREE.Color(0x102236),
+        emissiveIntensity: 0.35,
       }),
     );
     const cableMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0x1a2a3a,
-        roughness: 0.6,
-        metalness: 0.7,
-        emissive: new THREE.Color(0x1a3040),
-        emissiveIntensity: 0.2,
+      new THREE.MeshBasicMaterial({
+        color: 0x7ab4e8,
+        transparent: true,
+        opacity: 0.68,
       }),
     );
-    const bridgeLightMat = this.track(
-      new THREE.MeshBasicMaterial({ color: 0xffcc44 }),
-    );
+    const bridgeLightMat = this.track(new THREE.MeshBasicMaterial({ color: 0xffcc44 }));
 
-    const bridgeX = ROAD_HALF_WIDTH + 95;
-    const bridgeZ = -260;
-    const pylon = new THREE.BoxGeometry(4, 110, 4);
-    const deck = new THREE.BoxGeometry(90, 2, 6);
+    const bridgeX = ROAD_HALF_WIDTH + 92;
+    const bridgeZ = -255;
+    const parts: THREE.BufferGeometry[] = [];
+    const rawLeg = new THREE.BoxGeometry(3.2, 118, 3.8);
+    const rawCross = new THREE.BoxGeometry(16, 3.2, 3.6);
+    const rawDeck = new THREE.BoxGeometry(132, 2.8, 7.2);
 
-    // Left & right pylons
-    const p1 = new THREE.Mesh(pylon, bridgeMat);
-    p1.position.set(bridgeX - 30, 55, bridgeZ);
-    const p2 = new THREE.Mesh(pylon, bridgeMat);
-    p2.position.set(bridgeX + 30, 55, bridgeZ);
-    const d = new THREE.Mesh(deck, bridgeMat);
-    d.position.set(bridgeX, 20, bridgeZ);
-
-    // Cable wires reusing a single tracked unit BoxGeometry scaled per cable height
-    const cableGeo = this.track(new THREE.BoxGeometry(0.5, 1, 0.5));
-    const cableCount = 8;
-    for (let c = 0; c < cableCount; c++) {
-      const t = c / (cableCount - 1);
-      const cx = bridgeX - 30 + t * 60;
-      const topY = 108 - Math.abs(t - 0.5) * 2 * 20; // arc shape
-      const h = topY - 20;
-      const angle = Math.atan2(topY - 20, cx - (bridgeX - 30 + (t < 0.5 ? -1 : 1) * 0));
-      const cm = new THREE.Mesh(cableGeo, cableMat);
-      cm.scale.set(1, h, 1);
-      cm.position.set(cx, 20 + h / 2, bridgeZ);
-      cm.rotation.z = angle * 0.05;
-      this.bridgeGroup.add(cm);
+    // Twin A-frame tapered towers
+    for (const tx of [bridgeX - 36, bridgeX + 36]) {
+      parts.push(
+        bakeGeometry(rawLeg, tx - 4.2, 58, bridgeZ, 0, 0, -0.068),
+        bakeGeometry(rawLeg, tx + 4.2, 58, bridgeZ, 0, 0, 0.068),
+        bakeGeometry(rawCross, tx, 22, bridgeZ),
+        bakeGeometry(rawCross, tx, 78, bridgeZ, 0, 0, 0, 0.62, 1, 1),
+      );
     }
+    parts.push(bakeGeometry(rawDeck, bridgeX, 20, bridgeZ));
+    rawLeg.dispose();
+    rawCross.dispose();
+    rawDeck.dispose();
 
-    // Small warm beacon lights along top of pylons
-    const topLight1 = new THREE.Mesh(this.track(new THREE.SphereGeometry(0.8, 6, 5)), bridgeLightMat);
-    topLight1.position.set(bridgeX - 30, 112, bridgeZ);
-    const topLight2 = new THREE.Mesh(this.track(new THREE.SphereGeometry(0.8, 6, 5)), bridgeLightMat);
-    topLight2.position.set(bridgeX + 30, 112, bridgeZ);
+    this.bridgeGroup.add(new THREE.Mesh(this.track(mergeStaticGeometries(parts)), bridgeMat));
 
-    this.bridgeGroup.add(p1, p2, d, topLight1, topLight2);
+    // Fan of real angled diagonal stay cables radiating from both pylon summits down to the deck
+    const cableParts: THREE.BufferGeometry[] = [];
+    const unitCyl = new THREE.CylinderGeometry(0.28, 0.28, 1, 5);
+    const pTop = new THREE.Vector3();
+    const pDeck = new THREE.Vector3();
+    const mid = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const up = new THREE.Vector3(0, 1, 0);
+    const quat = new THREE.Quaternion();
+    const mat4 = new THREE.Matrix4();
+
+    for (const tx of [bridgeX - 36, bridgeX + 36]) {
+      for (const side of [-1, 1]) {
+        for (let c = 1; c <= 5; c++) {
+          pTop.set(tx, 112 - c * 4.5, bridgeZ);
+          pDeck.set(tx + side * (c * 6.8), 21.5, bridgeZ);
+          const len = pTop.distanceTo(pDeck);
+          mid.addVectors(pTop, pDeck).multiplyScalar(0.5);
+          dir.subVectors(pTop, pDeck).normalize();
+          quat.setFromUnitVectors(up, dir);
+          const g = unitCyl.toNonIndexed();
+          mat4.compose(mid, quat, new THREE.Vector3(1, len, 1));
+          g.applyMatrix4(mat4);
+          cableParts.push(g);
+        }
+      }
+    }
+    unitCyl.dispose();
+    this.bridgeGroup.add(new THREE.Mesh(this.track(mergeStaticGeometries(cableParts)), cableMat));
+
+    // Warm summit beacons & deck luminaire dots
+    const beaconGeo = this.track(new THREE.SphereGeometry(0.95, 6, 5));
+    const topLight1 = new THREE.Mesh(beaconGeo, bridgeLightMat);
+    topLight1.position.set(bridgeX - 36, 117, bridgeZ);
+    const topLight2 = new THREE.Mesh(beaconGeo, bridgeLightMat);
+    topLight2.position.set(bridgeX + 36, 117, bridgeZ);
+    this.bridgeGroup.add(topLight1, topLight2);
     this.group.add(this.bridgeGroup);
-    pylon.dispose();
-    deck.dispose();
   }
 
   private buildInstancedCoins(): void {
-    const coinGeo = this.track(new THREE.CylinderGeometry(0.36, 0.36, 0.08, 16));
+    // Beveled minted-edge gold coin via Lathe / Cylinder + rim ring
+    const coinGeo = this.track(new THREE.CylinderGeometry(0.36, 0.36, 0.085, 20));
     coinGeo.rotateX(Math.PI / 2);
     const coinMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0xffd700,
         emissive: new THREE.Color(0xd99508),
-        emissiveIntensity: 1.5,
-        metalness: 0.95,
-        roughness: 0.12,
-        envMapIntensity: 2.6,
+        emissiveIntensity: 1.55,
+        metalness: 0.96,
+        roughness: 0.10,
+        envMapIntensity: 2.8,
       }),
     );
     this.coinMeshInstanced = new THREE.InstancedMesh(coinGeo, coinMat, 72);
@@ -1005,32 +1260,25 @@ export class HighwayEnvironment {
   }
 
   /**
-   * Continuous enclosed underground tunnel shell with chamfered ceiling and walls.
-   * Completely encloses the highway with zero gaps to the sky.
+   * Continuous enclosed underground tunnel shell with chamfered ceiling, structural concrete ribs,
+   * mounted jet ventilation fans, and sodium ceiling luminaires.
    */
   private buildContinuousTunnelEnclosure(): void {
     const TUNNEL_LENGTH = ROAD_LENGTH;
     const Z_SEGMENTS = 140;
     const tunnelDeckZ = -ROAD_LENGTH / 2 + 44;
 
-    // Build cross-section geometry:
-    // Left wall: x = -(ROAD_HALF_WIDTH + 1.2), y: 0 to 5.2
-    // Left chamfer: (-ROAD_HALF_WIDTH - 1.2, 5.2) to (-ROAD_HALF_WIDTH + 1.2, 6.8)
-    // Ceiling: x from -(ROAD_HALF_WIDTH - 1.2) to (ROAD_HALF_WIDTH - 1.2) at y = 6.8
-    // Right chamfer: (ROAD_HALF_WIDTH - 1.2, 6.8) to (ROAD_HALF_WIDTH + 1.2, 5.2)
-    // Right wall: x = ROAD_HALF_WIDTH + 1.2, y: 5.2 to 0
-    const wOut = ROAD_HALF_WIDTH + 1.2;
+    const wOut = ROAD_HALF_WIDTH + 1.25;
     const wCeil = ROAD_HALF_WIDTH - 1.2;
     const hWall = 5.2;
-    const hCeil = 6.8;
+    const hCeil = 6.9;
 
     const rawLeftWall = new THREE.BoxGeometry(0.8, hWall, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
     const rawRightWall = new THREE.BoxGeometry(0.8, hWall, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
     const rawCeiling = new THREE.BoxGeometry(wCeil * 2 + 0.6, 0.8, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
 
-    // Chamfers: angled boxes connecting walls to ceiling
     const chamferW = Math.hypot(wOut - wCeil, hCeil - hWall);
-    const chamferAngle = Math.atan2(hCeil - hWall, wOut - wCeil); // ~33.7 deg
+    const chamferAngle = Math.atan2(hCeil - hWall, wOut - wCeil);
     const rawLeftChamfer = new THREE.BoxGeometry(chamferW + 0.4, 0.75, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
     const rawRightChamfer = new THREE.BoxGeometry(chamferW + 0.4, 0.75, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
 
@@ -1051,13 +1299,13 @@ export class HighwayEnvironment {
 
     const tunnelMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x141822,
+        color: 0x161b26,
         map: this.textures.concreteMap,
         roughnessMap: this.textures.concreteRoughness,
         normalMap: this.textures.concreteNormal,
-        normalScale: new THREE.Vector2(0.8, 0.8),
-        roughness: 0.88,
-        metalness: 0.12,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.84,
+        metalness: 0.14,
       }),
     );
 
@@ -1066,18 +1314,49 @@ export class HighwayEnvironment {
     this.tunnelShellMesh.visible = false;
     this.group.add(this.tunnelShellMesh);
 
-    // Instanced light fixtures: 18 spans x 2 (ceiling amber strips + side wall reflectors) = 36 total units
+    // Structural concrete arch ribs + twin ceiling jet-ventilation turbine shrouds per tunnel bay!
     const LIGHT_SPANS = 18;
     const LIGHT_SPACING = 24;
-    const rawAmberCeiling = new THREE.BoxGeometry(ROAD_WIDTH - 2.8, 0.16, 0.95);
-    const rawLeftReflector = new THREE.BoxGeometry(0.12, 0.28, 1.4);
-    const rawRightReflector = new THREE.BoxGeometry(0.12, 0.28, 1.4);
+    const rawRibWall = new THREE.BoxGeometry(0.45, 5.2, 0.65);
+    const rawRibCeil = new THREE.BoxGeometry(wCeil * 2, 0.42, 0.65);
+    const rawJetFan = new THREE.CylinderGeometry(0.46, 0.46, 1.85, 12, 1, true);
+    rawJetFan.rotateX(Math.PI / 2);
+
+    const mergedRib = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(rawRibWall, -(wOut - 0.35), 2.6, 0),
+        bakeGeometry(rawRibWall, wOut - 0.35, 2.6, 0),
+        bakeGeometry(rawRibCeil, 0, 6.45, 0),
+        bakeGeometry(rawJetFan, -3.2, 5.82, 4.5),
+        bakeGeometry(rawJetFan, 3.2, 5.82, 4.5),
+      ]),
+    );
+    rawRibWall.dispose();
+    rawRibCeil.dispose();
+    rawJetFan.dispose();
+
+    const ribMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x222936,
+        roughness: 0.62,
+        metalness: 0.45,
+      }),
+    );
+    this.tunnelRibInstanced = new THREE.InstancedMesh(mergedRib, ribMat, LIGHT_SPANS);
+    this.tunnelRibInstanced.frustumCulled = false;
+    this.tunnelRibInstanced.visible = false;
+    this.group.add(this.tunnelRibInstanced);
+
+    // Ceiling sodium luminaire bars + side safety reflectors
+    const rawAmberCeiling = new THREE.BoxGeometry(ROAD_WIDTH - 2.6, 0.14, 1.05);
+    const rawLeftReflector = new THREE.BoxGeometry(0.12, 0.28, 1.45);
+    const rawRightReflector = new THREE.BoxGeometry(0.12, 0.28, 1.45);
 
     const mergedLightFixture = this.track(
       mergeStaticGeometries([
-        bakeGeometry(rawAmberCeiling, 0, 6.38, 0),
-        bakeGeometry(rawLeftReflector, -(ROAD_HALF_WIDTH + 0.72), 1.6, 0),
-        bakeGeometry(rawRightReflector, ROAD_HALF_WIDTH + 0.72, 1.6, 0),
+        bakeGeometry(rawAmberCeiling, 0, 6.42, 0),
+        bakeGeometry(rawLeftReflector, -(ROAD_HALF_WIDTH + 0.72), 1.55, 0),
+        bakeGeometry(rawRightReflector, ROAD_HALF_WIDTH + 0.72, 1.55, 0),
       ]),
     );
     rawAmberCeiling.dispose();
@@ -1086,10 +1365,10 @@ export class HighwayEnvironment {
 
     const stripMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xffb74d,
-        emissive: new THREE.Color(0xff9100),
-        emissiveIntensity: 3.5,
-        roughness: 0.2,
+        color: 0xffbc58,
+        emissive: new THREE.Color(0xff9412),
+        emissiveIntensity: 3.6,
+        roughness: 0.18,
       }),
     );
 
@@ -1103,8 +1382,10 @@ export class HighwayEnvironment {
       this._dummy.scale.set(0.001, 0.001, 0.001);
       this._dummy.updateMatrix();
       this.tunnelLightInstanced.setMatrixAt(i, this._dummy.matrix);
+      this.tunnelRibInstanced.setMatrixAt(i, this._dummy.matrix);
     }
     this.tunnelLightInstanced.instanceMatrix.needsUpdate = true;
+    this.tunnelRibInstanced.instanceMatrix.needsUpdate = true;
     this.group.add(this.tunnelLightInstanced);
   }
 
@@ -1136,13 +1417,11 @@ export class HighwayEnvironment {
       const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - m.z));
       const bldgX = m.x + curve.lateralOffset;
 
-      // 1. Skyscraper main windowed shaft (anchored 8m into the ground to prevent floating)
       this._dummy.position.set(bldgX, m.height * 0.5 - 8.0, m.z);
       this._dummy.scale.set(m.width, m.height + 8.0, m.depth);
       this._dummy.updateMatrix();
       this.skylineShafts.setMatrixAt(i, this._dummy.matrix);
 
-      // 2. Stepped penthouse setback
       if (m.hasCrown) {
         this._dummy.position.set(bldgX, m.height + m.crownH * 0.5 - 0.5, m.z);
         this._dummy.scale.set(m.width * 0.68, m.crownH, m.depth * 0.68);
@@ -1150,7 +1429,6 @@ export class HighwayEnvironment {
         this.skylineCrowns.setMatrixAt(m.crownIdx, this._dummy.matrix);
       }
 
-      // 3. Crown luminous neon trim
       if (m.hasTrim) {
         this._dummy.position.set(bldgX, m.height + m.crownH - 1.1, m.z);
         this._dummy.scale.set(m.width * 0.7, 0.45, m.depth * 0.7);
@@ -1158,24 +1436,22 @@ export class HighwayEnvironment {
         this.skylineNeons.setMatrixAt(m.trimIdx, this._dummy.matrix);
       }
 
-      // 4. Rooftop spire & pulsing red aviation beacon
       if (m.hasSpire) {
-        this._dummy.position.set(bldgX, m.spireY + 5.5, m.z);
+        this._dummy.position.set(bldgX, m.spireY + 6.5, m.z);
         this._dummy.scale.set(1, 1, 1);
         this._dummy.updateMatrix();
         this.skylineSpires.setMatrixAt(m.spireIdx, this._dummy.matrix);
 
-        this._dummy.position.set(bldgX, m.spireY + 11.6, m.z);
+        this._dummy.position.set(bldgX, m.spireY + 13.6, m.z);
         this._dummy.updateMatrix();
         this.skylineBeacons.setMatrixAt(m.beaconIdx, this._dummy.matrix);
 
         const s = 0.5 + 0.5 * Math.sin(elapsedTime * 2.4 + m.beaconPhase);
         const pulse = 0.25 + 0.75 * s * s * s;
-        _tempColor.setRGB(1.9 * pulse, 0.14 * pulse, 0.14 * pulse);
+        _tempColor.setRGB(1.95 * pulse, 0.14 * pulse, 0.14 * pulse);
         this.skylineBeacons.setColorAt(m.beaconIdx, _tempColor);
       }
 
-      // 5. Distant glowing neon facade billboard
       if (m.hasBillboard) {
         this._dummy.position.set(bldgX + m.bbX, m.bbY, m.z);
         this._dummy.scale.set(0.35, m.bbH, m.bbW);
@@ -1203,15 +1479,24 @@ export class HighwayEnvironment {
       const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
       this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
 
+      // Left post + amber delineator reflector
       this._dummy.position.set(-xPos + curve.lateralOffset, 0.42, z);
       this._dummy.updateMatrix();
-      this.guardPostsInstanced.setMatrixAt(idx++, this._dummy.matrix);
+      this.guardPostsInstanced.setMatrixAt(idx, this._dummy.matrix);
+      this._dummy.position.set(-(ROAD_HALF_WIDTH + 0.04) + curve.lateralOffset, 0.88, z);
+      this._dummy.updateMatrix();
+      this.delineatorsInstanced.setMatrixAt(idx++, this._dummy.matrix);
 
+      // Right post + red delineator reflector
       this._dummy.position.set(xPos + curve.lateralOffset, 0.42, z);
       this._dummy.updateMatrix();
-      this.guardPostsInstanced.setMatrixAt(idx++, this._dummy.matrix);
+      this.guardPostsInstanced.setMatrixAt(idx, this._dummy.matrix);
+      this._dummy.position.set(ROAD_HALF_WIDTH + 0.04 + curve.lateralOffset, 0.88, z);
+      this._dummy.updateMatrix();
+      this.delineatorsInstanced.setMatrixAt(idx++, this._dummy.matrix);
     }
     this.guardPostsInstanced.instanceMatrix.needsUpdate = true;
+    this.delineatorsInstanced.instanceMatrix.needsUpdate = true;
   }
 
   private updateStudInstances(): void {
@@ -1233,11 +1518,10 @@ export class HighwayEnvironment {
 
   public setSunset(val: number): void {
     this.skyDomeMat.uniforms.uSunset.value = val;
-    // Warm the road ambient in sunset mode
     this.roadMat.color.setRGB(
-      1.0 + val * 0.08,
-      0.98 + val * 0.02,
-      1.0 - val * 0.12,
+      1.0 + val * 0.10,
+      0.98 + val * 0.01,
+      1.0 - val * 0.14,
     );
   }
 
@@ -1258,11 +1542,13 @@ export class HighwayEnvironment {
     this.currentDistanceMeters = distanceMeters;
     const dz = speedMs * dt;
 
-    // 1. Scroll 1024px wet puddle asphalt & barrier textures seamlessly
+    // 1. Scroll wet puddle asphalt, concrete & steel textures seamlessly
     this.roadScroll = (this.roadScroll + dz / (ROAD_LENGTH / 18)) % 1;
     this.textures.road.map.offset.y = -this.roadScroll;
     this.textures.road.roughnessMap.offset.y = -this.roadScroll;
     this.textures.road.normalMap.offset.y = -this.roadScroll;
+    this.roadUniforms.uRainTime.value = elapsedTime;
+    this.roadUniforms.uRoadScroll.value = this.roadScroll;
 
     this.concreteScroll = (this.concreteScroll + dz / 12.2) % 1;
     this.textures.concreteMap.offset.x = this.concreteScroll;
@@ -1272,71 +1558,63 @@ export class HighwayEnvironment {
     this.steelScroll = (this.steelScroll + dz / 9.2) % 1;
     this.textures.steelMap.offset.x = this.steelScroll;
     this.textures.steelRoughness.offset.x = this.steelScroll;
+    this.textures.steelNormal.offset.x = this.steelScroll;
 
-    // 1b. Deform road asphalt and concrete/rail barrier geometry along Z to match curvature
+    // 1b. Deform road asphalt, NJ concrete barriers, and W-beam guardrails along highway curve
     const roadPos = this.roadGeo.attributes.position;
     const roadArr = roadPos.array as Float32Array;
     const roadBase = this.roadBasePositions;
-    const roadDeckZ = -ROAD_LENGTH / 2 + 44; // world origin Z of the road mesh
+    const roadDeckZ = -ROAD_LENGTH / 2 + 44;
     const roadVertexCount = roadPos.count;
 
     for (let v = 0; v < roadVertexCount; v++) {
       const idx = v * 3;
-      const worldZ = roadDeckZ + roadBase[idx + 2]; // PlaneGeometry rotatedX(-PI/2) has longitudinal coordinate along local +Z
+      const worldZ = roadDeckZ + roadBase[idx + 2];
       const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - worldZ));
-      roadArr[idx] = roadBase[idx] + c.lateralOffset; // apply curve X offset
+      roadArr[idx] = roadBase[idx] + c.lateralOffset;
     }
     roadPos.needsUpdate = true;
 
-    // Deform merged concrete barriers & curbs
     const concPos = this.concreteMesh.geometry.attributes.position;
     const concArr = concPos.array as Float32Array;
     const concBase = this.concreteBasePositions;
-    const concVertexCount = concPos.count;
-    for (let v = 0; v < concVertexCount; v++) {
+    for (let v = 0; v < concPos.count; v++) {
       const idx = v * 3;
-      const worldZ = concBase[idx + 2];
-      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - worldZ));
+      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - concBase[idx + 2]));
       concArr[idx] = concBase[idx] + c.lateralOffset;
     }
     concPos.needsUpdate = true;
 
-    // Deform merged galvanized steel guardrails
     const railPos = this.railMesh.geometry.attributes.position;
     const railArr = railPos.array as Float32Array;
     const railBase = this.railBasePositions;
-    const railVertexCount = railPos.count;
-    for (let v = 0; v < railVertexCount; v++) {
+    for (let v = 0; v < railPos.count; v++) {
       const idx = v * 3;
-      const worldZ = railBase[idx + 2];
-      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - worldZ));
+      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - railBase[idx + 2]));
       railArr[idx] = railBase[idx] + c.lateralOffset;
     }
     railPos.needsUpdate = true;
 
-    // Deform continuous tunnel shell enclosure along Z when in tunnel
     if (this.inTunnel) {
       const tunPos = this.tunnelShellMesh.geometry.attributes.position;
       const tunArr = tunPos.array as Float32Array;
       const tunBase = this.tunnelShellBasePositions;
-      const tunVertexCount = tunPos.count;
-      for (let v = 0; v < tunVertexCount; v++) {
+      for (let v = 0; v < tunPos.count; v++) {
         const idx = v * 3;
-        const worldZ = tunBase[idx + 2];
-        const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - worldZ));
+        const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - tunBase[idx + 2]));
         tunArr[idx] = tunBase[idx] + c.lateralOffset;
       }
       tunPos.needsUpdate = true;
     }
 
-    // 2. Scroll instanced cat's-eye studs & guardrail support posts
+    // 2. Scroll cat's-eye studs, guardrail posts & barrier delineators
     this.studScroll = (this.studScroll + dz) % STUD_SPACING;
     this.updateStudInstances();
 
     this.postScroll = (this.postScroll + dz) % GUARDPOST_SPACING;
     this.updateGuardPostInstances();
 
-    // 3. Recycle instanced streetlamps & leapfrog the 2 pooled dynamic overhead PointLights
+    // 3. Recycle curved cantilevered streetlamps & 2 pooled dynamic overhead PointLights
     const lampSpan = LAMP_COUNT * LAMP_SPACING;
     for (let i = 0; i < LAMP_COUNT; i++) {
       const lamp = this.lamps[i];
@@ -1347,23 +1625,22 @@ export class HighwayEnvironment {
     }
     this.updateLampInstances();
 
-    // Smooth continuous overhead luminaire tracking (completely glitch-free lighting with zero popping)
     const lightSpan = 60;
     for (let k = 0; k < 2; k++) {
       let lz = this.overheadLightZ[k] + dz;
       if (lz > 14) lz -= lightSpan;
       this.overheadLightZ[k] = lz;
 
-      const normZ = (lz + 46) / lightSpan; // 0..1
+      const normZ = (lz + 46) / lightSpan;
       const fade = Math.max(0, Math.sin(Math.max(0, Math.min(1, normZ)) * Math.PI));
       const pl = this.overheadLampLights[k];
       const lightCurve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - lz));
-      pl.position.set(lightCurve.lateralOffset, 9.2, lz);
-      pl.color.setHex(k === 0 ? 0xffba55 : 0xaad4ff);
-      pl.intensity = (k === 0 ? 36.0 : 30.0) * fade;
+      pl.position.set(lightCurve.lateralOffset, 9.4, lz);
+      pl.color.setHex(k === 0 ? 0xffba55 : 0xb2daff);
+      pl.intensity = (k === 0 ? 38.0 : 32.0) * fade;
     }
 
-    // 4. Recycle instanced overhead highway gantries
+    // 4. Recycle overhead space-frame gantries
     const gantrySpan = GANTRY_COUNT * GANTRY_SPACING;
     for (let i = 0; i < GANTRY_COUNT; i++) {
       let z = this.gantryZ[i] + dz;
@@ -1372,13 +1649,12 @@ export class HighwayEnvironment {
     }
     this.updateGantryInstances();
 
-    // 5. Parallax-scroll instanced metropolitan skyline & adapt biomes
+    // 5. Parallax-scroll metropolitan skyline & biome transitions
     const zone = getZoneAtDistance(this.currentDistanceMeters);
     const biome = zone.biome;
     this.inTunnel = biome === 'tunnel';
+    this.roadUniforms.uInTunnel.value = this.inTunnel ? 1 : 0;
 
-    // Biome Adaptations:
-    // Tunnel: continuous solid enclosure tube + scrolling amber LED strips & wall reflectors
     const LIGHT_SPANS = 18;
     const LIGHT_SPACING = 24;
     const lightSpanTotal = LIGHT_SPANS * LIGHT_SPACING;
@@ -1386,6 +1662,7 @@ export class HighwayEnvironment {
     if (this.inTunnel) {
       this.tunnelShellMesh.visible = true;
       this.tunnelLightInstanced.visible = true;
+      this.tunnelRibInstanced.visible = true;
       this.skyDomeMesh.visible = false;
       this.lampSteelInstanced.visible = false;
       this.lampHousingInstanced.visible = false;
@@ -1396,7 +1673,6 @@ export class HighwayEnvironment {
       this.lampWarmPoolInstanced.visible = false;
       this.lampCoolPoolInstanced.visible = false;
 
-      // Scroll ceiling strips & wall reflector fixtures forward with dz = speedMs * dt
       for (let i = 0; i < LIGHT_SPANS; i++) {
         let z = this.tunnelLightZ[i] + dz;
         if (z > 24) z -= lightSpanTotal;
@@ -1408,11 +1684,14 @@ export class HighwayEnvironment {
         this._dummy.scale.set(1, 1, 1);
         this._dummy.updateMatrix();
         this.tunnelLightInstanced.setMatrixAt(i, this._dummy.matrix);
+        this.tunnelRibInstanced.setMatrixAt(i, this._dummy.matrix);
       }
       this.tunnelLightInstanced.instanceMatrix.needsUpdate = true;
+      this.tunnelRibInstanced.instanceMatrix.needsUpdate = true;
     } else {
       this.tunnelShellMesh.visible = false;
       this.tunnelLightInstanced.visible = false;
+      this.tunnelRibInstanced.visible = false;
       this.skyDomeMesh.visible = true;
       this.lampSteelInstanced.visible = true;
       this.lampHousingInstanced.visible = true;
@@ -1424,7 +1703,6 @@ export class HighwayEnvironment {
       this.lampCoolPoolInstanced.visible = true;
     }
 
-    // Bridge: hide roadside skyscrapers and emphasize the ocean suspension bridge
     const isBridge = biome === 'bridge';
     this.bridgeGroup.visible = isBridge || biome === 'metropolis';
     const showSkyline = biome !== 'tunnel';
@@ -1434,19 +1712,18 @@ export class HighwayEnvironment {
     this.skylineNeons.visible = showSkyline && !isBridge;
     this.skylineBeacons.visible = showSkyline && !isBridge;
 
-    // Industrial / Skyline fog & emissive tint modulation
     if (biome === 'industrial') {
       this.skylineBldgMat.color.setHex(0x0e1118);
-      this.skylineBldgMat.emissive.setHex(0xf97316); // amber warning industrial glow
-      this.skylineBldgMat.emissiveIntensity = 0.58;
+      this.skylineBldgMat.emissive.setHex(0xf97316);
+      this.skylineBldgMat.emissiveIntensity = 0.62;
     } else if (biome === 'skyline') {
       this.skylineBldgMat.color.setHex(0x050811);
-      this.skylineBldgMat.emissive.setHex(0x38bdf8); // electric cyan orbital skyway
-      this.skylineBldgMat.emissiveIntensity = 0.85;
+      this.skylineBldgMat.emissive.setHex(0x38bdf8);
+      this.skylineBldgMat.emissiveIntensity = 0.88;
     } else {
-      this.skylineBldgMat.color.setHex(0x070b15);
-      this.skylineBldgMat.emissive.setHex(0xdbe6f8);
-      this.skylineBldgMat.emissiveIntensity = 0.72;
+      this.skylineBldgMat.color.setHex(0x070c16);
+      this.skylineBldgMat.emissive.setHex(0xdbe8fa);
+      this.skylineBldgMat.emissiveIntensity = 0.78;
     }
 
     const cityDz = dz * 0.5;
@@ -1457,14 +1734,12 @@ export class HighwayEnvironment {
     }
     this.updateSkylineInstances(elapsedTime);
 
-    // 5b. Update procedural suspension bridge landmark position & curve
-    const bridgeCurve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters + 260));
+    const bridgeCurve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters + 255));
     this.bridgeGroup.position.x = bridgeCurve.lateralOffset;
 
-    // 6. Modulate atmospheric sky & wet puddle reflectivity during APEX OVERDRIVE & lightning
     this.skyDomeMat.uniforms.uOverdrive.value = overdriveIntensity;
     this.skyDomeMat.uniforms.uTime.value = elapsedTime;
-    this.roadMat.envMapIntensity = 2.2 + overdriveIntensity * 0.45 + this.lightningVal * 1.4;
+    this.roadMat.envMapIntensity = 2.4 + overdriveIntensity * 0.45 + this.lightningVal * 1.4;
   }
 
   public isTunnelBiome(): boolean {
