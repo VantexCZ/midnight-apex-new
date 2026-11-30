@@ -1,4 +1,17 @@
 import React, { useState } from 'react';
+import {
+  Coins,
+  Flame,
+  Magnet,
+  RefreshCw,
+  Settings,
+  Shield,
+  Trophy,
+  Volume2,
+  VolumeX,
+  Wind,
+  Zap,
+} from 'lucide-react';
 import { CAR_CATALOG } from '../game/simulation';
 import type { BestRecords, CarId } from '../game/types';
 
@@ -29,6 +42,21 @@ const GARAGE_ORDER: CarId[] = [
   'spectre_v12',
   'valkyrie_xr',
 ];
+
+function CarPerkIcon({ carId, className = 'w-4 h-4' }: { carId: CarId; className?: string }) {
+  switch (carId) {
+    case 'phantom_hyperion':
+      return <Magnet className={className} aria-hidden="true" />;
+    case 'titan_vulcan':
+      return <Shield className={className} aria-hidden="true" />;
+    case 'spectre_v12':
+      return <Wind className={className} aria-hidden="true" />;
+    case 'valkyrie_xr':
+      return <Flame className={className} aria-hidden="true" />;
+    default:
+      return <Zap className={className} aria-hidden="true" />;
+  }
+}
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   records,
@@ -62,32 +90,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-6 sm:p-10 md:p-12"
+      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-8 md:p-12 overflow-y-auto"
       style={{
         background:
           'linear-gradient(18deg, rgba(4,6,11,0.88) 0%, rgba(4,6,11,0.48) 38%, rgba(4,6,11,0.08) 72%, rgba(4,6,11,0.25) 100%)',
       }}
     >
-      {/* Top utility controls, Total Coins & Procedural Route Strip */}
-      <div className="flex justify-between items-center gap-3 w-full pointer-events-auto">
-        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
-          {/* Coins Badge */}
-          <div className="hud-panel hud-chamfer-sm px-4 py-2 flex items-center gap-2 border border-amber-500/40 bg-amber-500/10 shadow-[0_0_15px_rgba(245,158,11,0.25)] shrink-0">
-            <span className="text-base">🪙</span>
-            <span className="font-display font-bold text-sm text-amber-300 tracking-wider">
-              {coins.toLocaleString()}
-            </span>
-            <span className="text-[10px] uppercase tracking-widest text-amber-400/80 font-semibold">
-              COINS
-            </span>
-          </div>
+      {/* Top utility controls, Total Coins & Procedural Route Strip (stacks cleanly on narrow mobile) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 w-full pointer-events-auto">
+        {/* Coins Badge */}
+        <div className="order-1 hud-panel hud-chamfer-sm px-3 sm:px-4 py-2 flex items-center gap-2 border border-amber-500/40 bg-amber-500/10 shadow-[0_0_15px_rgba(245,158,11,0.25)] shrink-0">
+          <Coins className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+          <span className="font-display font-bold text-sm text-amber-300 tracking-wider tabular-nums">
+            {coins.toLocaleString()}
+          </span>
+          <span className="text-[10px] uppercase tracking-widest text-amber-400/80 font-semibold">
+            COINS
+          </span>
+        </div>
 
-          {/* Procedural Highway Route Indicator & Live Reroll */}
-          {zoneName && (
-            <div
-              data-testid="title-route-bar"
-              className="hud-panel hud-chamfer-sm pl-3 pr-1.5 py-1.5 flex items-center gap-2.5 border border-sky-400/35 bg-slate-950/75 shadow-[0_4px_18px_rgba(0,0,0,0.4)] max-w-full"
-            >
+        {/* Procedural Highway Route Indicator & Live Reroll */}
+        {zoneName && (
+          <div
+            data-testid="title-route-bar"
+            className="order-3 w-full sm:order-2 sm:w-auto sm:mr-auto hud-panel hud-chamfer-sm pl-3 pr-1.5 py-1.5 flex items-center justify-between sm:justify-start gap-2.5 border border-sky-400/35 bg-slate-950/75 shadow-[0_4px_18px_rgba(0,0,0,0.4)] max-w-full"
+          >
+            <div className="flex items-center gap-2 min-w-0">
               {routeShield && (
                 <span className="px-1.5 py-0.5 bg-sky-500/20 border border-sky-400/50 text-sky-200 font-display font-extrabold text-[11px] tracking-wider shrink-0">
                   {routeShield}
@@ -102,44 +130,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </span>
                 <span
                   data-testid="title-route-code"
-                  className="text-[9px] font-mono-num tracking-[0.16em] text-slate-400 uppercase truncate"
+                  className="text-[9px] font-mono-num tracking-[0.14em] text-slate-400 uppercase truncate"
                 >
                   {districtTag ? `${districtTag} · ` : ''}
                   {routeCode ?? 'ROUTE'}
                 </span>
               </div>
-              <button
-                type="button"
-                data-testid="new-route-btn"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onRegenerateRoute();
-                }}
-                tabIndex={-1}
-                title="Generate a fresh procedural highway route"
-                className="hud-chamfer-sm px-2.5 py-1.5 bg-white/[0.07] hover:bg-sky-500/25 border border-white/15 hover:border-sky-400/60 text-[10px] font-display font-bold tracking-[0.14em] uppercase text-sky-200 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  className="w-3 h-3"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  aria-hidden="true"
-                >
-                  <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                  <path d="M3 3v5h5" />
-                  <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                  <path d="M16 16h5v5" />
-                </svg>
-                <span>NEW ROUTE</span>
-              </button>
             </div>
-          )}
-        </div>
+            <button
+              type="button"
+              data-testid="new-route-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRegenerateRoute();
+              }}
+              tabIndex={-1}
+              title="Generate a fresh procedural highway route"
+              className="hud-chamfer-sm px-2.5 py-1.5 bg-white/[0.07] hover:bg-sky-500/25 border border-white/15 hover:border-sky-400/60 text-[10px] font-display font-bold tracking-[0.14em] uppercase text-sky-200 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>NEW ROUTE</span>
+            </button>
+          </div>
+        )}
 
         {/* Sleek Settings & Audio controls */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={(e) => {
@@ -148,9 +164,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             }}
             tabIndex={-1}
             aria-label="Open Settings"
-            className="hud-panel hud-chamfer-sm px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-2 shadow-[0_4px_16px_rgba(0,0,0,0.3)]"
+            className="hud-panel hud-chamfer-sm px-3 sm:px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 sm:gap-2 shadow-[0_4px_16px_rgba(0,0,0,0.3)]"
           >
-            <span className="text-sm">⚙️</span>
+            <Settings className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
             <span className="tracking-widest uppercase">SETTINGS</span>
           </button>
 
@@ -163,27 +179,21 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             tabIndex={-1}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
             title="Toggle Audio (M)"
-            className="hud-panel hud-chamfer-sm px-3 py-2 text-xs font-medium text-slate-200 hover:text-white hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            className="hud-panel hud-chamfer-sm px-3 py-2 text-xs font-medium text-slate-200 hover:text-white hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center"
           >
             {muted ? (
-              <svg viewBox="0 0 24 24" className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M11 5L6 9H2v6h4l5 4V5z" />
-                <path d="M22 9l-6 6M16 9l6 6" />
-              </svg>
+              <VolumeX className="w-4 h-4 text-slate-400" aria-hidden="true" />
             ) : (
-              <svg viewBox="0 0 24 24" className="w-4 h-4 text-sky-300" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M11 5L6 9H2v6h4l5 4V5z" />
-                <path d="M15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" />
-              </svg>
+              <Volume2 className="w-4 h-4 text-sky-300" aria-hidden="true" />
             )}
           </button>
         </div>
       </div>
 
       {/* Main Title, Garage Car Selector, Hover Tooltip & CTA */}
-      <div className="flex flex-col items-start gap-4 max-w-3xl mb-2 sm:mb-4">
+      <div className="flex flex-col items-start gap-3 sm:gap-4 max-w-3xl my-2 sm:mb-4">
         {/* SVG Wordmark */}
-        <div className="w-full max-w-[420px]">
+        <div className="w-full max-w-[270px] sm:max-w-[420px]">
           <svg
             viewBox="0 0 460 124"
             className="w-full h-auto overflow-visible drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
@@ -237,9 +247,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             onPreviewCar?.(null);
           }}
         >
-          <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-widest text-slate-400">
-            <span>Select Hypercar (Hover 3D · Drag Scene to Orbit)</span>
-            <span className="text-[11px] text-slate-500 font-mono-num">
+          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-semibold uppercase tracking-widest text-slate-400">
+            <span className="truncate">
+              Select Hypercar <span className="hidden sm:inline">(Hover 3D · Drag Scene to Orbit)</span>
+            </span>
+            <span className="text-[11px] text-slate-500 font-mono-num shrink-0">
               {unlockedCars.length}/{GARAGE_ORDER.length} Unlocked
             </span>
           </div>
@@ -282,17 +294,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     <span className="text-[10px] font-display font-bold tracking-wide text-white truncate">
                       {spec.name}
                     </span>
-                    <span className="text-xs shrink-0">{spec.perkIcon}</span>
+                    <span className="shrink-0" style={{ color: spec.accentColor }}>
+                      <CarPerkIcon carId={cId} className="w-3.5 h-3.5" />
+                    </span>
                   </div>
 
                   <div className="flex items-center justify-between w-full mt-0.5 text-[10px]">
                     {isUnlocked ? (
                       <span className={isSelected ? 'text-sky-300 font-bold' : 'text-slate-400'}>
-                        {isSelected ? '✓ ACTIVE' : 'EQUIP'}
+                        {isSelected ? 'ACTIVE' : 'EQUIP'}
                       </span>
                     ) : (
-                      <span className={coins >= spec.price ? 'text-amber-300 font-bold' : 'text-slate-500'}>
-                        🪙 {spec.price}
+                      <span
+                        className={`inline-flex items-center gap-1 ${
+                          coins >= spec.price ? 'text-amber-300 font-bold' : 'text-slate-500'
+                        }`}
+                      >
+                        <Coins className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span>{spec.price}</span>
                       </span>
                     )}
                     <span className="text-slate-400 font-mono-num">{spec.topSpeedKmh}k</span>
@@ -304,28 +323,31 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
           {/* ACTIVE / HOVERED CAR DETAILS CARD (Shows Unique Perks on Hover!) */}
           <div
-            className="hud-panel hud-chamfer p-3.5 flex flex-col gap-2 border border-white/15 bg-black/60 shadow-xl transition-all"
+            className="hud-panel hud-chamfer p-3 sm:p-3.5 flex flex-col gap-2 border border-white/15 bg-black/60 shadow-xl transition-all"
             style={{ borderColor: activeCarSpec.accentColor }}
           >
-            <div className="flex items-start justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-display font-bold text-base text-white tracking-wider m-0">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display font-bold text-sm sm:text-base text-white tracking-wider m-0">
                     {activeCarSpec.name}
                   </h3>
                   <span
-                    className="text-[10px] px-2 py-0.5 font-bold uppercase tracking-widest rounded"
+                    className="text-[10px] px-2 py-0.5 font-bold uppercase tracking-widest rounded inline-flex items-center gap-1"
                     style={{
                       backgroundColor: `${activeCarSpec.accentColor}25`,
                       color: activeCarSpec.accentColor,
                       border: `1px solid ${activeCarSpec.accentColor}60`,
                     }}
                   >
-                    {unlockedCars.includes(activeCarSpec.id)
-                      ? selectedCar === activeCarSpec.id
-                        ? 'EQUIPPED'
-                        : 'UNLOCKED'
-                      : `🪙 ${activeCarSpec.price} COINS`}
+                    {unlockedCars.includes(activeCarSpec.id) ? (
+                      selectedCar === activeCarSpec.id ? 'EQUIPPED' : 'UNLOCKED'
+                    ) : (
+                      <>
+                        <Coins className="w-3 h-3" aria-hidden="true" />
+                        <span>{activeCarSpec.price} COINS</span>
+                      </>
+                    )}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 m-0 mt-0.5">
@@ -342,13 +364,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     onBuyCar(activeCarSpec.id);
                   }}
                   disabled={coins < activeCarSpec.price}
-                  className={`hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider cursor-pointer ${
+                  className={`hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider shrink-0 inline-flex items-center gap-1.5 ${
                     coins >= activeCarSpec.price
-                      ? 'bg-amber-500 hover:bg-amber-400 text-black shadow-[0_0_12px_rgba(245,158,11,0.4)]'
+                      ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.4)]'
                       : 'bg-white/10 text-slate-500 cursor-not-allowed'
                   }`}
                 >
-                  BUY 🪙 {activeCarSpec.price}
+                  <span>BUY</span>
+                  <Coins className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{activeCarSpec.price}</span>
                 </button>
               ) : selectedCar !== activeCarSpec.id ? (
                 <button
@@ -357,7 +381,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     e.currentTarget.blur();
                     onSelectCar(activeCarSpec.id);
                   }}
-                  className="hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer shadow-[0_0_12px_rgba(56,189,248,0.4)]"
+                  className="hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer shrink-0 shadow-[0_0_12px_rgba(56,189,248,0.4)]"
                 >
                   EQUIP
                 </button>
@@ -372,7 +396,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 border: `1px solid ${activeCarSpec.accentColor}40`,
               }}
             >
-              <span className="text-xl">{activeCarSpec.perkIcon}</span>
+              <span
+                className="p-1.5 rounded bg-black/40 shrink-0 mt-0.5"
+                style={{ color: activeCarSpec.accentColor }}
+              >
+                <CarPerkIcon carId={activeCarSpec.id} className="w-4 h-4" />
+              </span>
               <div className="flex flex-col">
                 <span
                   className="font-display font-bold uppercase tracking-wider"
@@ -387,7 +416,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </div>
 
             {/* Performance Stat Meters */}
-            <div className="grid grid-cols-4 gap-3 text-[10px] text-slate-400 uppercase tracking-wider pt-1 border-t border-white/5 font-mono-num">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 text-[10px] text-slate-400 uppercase tracking-wider pt-1 border-t border-white/5 font-mono-num">
               <div>
                 <span>Speed: </span>
                 <strong className="text-amber-400">{activeCarSpec.topSpeedKmh}</strong>
@@ -409,12 +438,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         {/* Primary Start & Leaderboard CTAs */}
-        <div className="pointer-events-auto flex items-center gap-4 mt-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-3 sm:gap-4 mt-1 sm:mt-2">
           <button
             type="button"
             data-start="true"
             onClick={onStart}
-            className="hud-chamfer bg-[#e11d38] hover:bg-[#f02843] active:scale-[0.98] text-white font-display font-bold text-lg tracking-[0.18em] px-10 py-4 transition-all duration-150 cursor-pointer shadow-[0_12px_34px_rgba(225,29,56,0.45)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+            className="hud-chamfer bg-[#e11d38] hover:bg-[#f02843] active:scale-[0.98] text-white font-display font-bold text-base sm:text-lg tracking-[0.18em] px-8 sm:px-10 py-3.5 sm:py-4 transition-all duration-150 cursor-pointer shadow-[0_12px_34px_rgba(225,29,56,0.45)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
           >
             DRIVE
           </button>
@@ -424,23 +453,28 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               e.currentTarget.blur();
               onShowLeaderboard();
             }}
-            className="hud-panel hud-chamfer px-6 py-4 font-display font-bold text-sm tracking-[0.18em] text-slate-200 hover:text-white hover:border-amber-400/50 hover:bg-white/[0.04] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-2"
+            className="hud-panel hud-chamfer px-5 sm:px-6 py-3.5 sm:py-4 font-display font-bold text-xs sm:text-sm tracking-[0.18em] text-slate-200 hover:text-white hover:border-amber-400/50 hover:bg-white/[0.04] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-2"
           >
-            <span>🏆</span>
+            <Trophy className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
             <span>LEADERBOARD</span>
           </button>
         </div>
       </div>
 
-      {/* Clean Control Hint Footer */}
-      <div className="flex items-center justify-between text-xs text-slate-300/85 hud-text-stroke">
-        <p className="m-0 tracking-wide">
+      {/* Adaptive Control Hint Footer (Desktop keyboard/mouse vs Mobile touch) */}
+      <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-300/85 hud-text-stroke">
+        <p className="m-0 tracking-wide [@media(pointer:coarse)]:hidden">
           Mouse / A D Steer <span className="mx-1.5 text-slate-500">·</span> S / ↓ Brake{' '}
           <span className="mx-1.5 text-slate-500">·</span> Space / Click Nitrous{' '}
           <span className="mx-1.5 text-slate-500">·</span> C Camera{' '}
           <span className="mx-1.5 text-slate-500">·</span> P Pause
         </p>
+        <p className="m-0 tracking-wide hidden [@media(pointer:coarse)]:block">
+          Drag Road to Steer <span className="mx-1.5 text-slate-500">·</span> Hold NOS to Boost{' '}
+          <span className="mx-1.5 text-slate-500">·</span> Hold BRK to Slow
+        </p>
       </div>
     </div>
   );
 };
+

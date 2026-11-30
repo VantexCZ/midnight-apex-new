@@ -569,7 +569,9 @@ export class RaceSimulation {
   public speedTrapIndex = 0;
   public nextSpeedTrapMeters = 1500;
   private nextCheckpointMeters = 1000;
+  private shieldRechargeAtMeters: number | null = null;
   private nearMissStreakTimes: number[] = []; // timestamps (elapsedPlayTime) of recent near-misses
+  private streakTierAwarded = 0;
   private draftingCarId: number | null = null;
 
   // 1v1 Street Rival Outrun state
@@ -689,6 +691,7 @@ export class RaceSimulation {
     this.coinsBankedInRun = 0;
     this.selectedCar = carId ?? loadSelectedCar();
     this.shieldActive = this.selectedCar === 'titan_vulcan';
+    this.shieldRechargeAtMeters = null;
     this.coinSpawnTimer = 0.8;
     this.checkpointCount = 0;
     this.slingshotCount = 0;
@@ -697,6 +700,7 @@ export class RaceSimulation {
     this.nextSpeedTrapMeters = 1500;
     this.nextCheckpointMeters = 1000;
     this.nearMissStreakTimes = [];
+    this.streakTierAwarded = 0;
     this.draftingCarId = null;
     this.activeRival = null;
     this.rivalEncountersCompleted = 0;
@@ -848,17 +852,43 @@ export class RaceSimulation {
     this.crashing = false;
     this.crashTimer = 0;
     this.timeScale = 1;
+    this.slowMoTimer = 0;
+    this.slowMoTarget = 1;
+    this.cameraTrauma = 0;
+    this.wasNitrousActive = false;
+    this.score = 0;
+    this.multiplier = 1;
+    this.maxMultiplier = 1;
+    this.comboTimer = 0;
+    this.nearMissChain = 0;
+    this.longestChain = 0;
+    this.nearMissCount = 0;
+    this.distanceMeters = 0;
+    this.elapsedPlayTime = 0;
     this.apexOverdrive = false;
     this.overdriveIntensity = 0;
     this.coins = [];
     this.coinsCollectedInRun = 0;
     this.coinsBankedInRun = 0;
+    this.checkpointCount = 0;
+    this.nextCheckpointMeters = 1000;
+    this.slingshotCount = 0;
+    this.speedTrapsCleared = 0;
+    this.speedTrapIndex = 0;
+    this.nextSpeedTrapMeters = 1500;
+    this.nearMissStreakTimes = [];
+    this.streakTierAwarded = 0;
+    this.shieldActive = this.selectedCar === 'titan_vulcan';
+    this.shieldRechargeAtMeters = null;
+    this.rivalEncountersCompleted = 0;
     this.rivalsDefeated = 0;
+    this.nextRivalTriggerMeters = getNextRivalTriggerDistance(0);
     this.draftingCarId = null;
     this.activeRival = null;
     this.bufferedRivalProfile = null;
     this.rivalPrefetchTargetMeters = -1;
     this.player = this.createInitialPlayer();
+    this.topSpeedKmh = Math.round(this.player.speedKmh);
     this.seedTitleTraffic();
   }
 
@@ -917,6 +947,15 @@ export class RaceSimulation {
       distanceMeters: Math.ceil(remaining),
       targetKmh: this.getSpeedTrapTargetKmh(this.speedTrapIndex),
     };
+  }
+
+  public getShieldRechargeRemainingKm(): number | null {
+    if (this.selectedCar !== 'titan_vulcan' || this.shieldActive) {
+      return null;
+    }
+    const targetMeters =
+      this.shieldRechargeAtMeters ?? (Math.floor(this.checkpointCount / 2) + 1) * 2000;
+    return Math.max(0, (targetMeters - this.distanceMeters) / 1000);
   }
 
   public getRecommendedEscapeLane(): number {
@@ -1239,7 +1278,10 @@ export class RaceSimulation {
       this.player.vx = damp(this.player.vx, 0, 12.5, simDt);
     }
 
-    this.player.x += this.player.vx * simDt;
+    const curveInfo = getHighwayCurvature(this.distanceMeters);
+    // Apply steering velocity + subtle lateral centrifugal curve drift BEFORE guardrail contact check
+    const curveDriftDx = -curveInfo.curvature * 0.016 * (this.player.speedMs / 60) * simDt;
+    this.player.x += this.player.vx * simDt + curveDriftDx;
 
     // Guardrail contact & spark scrape
     this.player.scrapingSide = 0;
@@ -1266,13 +1308,6 @@ export class RaceSimulation {
     }
 
     const actualVx = (this.player.x - prevX) / Math.max(simDt, 0.0001);
-    const curveInfo = getHighwayCurvature(this.distanceMeters);
-    // Subtle lateral centrifugal drift force from highway curves
-    this.player.x = clamp(
-      this.player.x - curveInfo.curvature * 0.016 * (this.player.speedMs / 60) * simDt,
-      -PLAYER_MAX_X,
-      PLAYER_MAX_X,
-    );
     const targetYaw = clamp(-actualVx * 0.0155 - curveInfo.curvature * 0.022, -0.22, 0.22);
     const targetRoll = clamp(-actualVx * 0.0115 - curveInfo.curvature * 0.014, -0.14, 0.14);
     const targetPitch = isBraking ? 0.024 : canBoost || this.player.slingshotTimer > 0 ? -0.024 : 0;
@@ -1289,7 +1324,19 @@ export class RaceSimulation {
     const overdriveMult = this.apexOverdrive ? 1.5 : 1.0;
     this.score += dz * 2.2 * speedFactor * this.multiplier * boostMult * overdriveMult;
 
-    // Checkpoint: every 1km award 500 points + 10 coins (and recharge Titan Vulcan Aegis Shield every 2km)
+    // Exact 2.0 km Titan Vulcan Aegis Shield recharge after absorbing a crash
+    if (
+      this.selectedCar === 'titan_vulcan' &&
+      !this.shieldActive &&
+      this.shieldRechargeAtMeters !== null &&
+      this.distanceMeters >= this.shieldRechargeAtMeters
+    ) {
+      this.shieldActive = true;
+      this.shieldRechargeAtMeters = null;
+      events.shieldRecharged = true;
+    }
+
+    // Checkpoint: every 1km award 500 points + 10 coins (and fallback 2km even-checkpoint recharge if shield was depleted externally)
     if (this.distanceMeters >= this.nextCheckpointMeters) {
       this.nextCheckpointMeters += 1000;
       this.checkpointCount += 1;
@@ -1299,6 +1346,7 @@ export class RaceSimulation {
       if (
         this.selectedCar === 'titan_vulcan' &&
         !this.shieldActive &&
+        this.shieldRechargeAtMeters === null &&
         this.checkpointCount % 2 === 0
       ) {
         this.shieldActive = true;
@@ -1382,18 +1430,22 @@ export class RaceSimulation {
       return events;
     }
 
-    // 6. Collision & Near-Miss detection
+    // 6. Collision & Near-Miss detection (swept-Z interval prevents tunneling past thin motorcycles at 430+ km/h)
     for (const car of this.traffic) {
       if (car.crashed) continue;
 
       const dx = Math.abs(this.player.x - car.x);
       const dzDist = Math.abs(car.z - this.player.z);
+      const prevCarZ = car.z - (this.player.speedMs - car.speedMs) * simDt;
 
       // Forgiving motorsport hitbox
       const hitHalfW = (PLAYER_HALF_WIDTH + car.halfWidth) * 0.85;
       const hitHalfL = (PLAYER_HALF_LENGTH + car.halfLength) * 0.86;
+      const sweptZOverlap =
+        dzDist < hitHalfL ||
+        (prevCarZ <= this.player.z + hitHalfL && car.z >= this.player.z - hitHalfL);
 
-      if (dx < hitHalfW && dzDist < hitHalfL) {
+      if (dx < hitHalfW && sweptZOverlap) {
         this.triggerCollision(car, events);
         break;
       }
@@ -1463,21 +1515,31 @@ export class RaceSimulation {
             };
             events.nearMisses.push(nmEvent);
 
-            // Near-miss streak: 3+ within 4 seconds → TRIPLE THREAT callout
+            // Escalating near-miss streaks within a rolling 4s window: TRIPLE THREAT -> QUAD THREAT -> UNSTOPPABLE
             const now = this.elapsedPlayTime;
-            this.nearMissStreakTimes.push(now);
-            // Drop events older than 4 seconds
             this.nearMissStreakTimes = this.nearMissStreakTimes.filter((t) => now - t <= 4.0);
-            if (this.nearMissStreakTimes.length >= 3) {
-              const callout = this.nearMissStreakTimes.length >= 5
-                ? 'UNSTOPPABLE'
-                : this.nearMissStreakTimes.length >= 4
-                  ? 'QUAD THREAT'
-                  : 'TRIPLE THREAT';
-              events.streakCallout = callout;
-              this.score += 1000;
-              // Clear so we don't re-trigger until 3 more accumulate
+            if (this.nearMissStreakTimes.length < 3) {
+              this.streakTierAwarded = 0;
+            }
+            this.nearMissStreakTimes.push(now);
+            const streakCount = this.nearMissStreakTimes.length;
+            if (streakCount >= 5) {
+              events.streakCallout = 'UNSTOPPABLE';
+              events.streakBonusPoints = 2500;
+              this.score += 2500;
+              // Reset window after reaching top tier so player can chain a fresh streak
               this.nearMissStreakTimes = [];
+              this.streakTierAwarded = 0;
+            } else if (streakCount === 4 && this.streakTierAwarded < 4) {
+              events.streakCallout = 'QUAD THREAT';
+              events.streakBonusPoints = 1500;
+              this.score += 1500;
+              this.streakTierAwarded = 4;
+            } else if (streakCount === 3 && this.streakTierAwarded < 3) {
+              events.streakCallout = 'TRIPLE THREAT';
+              events.streakBonusPoints = 1000;
+              this.score += 1000;
+              this.streakTierAwarded = 3;
             }
           }
         }
@@ -1848,6 +1910,7 @@ export class RaceSimulation {
 
     for (let i = this.coins.length - 1; i >= 0; i--) {
       const coin = this.coins[i];
+      const prevZ = coin.z;
       coin.z += this.player.speedMs * simDt;
 
       // Magnetic collector perk for PHANTOM HYPERION
@@ -1861,8 +1924,9 @@ export class RaceSimulation {
         }
       }
 
-      // Check pickup
-      if (!coin.collected && Math.abs(coin.z) < 1.4 && Math.abs(this.player.x - coin.x) < 1.15) {
+      // Swept-Z pickup prevents coins from tunneling past at 400+ km/h on low-FPS frames
+      const zHit = coin.z >= -1.4 && prevZ <= 1.4;
+      if (!coin.collected && zHit && Math.abs(this.player.x - coin.x) < 1.15) {
         coin.collected = true;
         const add = isTitan ? 2 : 1;
         this.coinsCollectedInRun += add;
@@ -1933,8 +1997,9 @@ export class RaceSimulation {
 
   private triggerCollision(car: TrafficEntity, events: SimTickEvents): void {
     if (this.shieldActive) {
-      // Kinetic Aegis absorbs 1 full collision!
+      // Kinetic Aegis absorbs 1 full collision and begins exact 2.0 km recharge!
       this.shieldActive = false;
+      this.shieldRechargeAtMeters = this.distanceMeters + 2000;
       this.cameraTrauma = 0.72;
       const sideSign = this.player.x >= car.x ? 1 : -1;
       this.player.vx = sideSign * 4.5;
@@ -1956,6 +2021,7 @@ export class RaceSimulation {
     this.cameraTrauma = 1.0;
     this.player.nitrousActive = false;
     this.nearMissStreakTimes = []; // reset near-miss streak on crash
+    this.streakTierAwarded = 0;
 
     const sideSign = this.player.x >= car.x ? 1 : -1;
     this.player.crashVx = sideSign * (7.5 + this.rand() * 3.5);

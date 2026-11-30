@@ -179,6 +179,7 @@ export interface HudSnapshot {
   slipstream: number; // 0..1
   slingshotActive: boolean;
   shieldActive: boolean;
+  shieldRechargeRemainingKm?: number | null;
   cameraMode: CameraMode;
   quality: QualityPreset;
   muted: boolean;
@@ -278,6 +279,7 @@ export interface SimTickEvents {
   slingshotPoints: number;
   checkpointReached: boolean;
   streakCallout: string | null;
+  streakBonusPoints?: number;
   rivalPrefetchNeeded: boolean;
   rivalApproaching: RivalProfile | null;
   rivalIntroTriggered: RivalProfile | null;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { Coins, RotateCw, Settings, Trophy } from 'lucide-react';
 import type { BestRecords, RunStats } from '../game/types';
 
 interface PauseModalProps {
@@ -32,7 +33,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             PAUSED
           </h2>
           <p className="text-xs text-slate-400 m-0">
-            Press P or Esc to continue driving
+            Press P or Esc to resume · R to quick-restart
           </p>
         </div>
 
@@ -50,16 +51,23 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               onClick={onOpenSettings}
               className="hud-chamfer-sm w-full py-3 px-5 bg-white/[0.07] hover:bg-white/[0.13] border border-white/15 text-slate-100 font-display font-semibold text-sm tracking-[0.14em] uppercase transition-colors cursor-pointer flex items-center justify-between"
             >
-              <span>⚙️ Settings</span>
+              <span className="inline-flex items-center gap-2">
+                <Settings className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                <span>Settings</span>
+              </span>
               <span className="text-[10px] text-amber-300 font-mono">Options</span>
             </button>
           )}
           <button
             type="button"
             onClick={onRestart}
-            className="hud-chamfer-sm w-full py-3 px-5 bg-white/[0.04] hover:bg-white/[0.1] border border-white/12 text-slate-200 font-display font-semibold text-sm tracking-[0.14em] uppercase transition-colors cursor-pointer"
+            className="hud-chamfer-sm w-full py-3 px-5 bg-white/[0.04] hover:bg-white/[0.1] border border-white/12 text-slate-200 font-display font-semibold text-sm tracking-[0.14em] uppercase transition-colors cursor-pointer flex items-center justify-between"
           >
-            Restart Run
+            <span className="inline-flex items-center gap-2">
+              <RotateCw className="w-4 h-4 text-slate-300" aria-hidden="true" />
+              <span>Restart Run</span>
+            </span>
+            <span className="text-[10px] text-slate-400 font-mono">[R]</span>
           </button>
           <button
             type="button"
@@ -145,7 +153,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         </div>
 
         {/* 4 Crisp Motorsport Stat Columns */}
-        <div className="grid grid-cols-4 gap-3 border-t border-b border-white/10 py-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-b border-white/10 py-4">
           <div className="flex flex-col gap-1">
             <span className="text-[10px] font-semibold tracking-[0.16em] text-slate-400 uppercase">
               Best Score
@@ -186,8 +194,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <span className="font-mono-num font-bold text-base text-amber-400">
               +{run.coinsCollected ?? 0}
             </span>
-            <span className="text-[10px] text-amber-500/80 font-mono-num">
-              🪙 Banked
+            <span className="text-[10px] text-amber-500/80 font-mono-num inline-flex items-center gap-1">
+              <Coins className="w-3 h-3" aria-hidden="true" />
+              <span>Banked</span>
             </span>
           </div>
         </div>
@@ -211,9 +220,10 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 <button
                   type="button"
                   onClick={onOpenLeaderboard}
-                  className="text-xs font-medium text-amber-400 hover:text-amber-300 underline underline-offset-4 cursor-pointer"
+                  className="text-xs font-medium text-amber-400 hover:text-amber-300 underline underline-offset-4 cursor-pointer inline-flex items-center gap-1"
                 >
-                  🏆 Leaderboard
+                  <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Leaderboard</span>
                 </button>
               )}
               <button

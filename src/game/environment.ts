@@ -283,6 +283,7 @@ export class HighwayEnvironment {
   private acousticFrameInstanced!: THREE.InstancedMesh;
   private acousticGlassInstanced!: THREE.InstancedMesh;
   private acousticMeta: Array<{ side: -1 | 1; z: number; clusterNorm: number }> = [];
+  private acousticWrapSpan = 4 * 96;
 
   private signPostInstanced!: THREE.InstancedMesh;
   private signBoardInstanced!: THREE.InstancedMesh;
@@ -366,6 +367,7 @@ export class HighwayEnvironment {
     uRainTime: { value: 0 },
     uRoadScroll: { value: 0 },
     uInTunnel: { value: 0 },
+    uRainIntensity: { value: 1 },
   };
   private roadGeo: THREE.PlaneGeometry;
   private roadBasePositions!: Float32Array;
@@ -377,6 +379,12 @@ export class HighwayEnvironment {
   private railMesh!: THREE.Mesh;
   private railBasePositions!: Float32Array;
 
+  // 3D Highway Speed Trap Radar Portal Gate (twin stanchions, laser scan beam & camera flash strobe)
+  private speedTrapGroup = new THREE.Group();
+  private speedTrapBeamMat!: THREE.MeshBasicMaterial;
+  private speedTrapFlashMat!: THREE.MeshBasicMaterial;
+  private speedTrapFlashMesh!: THREE.Mesh;
+
   // Biome Tunnel continuous shell enclosure, structural ribs & scrolling lights
   private tunnelShellMesh!: THREE.Mesh;
   private tunnelShellBasePositions!: Float32Array;
@@ -385,6 +393,7 @@ export class HighwayEnvironment {
   private tunnelLightInstanced!: THREE.InstancedMesh;
   private tunnelRibInstanced!: THREE.InstancedMesh;
   private tunnelLightZ = new Float32Array(18);
+  private activeTunnelBaySpacing = 24;
   private skyDomeMesh!: THREE.Mesh;
   private inTunnel = false;
 
@@ -519,12 +528,14 @@ export class HighwayEnvironment {
       shader.uniforms.uRainTime = this.roadUniforms.uRainTime;
       shader.uniforms.uRoadScroll = this.roadUniforms.uRoadScroll;
       shader.uniforms.uInTunnel = this.roadUniforms.uInTunnel;
+      shader.uniforms.uRainIntensity = this.roadUniforms.uRainIntensity;
 
       shader.fragmentShader =
         `
         uniform float uRainTime;
         uniform float uRoadScroll;
         uniform float uInTunnel;
+        uniform float uRainIntensity;
         float roadHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
@@ -543,11 +554,19 @@ export class HighwayEnvironment {
         ` + shader.fragmentShader;
 
       shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `
+        #include <roughnessmap_fragment>
+        roughnessFactor = mix(max(roughnessFactor, 0.58), roughnessFactor, uRainIntensity);
+        `,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
         '#include <normal_fragment_maps>',
         `
         #include <normal_fragment_maps>
         #ifdef USE_ROUGHNESSMAP
-          float puddleMask = smoothstep(0.24, 0.05, roughnessFactor) * (1.0 - uInTunnel);
+          float puddleMask = smoothstep(0.24, 0.05, roughnessFactor) * (1.0 - uInTunnel) * uRainIntensity;
           if (puddleMask > 0.01) {
             vec2 ripUv = vRoughnessMapUv * vec2(22.0, 26.0);
             vec2 rip = rainRippleGrad(ripUv, uRainTime) + rainRippleGrad(ripUv * 1.65 + 4.3, uRainTime * 1.18) * 0.65;
@@ -557,7 +576,7 @@ export class HighwayEnvironment {
         `,
       );
     };
-    this.roadMat.customProgramCacheKey = () => 'midnight-apex-wet-puddle-ripples-v1';
+    this.roadMat.customProgramCacheKey = () => 'midnight-apex-wet-puddle-ripples-v3';
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
     roadMesh.position.set(0, 0, -ROAD_LENGTH / 2 + 44);
@@ -756,6 +775,9 @@ export class HighwayEnvironment {
 
     // 6c. Bespoke Location-Specific 3D Landmarks (Suspension Bridge Spans, Refinery Silos, Skyway Portal Arches)
     this.buildLocationLandmarks(steelMat);
+
+    // 6d. 3D Highway Speed Trap Radar Gate (curved-road aligned laser gantry & strobe flash)
+    this.buildSpeedTrapGate(steelMat);
 
     // 7. Layered Photorealistic Metropolitan World (Roadside Trees, Mid-Rise Storefronts, Multi-Archetype Towers & Cranes)
     this.buildInstancedSkyline(steelMat);
@@ -1512,11 +1534,8 @@ export class HighwayEnvironment {
       }),
     );
     const siloBeaconMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xffc864,
-        emissive: new THREE.Color(0xff5e1a),
-        emissiveIntensity: 4.2,
-        roughness: 0.2,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
       }),
     );
 
@@ -2303,6 +2322,18 @@ export class HighwayEnvironment {
       z: b.z,
       clusterNorm: b.clusterNorm,
     }));
+    if (this.acousticMeta.length > 0) {
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < this.acousticMeta.length; i++) {
+        const bz = this.acousticMeta[i].z;
+        if (bz < minZ) minZ = bz;
+        if (bz > maxZ) maxZ = bz;
+      }
+      this.acousticWrapSpan = Math.max(384, maxZ - minZ + 92);
+    } else {
+      this.acousticWrapSpan = 4 * 96;
+    }
     this.lamps = layout.lamps.map((l) => ({ z: l.z, isWarm: l.isWarm }));
     for (let i = 0; i < GANTRY_COUNT; i++) {
       this.gantryZ[i] = layout.gantryZ[i] ?? -78 - i * GANTRY_SPACING;
@@ -2689,6 +2720,7 @@ export class HighwayEnvironment {
   public setSunset(val: number): void {
     this.sunsetVal = val;
     this.skyDomeMat.uniforms.uSunset.value = val;
+    this.roadUniforms.uRainIntensity.value = 1 - val;
     this.roadMat.color.setRGB(
       1.0 + val * 0.10,
       0.98 + val * 0.01,
@@ -2883,7 +2915,7 @@ export class HighwayEnvironment {
     }
     this.updateOverpassInstances();
 
-    const acousticSpan = 4 * 96;
+    const acousticSpan = this.acousticWrapSpan;
     for (let i = 0; i < this.acousticMeta.length; i++) {
       let z = this.acousticMeta[i].z + dz;
       if (z > 34) z -= acousticSpan;
@@ -2923,10 +2955,16 @@ export class HighwayEnvironment {
 
     // 5. Tunnel enclosure & outdoor lighting switches
     const LIGHT_SPANS = 18;
-    const LIGHT_SPACING = 24;
+    const LIGHT_SPACING = Math.max(16, style.tunnelBaySpacing || 24);
     const lightSpanTotal = LIGHT_SPANS * LIGHT_SPACING;
 
     if (this.inTunnel) {
+      if (Math.abs(this.activeTunnelBaySpacing - LIGHT_SPACING) > 0.25) {
+        this.activeTunnelBaySpacing = LIGHT_SPACING;
+        for (let i = 0; i < LIGHT_SPANS; i++) {
+          this.tunnelLightZ[i] = 20 - i * LIGHT_SPACING;
+        }
+      }
       this.tunnelWallMat.color.setHex(style.tunnelWallHex);
       this.tunnelStripMat.color.setHex(style.tunnelLightHex);
       this.tunnelStripMat.emissive.setHex(style.tunnelLightHex);
@@ -3115,7 +3153,119 @@ export class HighwayEnvironment {
 
     this.skyDomeMat.uniforms.uOverdrive.value = overdriveIntensity;
     this.skyDomeMat.uniforms.uTime.value = elapsedTime;
-    this.roadMat.envMapIntensity = 2.4 + overdriveIntensity * 0.45 + this.lightningVal * 1.4;
+    this.roadMat.envMapIntensity =
+      Math.max(1.4, 2.4 - this.sunsetVal * 0.65) + overdriveIntensity * 0.45 + this.lightningVal * 1.4;
+  }
+
+  private buildSpeedTrapGate(steelMat: THREE.MeshStandardMaterial): void {
+    const spanX = ROAD_HALF_WIDTH + 0.85;
+    const rawPost = new THREE.BoxGeometry(0.46, 6.2, 0.52);
+    const rawCross = new THREE.BoxGeometry(spanX * 2 + 0.9, 0.42, 0.56);
+    const rawCamPod = new THREE.BoxGeometry(0.62, 0.36, 0.78);
+
+    const frameGeo = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(rawPost, -spanX, 3.1, 0),
+        bakeGeometry(rawPost, spanX, 3.1, 0),
+        bakeGeometry(rawCross, 0, 6.0, 0),
+        bakeGeometry(rawCamPod, -3.6, 5.65, 0.25),
+        bakeGeometry(rawCamPod, 3.6, 5.65, 0.25),
+      ]),
+    );
+    rawPost.dispose();
+    rawCross.dispose();
+    rawCamPod.dispose();
+    this.speedTrapGroup.add(new THREE.Mesh(frameGeo, steelMat));
+
+    // Twin laser scan beams (wide glowing asphalt radar line + overhead light bar + vertical side lasers)
+    const rawGroundLaser = new THREE.PlaneGeometry(ROAD_WIDTH + 0.8, 0.72);
+    rawGroundLaser.rotateX(-Math.PI / 2);
+    const rawTopLaser = new THREE.BoxGeometry(ROAD_WIDTH + 1.0, 0.24, 0.24);
+    const rawSideLaser = new THREE.BoxGeometry(0.22, 5.7, 0.22);
+    const rawCamLens = new THREE.BoxGeometry(0.42, 0.22, 0.16);
+    const laserGeo = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(rawGroundLaser, 0, 0.06, 0),
+        bakeGeometry(rawTopLaser, 0, 5.72, 0.28),
+        bakeGeometry(rawSideLaser, -(spanX - 0.28), 2.9, 0.26),
+        bakeGeometry(rawSideLaser, spanX - 0.28, 2.9, 0.26),
+        bakeGeometry(rawCamLens, -3.6, 5.65, 0.68),
+        bakeGeometry(rawCamLens, 3.6, 5.65, 0.68),
+      ]),
+    );
+    rawGroundLaser.dispose();
+    rawTopLaser.dispose();
+    rawSideLaser.dispose();
+    rawCamLens.dispose();
+
+    this.speedTrapBeamMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0x22d3ee,
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.speedTrapGroup.add(new THREE.Mesh(laserGeo, this.speedTrapBeamMat));
+
+    // Camera strobe flash curtain when crossing the radar beam
+    const flashGeo = this.track(new THREE.PlaneGeometry(ROAD_WIDTH + 1.4, 5.8));
+    this.speedTrapFlashMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.speedTrapFlashMesh = new THREE.Mesh(flashGeo, this.speedTrapFlashMat);
+    this.speedTrapFlashMesh.position.set(0, 2.9, 0.1);
+    this.speedTrapGroup.add(this.speedTrapFlashMesh);
+
+    this.speedTrapGroup.visible = false;
+    this.group.add(this.speedTrapGroup);
+  }
+
+  public updateSpeedTrapGate(
+    gateDistanceMeters: number,
+    playerDistanceMeters: number,
+    playerMeetsTarget: boolean,
+    flashTimer: number,
+    flashPassed: boolean,
+    elapsedTime: number,
+    visibleInState: boolean,
+  ): void {
+    if (!visibleInState) {
+      this.speedTrapGroup.visible = false;
+      return;
+    }
+    const z = -(gateDistanceMeters - playerDistanceMeters);
+    if (z < -310 || z > 28) {
+      this.speedTrapGroup.visible = false;
+      return;
+    }
+
+    const curve = getHighwayCurvature(Math.max(0, gateDistanceMeters));
+    this.speedTrapGroup.visible = true;
+    this.speedTrapGroup.position.set(curve.lateralOffset, 0, z);
+    this.speedTrapGroup.rotation.set(0, -curve.curvature * 0.015, 0);
+
+    const pulse = 0.72 + 0.28 * Math.sin(elapsedTime * 11.0);
+    if (flashTimer > 0) {
+      this.speedTrapBeamMat.color.setHex(flashPassed ? 0x34d399 : 0xf43f5e);
+      this.speedTrapBeamMat.opacity = 1.0;
+      this.speedTrapFlashMesh.visible = true;
+      this.speedTrapFlashMat.color.setHex(flashPassed ? 0xd1fae5 : 0xfda4af);
+      this.speedTrapFlashMat.opacity = Math.min(0.65, flashTimer * 1.4);
+    } else {
+      this.speedTrapBeamMat.color.setHex(playerMeetsTarget ? 0x34d399 : 0x22d3ee);
+      this.speedTrapBeamMat.opacity = 0.76 * pulse;
+      this.speedTrapFlashMesh.visible = false;
+    }
   }
 
   public isTunnelBiome(): boolean {

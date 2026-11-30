@@ -168,6 +168,9 @@ export class MidnightApexEngine {
   private callout: HudCallout | null = null;
   private calloutTimer = 0;
   private checkpointFlashTimer = 0;
+  private speedTrapFlashTimer = 0;
+  private speedTrapFlashPassed = true;
+  private lastSpeedTrapGateMeters = 1500;
   private zoneBanner: string | null = null;
   private zoneBannerTimer = 0;
   private lastZoneName = '';
@@ -373,6 +376,18 @@ export class MidnightApexEngine {
       jumpToDistance: (meters: number) => {
         this.sim.distanceMeters = Math.max(0, meters);
         this.highway.update(0, 0, this.elapsedTime, this.sim.overdriveIntensity, this.sim.distanceMeters);
+        const gateMeters =
+          this.speedTrapFlashTimer > 0 ? this.lastSpeedTrapGateMeters : this.sim.nextSpeedTrapMeters;
+        const trapTargetKmh = this.sim.getSpeedTrapTargetKmh(this.sim.speedTrapIndex);
+        this.highway.updateSpeedTrapGate(
+          gateMeters,
+          this.sim.distanceMeters,
+          this.sim.player.speedKmh >= trapTargetKmh,
+          this.speedTrapFlashTimer,
+          this.speedTrapFlashPassed,
+          this.elapsedTime,
+          this.sim.state !== 'title',
+        );
         if (this.timeOfDay === 'midnight') {
           const targetHex = this.highway.getTargetFogColorHex();
           if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.color.setHex(targetHex);
@@ -417,20 +432,33 @@ export class MidnightApexEngine {
 
     // Snap camera to initial framing and render Frame 0 synchronously so first paint is never black
     const p = this.sim.player;
+    const initCurve = getHighwayCurvature(this.sim.distanceMeters);
+    const pWorldX0 = p.x + initCurve.lateralOffset;
     if (this.sim.state === 'title') {
-      this._camPos.set(p.x - 2.45, 1.56, 5.85);
-      this._camLook.set(p.x - 1.15, 0.72, -6.5);
+      this._camPos.set(pWorldX0 - 2.45, 1.56, 5.85);
+      this._camLook.set(pWorldX0 - 1.15, 0.72, -6.5);
       this.camFov = 50;
     } else {
-      this._camPos.set(p.x * 0.94, 2.08, 5.45);
-      this._camLook.set(p.x, 0.95, -24);
+      this._camPos.set(pWorldX0 * 0.94, 2.08, 5.45);
+      this._camLook.set(pWorldX0, 0.95, -24);
       this.camFov = 62;
     }
     this.camera.fov = this.camFov;
     this.camera.updateProjectionMatrix();
     this.syncPlayerVisuals(0.016);
     this.syncTrafficVisuals(0.016);
-    this.effects.update(0.016, 0, p.x, p.speedMs, 0, false, this.quality);
+    this.effects.update(
+      0.016,
+      0,
+      pWorldX0,
+      p.speedMs,
+      0,
+      false,
+      this.quality,
+      0,
+      this.highway.isTunnelBiome(),
+      this.timeOfDay === 'sunset',
+    );
     this.camera.position.copy(this._camPos);
     this.camera.lookAt(this._camLook);
     this.effects.render(
@@ -614,6 +642,13 @@ export class MidnightApexEngine {
       return;
     }
 
+    // Quick-restart run from Pause menu via R
+    if (code === 'KeyR' && this.sim.state === 'paused') {
+      e.preventDefault();
+      this.startGame();
+      return;
+    }
+
     // Camera switch via C
     if (code === 'KeyC') {
       this.cycleCamera();
@@ -754,6 +789,9 @@ export class MidnightApexEngine {
 
     this.callout = null;
     this.calloutTimer = 0;
+    this.checkpointFlashTimer = 0;
+    this.speedTrapFlashTimer = 0;
+    this.lastSpeedTrapGateMeters = 1500;
     this.zoneBanner = null;
     this.zoneBannerTimer = 0;
     this.rivalIntroWasLocked = false;
@@ -853,8 +891,23 @@ export class MidnightApexEngine {
     this.clearHeldInputs();
     this.callout = null;
     this.calloutTimer = 0;
+    this.checkpointFlashTimer = 0;
+    this.speedTrapFlashTimer = 0;
+    this.zoneBanner = null;
+    this.zoneBannerTimer = 0;
     this.rivalRig.group.visible = false;
     this.sim.returnToTitle();
+    this.lastZoneName = getZoneAtDistance(0).name;
+    this.highway.update(0, 0, this.elapsedTime, 0, 0);
+    if (this.timeOfDay === 'midnight') {
+      const targetHex = this.highway.getTargetFogColorHex();
+      if (this.scene.background instanceof THREE.Color) {
+        this.scene.background.setHex(targetHex);
+      }
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(targetHex);
+      }
+    }
     this.cachedTotalCoins = loadTotalCoins();
     this.sound.setPaused(false);
     this.syncBodyState();
@@ -987,6 +1040,9 @@ export class MidnightApexEngine {
     if (this.highway) {
       this.highway.setSunset(isSunset ? 1 : 0);
     }
+    if (this.effects) {
+      this.effects.setWeatherVisibility(this.highway ? this.highway.isTunnelBiome() : false, isSunset, this.quality);
+    }
   }
 
   public setQuality(preset: QualityPreset): void {
@@ -1097,6 +1153,7 @@ export class MidnightApexEngine {
       slipstream: this.sim.player.slipstream,
       slingshotActive: this.sim.player.slingshotTimer > 0,
       shieldActive: this.sim.shieldActive,
+      shieldRechargeRemainingKm: this.sim.getShieldRechargeRemainingKm(),
       cameraMode: this.cameraMode,
       quality: this.quality,
       muted: this.sound.isMuted(),
@@ -1109,7 +1166,7 @@ export class MidnightApexEngine {
       biome: currentZone.biome,
       routeShield: procZone?.routeShield,
       districtTag: procZone?.districtTag,
-      zoneDescription: procZone?.districtTag,
+      zoneDescription: procZone?.ambientDescription ?? currentZone.ambientDescription,
       routeCode: this.currentMap?.routeCode,
       routeSeed: this.currentMap?.seed,
       routeSummary: this.currentMap?.routeSummary,
@@ -1205,14 +1262,16 @@ export class MidnightApexEngine {
       this.sound.playBackfirePop();
     }
     if (events.scrapeIntensity > 0 && events.scrapeSide !== 0) {
-      const sparkX = this.sim.player.x + events.scrapeSide * 0.96;
+      const pCurve = getHighwayCurvature(this.sim.distanceMeters);
+      const sparkX = this.sim.player.x + pCurve.lateralOffset + events.scrapeSide * 0.96;
       this.effects.emitSparks(sparkX, 0.52, 0.2, 4, -events.scrapeSide, false);
     }
 
     for (const nm of events.nearMisses) {
       this.sound.playNearMiss(nm.side, nm.tier, nm.overdriveJustActivated);
       if (nm.brushSparks) {
-        this.effects.emitSparks(nm.worldX, 0.65, nm.worldZ, 12, -nm.side, false);
+        const nmCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - nm.worldZ));
+        this.effects.emitSparks(nm.worldX + nmCurve.lateralOffset, 0.65, nm.worldZ, 12, -nm.side, false);
       }
       this.callout = {
         id: nm.id,
@@ -1226,8 +1285,11 @@ export class MidnightApexEngine {
 
     if (events.crashTriggered && events.crashPoint) {
       this.sound.playCrash();
+      const crashCurve = getHighwayCurvature(
+        Math.max(0, this.sim.distanceMeters - events.crashPoint.z),
+      );
       this.effects.emitSparks(
-        events.crashPoint.x,
+        events.crashPoint.x + crashCurve.lateralOffset,
         0.85,
         events.crashPoint.z,
         54,
@@ -1278,7 +1340,17 @@ export class MidnightApexEngine {
 
     if (events.shieldAbsorbed && events.crashPoint) {
       this.sound.playShieldAbsorb();
-      this.effects.emitSparks(events.crashPoint.x, 0.85, events.crashPoint.z, 32, 0, true);
+      const shieldCurve = getHighwayCurvature(
+        Math.max(0, this.sim.distanceMeters - events.crashPoint.z),
+      );
+      this.effects.emitSparks(
+        events.crashPoint.x + shieldCurve.lateralOffset,
+        0.85,
+        events.crashPoint.z,
+        32,
+        0,
+        true,
+      );
       this.callout = {
         id: Date.now(),
         label: 'AEGIS ABSORB',
@@ -1290,10 +1362,11 @@ export class MidnightApexEngine {
     }
 
     if (events.streakCallout) {
+      const streakPts = events.streakBonusPoints ?? 1000;
       this.callout = {
         id: Date.now(),
         label: events.streakCallout,
-        sublabel: '+1,000 STREAK BONUS',
+        sublabel: `+${streakPts.toLocaleString()} STREAK BONUS`,
         tier: 'OVERDRIVE',
       };
       this.calloutTimer = 1.35;
@@ -1302,6 +1375,9 @@ export class MidnightApexEngine {
 
     if (events.speedTrap) {
       const trap = events.speedTrap;
+      this.lastSpeedTrapGateMeters = this.sim.nextSpeedTrapMeters - 1500;
+      this.speedTrapFlashTimer = 0.55;
+      this.speedTrapFlashPassed = trap.passed;
       this.sound.playSpeedTrap(trap.passed);
       if (trap.passed) {
         this.callout = {
@@ -1320,6 +1396,9 @@ export class MidnightApexEngine {
       }
       this.calloutTimer = 2.0;
       this.pushHudState(true);
+    }
+    if (this.speedTrapFlashTimer > 0) {
+      this.speedTrapFlashTimer = Math.max(0, this.speedTrapFlashTimer - dt);
     }
 
     // 1v1 Street Rival discrete events (Gemini prefetch, rear overtake roar, freeze-frame dossier, win/escape)
@@ -1442,8 +1521,25 @@ export class MidnightApexEngine {
     this.syncRivalVisuals(visualSimDt);
     this.highway.updateCoins(this.sim.coins, this.elapsedTime);
 
-    // Atmospheric distant thunderstorm sheet lightning
-    if (this.timeOfDay === 'midnight') {
+    // 3D Highway Speed Trap Laser Portal Gate (curves seamlessly with road & strobes on crossing)
+    const gateMeters =
+      this.speedTrapFlashTimer > 0 ? this.lastSpeedTrapGateMeters : this.sim.nextSpeedTrapMeters;
+    const trapTargetKmh = this.sim.getSpeedTrapTargetKmh(this.sim.speedTrapIndex);
+    this.highway.updateSpeedTrapGate(
+      gateMeters,
+      this.sim.distanceMeters,
+      this.sim.player.speedKmh >= trapTargetKmh,
+      this.speedTrapFlashTimer,
+      this.speedTrapFlashPassed,
+      this.elapsedTime,
+      this.sim.state !== 'title',
+    );
+
+    const isSunset = this.timeOfDay === 'sunset';
+    const inTunnel = this.highway.isTunnelBiome();
+
+    // Atmospheric distant thunderstorm sheet lightning (Midnight Storm only)
+    if (!isSunset) {
       this.lightningTimer -= dt;
       if (this.lightningTimer <= 0) {
         this.lightningActive = 1.0;
@@ -1457,43 +1553,53 @@ export class MidnightApexEngine {
     }
     this.highway.setLightning(this.lightningActive);
 
-    // 3. Emit dense low-lying wet tire spray mist from player, active rival & nearby traffic
+    // 3. Emit dense low-lying wet tire spray mist aligned to road curvature (wet Midnight Storm tarmac only)
     if (isMoving) {
-      this.sprayTimer += dt;
-      if (this.sprayTimer >= 0.022) {
-        this.sprayTimer = 0;
-        const p = this.sim.player;
-        this.effects.emitTireSpray(p.x - 0.88, 2.05, p.speedMs, 2, true);
-        this.effects.emitTireSpray(p.x + 0.88, 2.05, p.speedMs, 2, true);
-        for (const car of this.sim.traffic) {
-          if (car.z > -75 && car.z < 12) {
-            this.effects.emitTireSpray(car.x - car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
-            this.effects.emitTireSpray(car.x + car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
+      const p = this.sim.player;
+      const pCurve = getHighwayCurvature(this.sim.distanceMeters);
+      const pWorldX = p.x + pCurve.lateralOffset;
+
+      if (!isSunset && !inTunnel) {
+        this.sprayTimer += dt;
+        if (this.sprayTimer >= 0.022) {
+          this.sprayTimer = 0;
+          this.effects.emitTireSpray(pWorldX - 0.88, 2.05, p.speedMs, 2, true);
+          this.effects.emitTireSpray(pWorldX + 0.88, 2.05, p.speedMs, 2, true);
+          for (const car of this.sim.traffic) {
+            if (car.z > -75 && car.z < 12) {
+              const cCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - car.z));
+              const cx = car.x + cCurve.lateralOffset;
+              this.effects.emitTireSpray(cx - car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
+              this.effects.emitTireSpray(cx + car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
+            }
           }
-        }
-        const rival = this.sim.activeRival;
-        if (rival && rival.z > -75 && rival.z < 24) {
-          this.effects.emitTireSpray(rival.x - rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
-          this.effects.emitTireSpray(rival.x + rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
+          const rival = this.sim.activeRival;
+          if (rival && rival.z > -75 && rival.z < 24) {
+            const rCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - rival.z));
+            const rx = rival.x + rCurve.lateralOffset;
+            this.effects.emitTireSpray(rx - rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
+            this.effects.emitTireSpray(rx + rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
+          }
         }
       }
       this.effects.update(
         dt,
         this.elapsedTime,
-        this.sim.player.x,
+        pWorldX,
         this.sim.player.speedMs,
         this.sim.overdriveIntensity,
         this.sim.player.nitrousActive,
         this.quality,
         this.lightningActive,
-        this.highway.isTunnelBiome(),
+        inTunnel,
+        isSunset,
       );
     }
 
     // 4. Update Camera Rig (Title showcase orbit vs Chase/Hood/Bumper + FOV warp + trauma shake)
     this.updateCamera(dt);
 
-    // 5. Update continuous procedural spatial audio
+    // 5. Update continuous procedural spatial audio (with tunnel acoustics & dry sunset mix)
     this.sound.updateContinuous({
       playing: this.sim.state === 'playing' && !this.sim.crashing,
       speedKmh: this.sim.player.speedKmh,
@@ -1506,6 +1612,8 @@ export class MidnightApexEngine {
       carId: this.sim.selectedCar,
       overdrive: this.sim.apexOverdrive,
       scrapeIntensity: events.scrapeIntensity,
+      inTunnel,
+      isSunset,
     });
 
     // 6. Push fast DOM-ref telemetry (reused object, zero GC!) & throttled React HUD snapshot
@@ -1792,7 +1900,9 @@ export class MidnightApexEngine {
 
     if (this.sim.state === 'title') {
       // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center,
-      // plus smooth user horizontal drag-orbit around the hypercar for 360° garage inspection.
+      // tracking road curvature seamlessly so the car never drifts out of frame during title cruise!
+      const titleCurve = getHighwayCurvature(this.sim.distanceMeters);
+      const pWorldX = p.x + titleCurve.lateralOffset;
       const sway = Math.sin(this.elapsedTime * 0.36);
       this.titleOrbitYaw = damp(this.titleOrbitYaw, this.titleOrbitTargetYaw, 8, dt);
       const baseDx = -2.45 + sway * 0.38;
@@ -1804,12 +1914,12 @@ export class MidnightApexEngine {
       const orbitBlend = clamp(Math.abs(this.titleOrbitYaw) * 2.2, 0, 1);
 
       this._desiredCamPos.set(
-        p.x + orbitDx,
+        pWorldX + orbitDx,
         1.56 + Math.cos(this.elapsedTime * 0.31) * 0.12 + orbitBlend * 0.14,
         orbitDz,
       );
       this._desiredCamLook.set(
-        p.x - 1.15 * (1 - orbitBlend),
+        pWorldX - 1.15 * (1 - orbitBlend),
         0.72 + orbitBlend * 0.06,
         -6.5 * (1 - orbitBlend),
       );

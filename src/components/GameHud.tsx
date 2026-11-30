@@ -1,4 +1,15 @@
 import React from 'react';
+import {
+  Camera,
+  Coins,
+  Flag,
+  Flame,
+  Magnet,
+  MapPin,
+  Settings,
+  Shield,
+  Wind,
+} from 'lucide-react';
 import type { CameraMode, HudSnapshot } from '../game/types';
 
 export interface HudDomRefs {
@@ -97,7 +108,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* Speed Lines overlay at extreme speed (>280 km/h) */}
       {hud.speedKmh > 280 && (
         <div
-          className="fixed inset-0 pointer-events-none"
+          className="fixed inset-0 pointer-events-none speed-lines-overlay"
           style={{
             opacity: Math.min(1, (hud.speedKmh - 280) / 80) * 0.55,
             background: `conic-gradient(
@@ -246,10 +257,11 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
           >
             <span
-              className="font-display font-extrabold text-3xl sm:text-4xl tracking-[0.18em] hud-text-stroke"
+              className="font-display font-extrabold text-3xl sm:text-4xl tracking-[0.18em] hud-text-stroke inline-flex items-center gap-3"
               style={{ color: '#facc15', textShadow: '0 0 18px rgba(250,204,21,0.8)' }}
             >
-              🏁 CHECKPOINT +500
+              <Flag className="w-7 h-7 sm:w-8 sm:h-8 text-amber-300 shrink-0" aria-hidden="true" />
+              <span>CHECKPOINT +500</span>
             </span>
           </div>
         </div>
@@ -308,7 +320,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 {hud.routeShield}
               </span>
             ) : (
-              <span className="text-xs">🛣️</span>
+              <MapPin className="w-3.5 h-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
             )}
             <div className="flex flex-col leading-tight">
               <span className="text-[9px] font-bold tracking-[0.18em] text-cyan-400 uppercase">
@@ -323,7 +335,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         <div className="hud-panel hud-chamfer-sm px-3 py-1.5 flex items-center gap-2 border-amber-500/30 bg-black/60 shadow-[0_4px_16px_rgba(245,158,11,0.15)]">
-          <span className="text-base leading-none">🪙</span>
+          <Coins className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
           <span className="text-[10px] font-semibold tracking-wider text-amber-300 uppercase">COINS</span>
           <span
             ref={refs.coinsEl}
@@ -340,23 +352,32 @@ export const GameHud: React.FC<GameHudProps> = ({
             className={`hud-panel hud-chamfer-sm px-2.5 py-1 flex items-center gap-1.5 transition-colors ${
               hud.shieldActive
                 ? 'border-emerald-500/50 bg-emerald-950/50 shadow-[0_4px_12px_rgba(16,185,129,0.22)]'
-                : 'border-amber-500/30 bg-black/60 opacity-75'
+                : 'border-amber-500/30 bg-black/60 opacity-85'
             }`}
           >
-            <span className="text-xs">🛡️</span>
-            <span
-              className={`text-[10px] font-display font-bold tracking-wider uppercase ${
+            <Shield
+              className={`w-3.5 h-3.5 shrink-0 ${
                 hud.shieldActive ? 'text-emerald-300' : 'text-amber-300/80'
               }`}
+              aria-hidden="true"
+            />
+            <span
+              className={`text-[10px] font-display font-bold tracking-wider uppercase font-mono-num ${
+                hud.shieldActive ? 'text-emerald-300' : 'text-amber-300/90'
+              }`}
             >
-              {hud.shieldActive ? 'AEGIS READY' : 'AEGIS · 2KM RECHARGE'}
+              {hud.shieldActive
+                ? 'AEGIS READY'
+                : hud.shieldRechargeRemainingKm != null
+                  ? `AEGIS · ${hud.shieldRechargeRemainingKm.toFixed(1)} KM`
+                  : 'AEGIS · 2.0 KM'}
             </span>
           </div>
         )}
 
         {hud.selectedCar === 'phantom_hyperion' && (
           <div className="hud-panel hud-chamfer-sm px-2.5 py-1 flex items-center gap-1.5 border-cyan-500/40 bg-cyan-950/40 shadow-[0_4px_12px_rgba(6,182,212,0.2)]">
-            <span className="text-xs">🧲</span>
+            <Magnet className="w-3.5 h-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
             <span className="text-[10px] font-display font-bold tracking-wider text-cyan-300 uppercase">
               MAGNET COILS
             </span>
@@ -365,7 +386,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {hud.selectedCar === 'spectre_v12' && (
           <div className="hud-panel hud-chamfer-sm px-2.5 py-1 flex items-center gap-1.5 border-emerald-500/40 bg-emerald-950/40 shadow-[0_4px_12px_rgba(16,185,129,0.2)]">
-            <span className="text-xs">💨</span>
+            <Wind className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-hidden="true" />
             <span className="text-[10px] font-display font-bold tracking-wider text-emerald-300 uppercase">
               SLIPSTREAM 2X
             </span>
@@ -377,7 +398,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             data-testid="hud-valkyrie-badge"
             className="hud-panel hud-chamfer-sm px-2.5 py-1 flex items-center gap-1.5 border-rose-500/45 bg-rose-950/45 shadow-[0_4px_12px_rgba(244,63,94,0.24)]"
           >
-            <span className="text-xs">🔥</span>
+            <Flame className="w-3.5 h-3.5 text-rose-300 shrink-0" aria-hidden="true" />
             <span className="text-[10px] font-display font-bold tracking-wider text-rose-300 uppercase">
               REACTOR · 3-CHAIN
             </span>
@@ -455,7 +476,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             }`}
           >
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-xs shrink-0">📷</span>
+              <Camera className="w-3.5 h-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
               <span className="font-display font-bold text-[10px] tracking-[0.18em] uppercase text-cyan-200 truncate">
                 SPEED TRAP · {hud.upcomingSpeedTrap.distanceMeters}m
               </span>
@@ -578,7 +599,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             title="Settings (Configure graphics, audio & camera)"
             className="hud-panel hud-chamfer-sm w-9 h-9 flex items-center justify-center text-slate-200 hover:text-white hover:border-amber-400/50 hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
           >
-            <span className="text-sm">⚙️</span>
+            <Settings className="w-4 h-4 text-amber-300" aria-hidden="true" />
           </button>
         )}
 

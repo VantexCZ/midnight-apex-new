@@ -209,9 +209,13 @@ export class SoundEngine {
     carId?: CarId;
     overdrive: boolean;
     scrapeIntensity: number;
+    inTunnel?: boolean;
+    isSunset?: boolean;
   }): void {
     if (!this.ctx || !this.initialized || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
+    const inTunnel = Boolean(params.inTunnel);
+    const isSunset = Boolean(params.isSunset);
 
     const speedNorm = Math.max(0, Math.min(1, params.speedKmh / 380));
     const carPitchScale =
@@ -246,22 +250,38 @@ export class SoundEngine {
       params.rpm * 1150 +
       (params.nitrousActive ? 650 : 0) +
       (params.slingshotActive ? 420 : 0) -
-      (params.braking ? 240 : 0);
+      (params.braking ? 240 : 0) +
+      (inTunnel ? 240 : 0);
     this.engineFilter?.frequency.setTargetAtTime(Math.max(180, cutoff), now, 0.04);
+    this.engineFilter?.Q.setTargetAtTime(inTunnel ? 5.2 : 3.2, now, 0.08);
 
+    const tunnelEngineBoost = inTunnel ? 1.22 : 1.0;
     const targetEngineVol = params.playing
-      ? (params.braking ? 0.1 : 0.14 + params.rpm * 0.08)
+      ? (params.braking ? 0.1 : 0.14 + params.rpm * 0.08) * tunnelEngineBoost
       : 0.035;
     this.engineGain?.gain.setTargetAtTime(targetEngineVol, now, 0.08);
 
-    const targetRainVol = params.playing ? (params.overdrive ? 0.11 : 0.075) : 0.045;
+    const targetRainVol =
+      inTunnel || isSunset
+        ? 0.0
+        : params.playing
+          ? params.overdrive
+            ? 0.11
+            : 0.075
+          : 0.045;
     this.rainGain?.gain.setTargetAtTime(targetRainVol, now, 0.12);
 
     const brakeTireAdd = params.braking && params.speedKmh > 115 ? 0.045 : 0;
-    const targetTireVol = params.playing ? 0.02 + speedNorm * 0.095 + brakeTireAdd : 0.015;
+    const surfaceTireScale = inTunnel ? 1.15 : isSunset ? 0.68 : 1.0;
+    const targetTireVol = params.playing
+      ? (0.02 + speedNorm * 0.095 + brakeTireAdd) * surfaceTireScale
+      : 0.015 * surfaceTireScale;
     this.tireGain?.gain.setTargetAtTime(targetTireVol, now, 0.07);
+    this.tireFilter?.Q.setTargetAtTime(inTunnel ? 2.1 : 1.1, now, 0.08);
     this.tireFilter?.frequency.setTargetAtTime(
-      420 + speedNorm * 1150 + (params.braking ? 480 : 0) + (params.slipstream ?? 0) * 350,
+      (inTunnel ? 340 + speedNorm * 820 : 420 + speedNorm * 1150) +
+        (params.braking ? 480 : 0) +
+        (params.slipstream ?? 0) * 350,
       now,
       0.07,
     );

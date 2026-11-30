@@ -79,8 +79,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-callout {
-    animation: none;
+  .animate-callout,
+  .speed-lines-overlay {
+    animation: none !important;
   }
 }
 

@@ -926,5 +926,112 @@ test('Highway Speed Trap alerts within 280m, rewards passing at target speed, an
   assert.equal(sim.speedTrapsCleared, 1);
 });
 
+test('returnToTitle completely resets run distance, score, checkpoints, traps, rivals, and Aegis shield', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 424242);
+  sim.startRun('titan_vulcan');
+  sim.distanceMeters = 3850;
+  sim.score = 45000;
+  sim.multiplier = 12;
+  sim.checkpointCount = 3;
+  sim.speedTrapIndex = 2;
+  sim.speedTrapsCleared = 2;
+  sim.rivalEncountersCompleted = 1;
+  sim.shieldActive = false;
+
+  sim.returnToTitle();
+
+  assert.equal(sim.state, 'title');
+  assert.equal(sim.distanceMeters, 0);
+  assert.equal(sim.score, 0);
+  assert.equal(sim.multiplier, 1);
+  assert.equal(sim.checkpointCount, 0);
+  assert.equal(sim.speedTrapIndex, 0);
+  assert.equal(sim.speedTrapsCleared, 0);
+  assert.equal(sim.rivalEncountersCompleted, 0);
+  assert.equal(sim.shieldActive, true);
+  assert.equal(sim.getShieldRechargeRemainingKm(), null);
+});
+
+test('escalating near-miss streaks fire TRIPLE THREAT, QUAD THREAT, and UNSTOPPABLE in sequence', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 8182);
+  sim.startRun('apex_gtr');
+  sim.traffic = [];
+
+  const callouts: Array<{ label: string; bonus: number }> = [];
+  for (let pass = 0; pass < 5; pass++) {
+    const car = sim.createTrafficVehicle('sedan', 2, -0.8);
+    car.x = sim.player.x + (0.98 + car.halfWidth + 0.25);
+    car.speedMs = 20;
+    sim.traffic = [car];
+
+    const ev = sim.step(1 / 60, IDLE_INPUT);
+    if (ev.streakCallout) {
+      callouts.push({ label: ev.streakCallout, bonus: ev.streakBonusPoints ?? 0 });
+    }
+  }
+
+  assert.deepEqual(callouts, [
+    { label: 'TRIPLE THREAT', bonus: 1000 },
+    { label: 'QUAD THREAT', bonus: 1500 },
+    { label: 'UNSTOPPABLE', bonus: 2500 },
+  ]);
+});
+
+test('swept-Z detection prevents coin and motorcycle tunneling at 434 km/h on 20 FPS frames', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 9901);
+  sim.startRun('valkyrie_xr');
+  sim.traffic = [];
+  sim.player.speedMs = 434 / 3.6; // ~120.55 m/s -> advances ~6.03m on dt = 0.05
+  sim.player.speedKmh = 434;
+
+  // Coin sits at z = -3.2; single dt=0.05 frame moves it to z = +2.83, completely jumping [-1.4, +1.4] without sweep
+  sim.coins = [{ id: 1, lane: 1, x: sim.player.x, z: -3.2, collected: false }];
+  const coinEv = sim.step(0.05, IDLE_INPUT);
+  assert.equal(coinEv.coinsCollectedCount, 1, 'High-speed coin should be collected via swept-Z');
+
+  // Thin motorcycle sits at z = -3.8; single dt=0.05 frame moves it past player without sweep
+  const moto = sim.createTrafficVehicle('motorcycle', 1, -3.8);
+  moto.x = sim.player.x;
+  moto.speedMs = 20;
+  sim.traffic = [moto];
+  const hitEv = sim.step(0.05, IDLE_INPUT);
+  assert.equal(hitEv.crashTriggered, true, 'Thin motorcycle should not tunnel past player at 434 km/h');
+});
+
+test('titan vulcan Aegis shield tracks exact 2.0 km recharge countdown after absorbing an impact', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 7474);
+  sim.startRun('titan_vulcan');
+  sim.distanceMeters = 500; // impact mid-way between checkpoints
+  sim.nextRivalTriggerMeters = 999999;
+
+  const blocker = sim.createTrafficVehicle('suv', 1, 0);
+  blocker.x = sim.player.x;
+  sim.traffic = [blocker];
+
+  const absorbEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(absorbEv.shieldAbsorbed, true);
+  assert.equal(sim.shieldActive, false);
+
+  const remAfterHit = sim.getShieldRechargeRemainingKm();
+  assert.ok(remAfterHit !== null && remAfterHit > 1.95 && remAfterHit <= 2.01);
+
+  // At 2000m (only 1.5km after hit), shield should still have ~0.5km remaining (NOT falsely restored early)
+  sim.traffic = [];
+  sim.distanceMeters = 1999.5;
+  const earlyCp = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(earlyCp.shieldRecharged, false);
+  assert.equal(sim.shieldActive, false);
+  const remMid = sim.getShieldRechargeRemainingKm();
+  assert.ok(remMid !== null && remMid > 0.45 && remMid < 0.55);
+
+  // Crossing 2500.8m (exact +2.0km from impact) recharges Aegis immediately!
+  sim.distanceMeters = 2501.0;
+  const rechargeEv = sim.step(1 / 60, IDLE_INPUT);
+  assert.equal(rechargeEv.shieldRecharged, true);
+  assert.equal(sim.shieldActive, true);
+  assert.equal(sim.getShieldRechargeRemainingKm(), null);
+});
+
+
 
 

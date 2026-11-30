@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { Flag, Medal, Trophy, X } from 'lucide-react';
 import type { LeaderboardEntry } from '../game/types';
 
 interface LeaderboardModalProps {
@@ -33,7 +34,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 pointer-events-auto"
       style={{ background: 'rgba(4, 6, 11, 0.90)' }}
       role="dialog"
       aria-modal="true"
@@ -51,11 +52,13 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-white/10 bg-white/[0.02]">
-          <div className="flex items-center gap-3">
-            <span className="text-2xl">🏆</span>
-            <div>
-              <h2 className="font-display font-bold text-xl tracking-[0.2em] text-white uppercase m-0">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 sm:pb-4 border-b border-white/10 bg-white/[0.02]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
+              <Trophy className="w-5 h-5 text-amber-400" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-bold text-lg sm:text-xl tracking-[0.18em] text-white uppercase m-0 truncate">
                 Hall of Fame
               </h2>
               <p className="text-xs text-slate-400 mt-0.5 tracking-wide m-0">Top 10 High Scores</p>
@@ -68,31 +71,31 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
               onClose();
             }}
             aria-label="Close leaderboard"
-            className="hud-panel hud-chamfer-sm px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer flex items-center gap-1.5"
+            className="hud-panel hud-chamfer-sm px-3 sm:px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer flex items-center gap-1.5 shrink-0"
           >
-            <span className="text-sm font-bold leading-none">✕</span>
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="tracking-widest">CLOSE</span>
           </button>
         </div>
 
-        {/* Table header */}
-        <div className="px-6 pt-3 pb-1 grid grid-cols-[2rem_1fr_5.5rem_5.5rem_4.5rem_5rem_5rem] gap-x-3 text-[10px] font-medium text-slate-400 uppercase tracking-widest border-b border-white/5">
+        {/* Responsive Table Header (4 crisp columns on mobile, 7 full columns on sm+) */}
+        <div className="px-4 sm:px-6 pt-3 pb-1.5 grid grid-cols-[2.25rem_1fr_4.75rem_3.75rem] sm:grid-cols-[2.25rem_1fr_5.5rem_4rem_4.25rem_3.75rem_5rem] gap-x-2 sm:gap-x-3 text-[10px] font-medium text-slate-400 uppercase tracking-widest border-b border-white/5">
           <span>#</span>
           <span>Score</span>
-          <span>Top Speed</span>
-          <span>Chain</span>
+          <span>Speed</span>
+          <span className="hidden sm:block">Chain</span>
           <span>Dist</span>
-          <span>×Mult</span>
-          <span>Date</span>
+          <span className="hidden sm:block">Mult</span>
+          <span className="hidden sm:block">Date</span>
         </div>
 
         {/* Entries list */}
-        <div className="overflow-y-auto flex-1 px-6 py-3 min-h-[160px] max-h-[50vh]">
+        <div className="overflow-y-auto flex-1 px-4 sm:px-6 py-3 min-h-[160px] max-h-[55vh]">
           {entries.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-slate-500">
-              <span className="text-4xl mb-3">🏁</span>
-              <p className="text-sm tracking-wide text-slate-400 font-medium">No runs recorded yet!</p>
-              <p className="text-xs text-slate-500 mt-1">Hit the highway and set your first record.</p>
+            <div className="flex flex-col items-center justify-center py-14 text-slate-500">
+              <Flag className="w-9 h-9 text-slate-500 mb-3" aria-hidden="true" />
+              <p className="text-sm tracking-wide text-slate-400 font-medium m-0">No runs recorded yet</p>
+              <p className="text-xs text-slate-500 mt-1 m-0">Hit the highway and set your first record.</p>
             </div>
           ) : (
             <ol className="space-y-1.5 list-none p-0 m-0">
@@ -102,7 +105,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
                 return (
                   <li
                     key={i}
-                    className={`grid grid-cols-[2rem_1fr_5.5rem_5.5rem_4.5rem_5rem_5rem] gap-x-3 items-center rounded px-3 py-2.5 transition-colors ${
+                    className={`grid grid-cols-[2.25rem_1fr_4.75rem_3.75rem] sm:grid-cols-[2.25rem_1fr_5.5rem_4rem_4.25rem_3.75rem_5rem] gap-x-2 sm:gap-x-3 items-center rounded px-2.5 sm:px-3 py-2.5 transition-colors ${
                       isTop
                         ? 'bg-amber-500/15 border border-amber-500/40 shadow-[0_0_15px_rgba(245,158,11,0.15)]'
                         : rank === 2
@@ -114,16 +117,29 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
                   >
                     {/* Rank */}
                     <span
-                      className={`text-sm font-bold font-display ${
-                        isTop ? 'text-amber-400' : rank <= 3 ? 'text-slate-200' : 'text-slate-500'
+                      className={`text-xs font-bold font-display inline-flex items-center gap-0.5 ${
+                        isTop
+                          ? 'text-amber-400'
+                          : rank === 2
+                            ? 'text-slate-200'
+                            : rank === 3
+                              ? 'text-amber-500'
+                              : 'text-slate-500'
                       }`}
                     >
-                      {isTop ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : `#${rank}`}
+                      {rank <= 3 ? (
+                        <>
+                          <Medal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{rank}</span>
+                        </>
+                      ) : (
+                        `#${rank}`
+                      )}
                     </span>
 
                     {/* Score */}
                     <span
-                      className={`font-mono-num font-semibold text-sm ${
+                      className={`font-mono-num font-semibold text-xs sm:text-sm truncate ${
                         isTop ? 'text-amber-300' : 'text-white'
                       }`}
                     >
@@ -131,27 +147,29 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
                     </span>
 
                     {/* Top Speed */}
-                    <span className="text-amber-400 text-xs font-mono-num">
+                    <span className="text-amber-400 text-[11px] sm:text-xs font-mono-num whitespace-nowrap">
                       {entry.topSpeed} km/h
                     </span>
 
-                    {/* Chain */}
-                    <span className="text-sky-300 text-xs font-mono-num">
+                    {/* Chain (desktop/tablet) */}
+                    <span className="hidden sm:block text-sky-300 text-xs font-mono-num">
                       ×{entry.longestChain}
                     </span>
 
                     {/* Distance */}
-                    <span className="text-slate-300 text-xs font-mono-num">
+                    <span className="text-slate-300 text-[11px] sm:text-xs font-mono-num whitespace-nowrap">
                       {entry.distanceKm.toFixed(1)} km
                     </span>
 
-                    {/* Max Multiplier */}
-                    <span className="text-slate-300 text-xs font-mono-num">
+                    {/* Max Multiplier (desktop/tablet) */}
+                    <span className="hidden sm:block text-slate-300 text-xs font-mono-num">
                       ×{entry.maxMultiplier}
                     </span>
 
-                    {/* Date */}
-                    <span className="text-slate-500 text-xs">{formatDate(entry.date)}</span>
+                    {/* Date (desktop/tablet) */}
+                    <span className="hidden sm:block text-slate-500 text-xs">
+                      {formatDate(entry.date)}
+                    </span>
                   </li>
                 );
               })}
@@ -160,8 +178,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-3.5 border-t border-white/10 bg-black/40">
-          <span className="text-xs text-slate-400">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-t border-white/10 bg-black/40">
+          <span className="text-xs text-slate-400 hidden sm:inline">
             Press <kbd className="px-1.5 py-0.5 bg-white/10 rounded text-[11px] font-mono text-slate-300">Esc</kbd> or click outside to close
           </span>
           <button
@@ -170,7 +188,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
               e.stopPropagation();
               onClose();
             }}
-            className="hud-chamfer-sm px-6 py-2.5 bg-white/[0.08] hover:bg-white/[0.18] text-white font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer border border-white/15"
+            className="ml-auto hud-chamfer-sm px-6 py-2.5 bg-white/[0.08] hover:bg-white/[0.18] text-white font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer border border-white/15"
           >
             Close
           </button>
@@ -179,3 +197,4 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
     </div>
   );
 };
+

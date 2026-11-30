@@ -1,4 +1,15 @@
 import React, { useEffect, useState } from 'react';
+import {
+  Gamepad2,
+  Gauge,
+  Moon,
+  Palette,
+  Settings,
+  Sunset,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { CameraMode, QualityPreset, TimeOfDay } from '../game/types';
 
 export interface SettingsModalProps {
@@ -98,11 +109,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 pt-5 pb-4 border-b border-white/10 bg-white/[0.02]">
-          <div className="flex items-center gap-3">
-            <span className="text-2xl">⚙️</span>
-            <div>
-              <h2 className="font-display font-bold text-xl tracking-[0.2em] text-white uppercase m-0">
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 sm:pb-4 border-b border-white/10 bg-white/[0.02]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
+              <Settings className="w-5 h-5 text-amber-300" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-bold text-base sm:text-xl tracking-[0.16em] text-white uppercase m-0 truncate">
                 Settings & Configuration
               </h2>
               <p className="text-xs text-slate-400 mt-0.5 tracking-wide m-0">Customize your racing experience</p>
@@ -115,47 +128,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClose();
             }}
             aria-label="Close settings"
-            className="hud-panel hud-chamfer-sm px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer flex items-center gap-1.5"
+            className="hud-panel hud-chamfer-sm px-3 sm:px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer flex items-center gap-1.5 shrink-0"
           >
-            <span className="text-sm font-bold leading-none">✕</span>
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="tracking-widest">CLOSE</span>
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-white/10 px-6 bg-black/30">
+        <div className="flex border-b border-white/10 px-4 sm:px-6 bg-black/30 overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveTab('graphics')}
-            className={`py-3 px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer ${
+            className={`py-3 px-3 sm:px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'graphics'
                 ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            🎨 Graphics & Atmosphere
+            <Palette className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Graphics & Atmosphere</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('audio_hud')}
-            className={`py-3 px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer ${
+            className={`py-3 px-3 sm:px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'audio_hud'
                 ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            🔊 Audio & HUD
+            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Audio & HUD</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('controls')}
-            className={`py-3 px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer ${
+            className={`py-3 px-3 sm:px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'controls'
                 ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            🎮 Controls & Camera
+            <Gamepad2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Controls & Camera</span>
           </button>
         </div>
 
@@ -213,9 +229,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
                   Atmosphere & Environment
                 </label>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
+                    data-testid="tod-midnight"
                     onClick={() => onSetTimeOfDay('midnight')}
                     className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
                       timeOfDay === 'midnight'
@@ -223,19 +240,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span className="text-2xl">🌙</span>
+                    <div className="w-9 h-9 rounded bg-indigo-500/20 border border-indigo-400/35 flex items-center justify-center shrink-0">
+                      <Moon className="w-5 h-5 text-indigo-300" aria-hidden="true" />
+                    </div>
                     <div>
                       <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
                         Midnight Storm
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        Reflective wet tarmac, city neon reflections, occasional lightning
+                        Reflective wet tarmac, rain streaks, city neon reflections & sheet lightning
                       </div>
                     </div>
                   </button>
 
                   <button
                     type="button"
+                    data-testid="tod-sunset"
                     onClick={() => onSetTimeOfDay('sunset')}
                     className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
                       timeOfDay === 'sunset'
@@ -243,13 +263,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span className="text-2xl">🌅</span>
+                    <div className="w-9 h-9 rounded bg-amber-500/20 border border-amber-400/35 flex items-center justify-center shrink-0">
+                      <Sunset className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                    </div>
                     <div>
                       <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
                         Golden Sunset
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        Warm amber horizon, glowing clouds and golden highway dusk
+                        Warm amber horizon, clear dry dusk tarmac & glowing sunset sky
                       </div>
                     </div>
                   </button>
@@ -297,9 +319,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
                   Audio & Sound Effects
                 </label>
-                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between">
+                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <span className="text-2xl">{muted ? '🔇' : '🔊'}</span>
+                    <div className="w-9 h-9 rounded bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
+                      {muted ? (
+                        <VolumeX className="w-5 h-5 text-rose-300" aria-hidden="true" />
+                      ) : (
+                        <Volume2 className="w-5 h-5 text-emerald-300" aria-hidden="true" />
+                      )}
+                    </div>
                     <div>
                       <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
                         Master Sound & Engines
@@ -312,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onToggleMute}
-                    className={`hud-chamfer-sm px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer ${
+                    className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
                       muted
                         ? 'bg-rose-900/40 text-rose-300 border border-rose-500/50 hover:bg-rose-900/60'
                         : 'bg-emerald-900/40 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/60'
@@ -328,9 +356,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
                   Telemetry & HUD Display
                 </label>
-                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between">
+                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <span className="text-2xl">⏱️</span>
+                    <div className="w-9 h-9 rounded bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
+                      <Gauge className="w-5 h-5 text-sky-300" aria-hidden="true" />
+                    </div>
                     <div>
                       <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
                         FPS & Frame-Time Telemetry
@@ -343,7 +373,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onToggleFps}
-                    className={`hud-chamfer-sm px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer ${
+                    className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
                       showFps
                         ? 'bg-sky-900/40 text-sky-300 border border-sky-500/50 hover:bg-sky-900/60'
                         : 'bg-white/[0.05] text-slate-400 border border-white/10 hover:bg-white/[0.1]'

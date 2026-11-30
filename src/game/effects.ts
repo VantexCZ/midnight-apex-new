@@ -535,6 +535,16 @@ export class WeatherAndEffects {
     this.sparkDirty = true;
   }
 
+  public setWeatherVisibility(inTunnel: boolean, isSunset: boolean, quality: QualityPreset = 'high'): void {
+    const suppressRain = inTunnel || isSunset;
+    const activeRain = suppressRain ? 0 : quality === 'smooth' ? 520 : RAIN_COUNT;
+    this.rainMesh.visible = activeRain > 0;
+    this.rainMesh.count = activeRain;
+    if (this.lensPass) {
+      this.lensPass.uniforms.uRainStrength.value = suppressRain ? 0.0 : 1.0;
+    }
+  }
+
   public update(
     dt: number,
     elapsedTime: number,
@@ -545,15 +555,18 @@ export class WeatherAndEffects {
     quality: QualityPreset,
     lightningIntensity = 0,
     inTunnel = false,
+    isSunset = false,
   ): void {
-    // 1. Update ultra-fine rain streaks
-    const activeRain = inTunnel ? 0 : quality === 'smooth' ? 520 : RAIN_COUNT;
+    // 1. Update ultra-fine rain streaks (clear & dry during Golden Sunset and inside enclosed tunnels)
+    const suppressRain = inTunnel || isSunset;
+    const activeRain = suppressRain ? 0 : quality === 'smooth' ? 520 : RAIN_COUNT;
     const rainTilt = Math.min(0.42, speedMs * 0.0045);
     const baseLen = 0.72 + speedMs * 0.011 + overdriveIntensity * 0.32;
     const zMove = speedMs * dt * 0.85;
 
     this.rainMat.uniforms.uPlayerX.value = playerX;
     this.rainMat.uniforms.uOverdrive.value = overdriveIntensity;
+    this.rainMesh.visible = activeRain > 0;
     this.rainMesh.count = activeRain;
 
     if (activeRain > 0) {
@@ -673,12 +686,12 @@ export class WeatherAndEffects {
       this.lensPass.uniforms.uSpeedNorm.value = speedNorm;
       this.lensPass.uniforms.uNitrous.value = nitrousActive ? 1 : 0;
       this.lensPass.uniforms.uOverdrive.value = overdriveIntensity;
-      this.lensPass.uniforms.uRainStrength.value = inTunnel
-        ? 0.02
+      this.lensPass.uniforms.uRainStrength.value = suppressRain
+        ? 0.0
         : quality === 'ultra'
           ? 0.25 + overdriveIntensity * 0.06
           : 0.12;
-      this.lensPass.uniforms.uLightning.value = lightningIntensity;
+      this.lensPass.uniforms.uLightning.value = isSunset ? 0 : lightningIntensity;
     }
   }
 
