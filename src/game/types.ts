@@ -2,11 +2,61 @@ export type GameState = 'title' | 'playing' | 'rival_intro' | 'paused' | 'gameov
 
 export type TimeOfDay = 'midnight' | 'sunset';
 
+export type TrafficMode = 'one_way' | 'two_way';
+
 export type CameraMode = 'chase' | 'hood' | 'bumper' | 'drone';
 
 export type QualityPreset = 'ultra' | 'high' | 'smooth';
 
 export type NearMissTier = 'CLOSE CALL' | 'RAZOR EDGE' | 'INSANE';
+
+export type UpgradeCategory = 'engine' | 'acceleration' | 'handling' | 'nitro';
+
+export type UnderglowColor = 'none' | 'cyan' | 'crimson' | 'amber' | 'violet' | 'emerald';
+
+export type BodyFinish = 'gloss' | 'carbon_hood' | 'stealth_matte';
+
+export type RimFinish = 'titanium' | 'obsidian' | 'bronze' | 'chrome';
+
+export type CaliperColor = 'crimson' | 'gold' | 'cyan' | 'lime';
+
+export interface CarTuningProfile {
+  engine: number; // 0..3
+  acceleration: number; // 0..3
+  handling: number; // 0..3
+  nitro: number; // 0..3
+  underglow: UnderglowColor;
+  finish: BodyFinish;
+  rimFinish: RimFinish;
+  caliperColor: CaliperColor;
+}
+
+export type GarageTuningMap = Record<CarId, CarTuningProfile>;
+
+export type MissionType =
+  | 'near_miss'
+  | 'high_speed'
+  | 'coins'
+  | 'slingshot'
+  | 'speed_trap'
+  | 'oncoming_distance';
+
+export interface ActiveMission {
+  id: number;
+  type: MissionType;
+  title: string;
+  progress: number;
+  target: number;
+  unit: string;
+  coinReward: number;
+  scoreReward: number;
+}
+
+export interface MissionCompletedEvent {
+  mission: ActiveMission;
+  coinReward: number;
+  scoreReward: number;
+}
 
 export type TrafficVehicleType =
   | 'sedan'
@@ -96,9 +146,9 @@ export interface CarSpec {
   subtitle: string;
   price: number;
   topSpeedKmh: number;
-  handling: number; // 1..10
-  acceleration: number; // 1..10
-  nitroPower: number; // 1..10
+  handling: number; // 1..10 (up to 12.1 tuned)
+  acceleration: number; // 1..10 (up to 12.4 tuned)
+  nitroPower: number; // 1..10 (up to 12.4 tuned)
   perkName: string;
   perkDescription: string;
   perkIcon: string;
@@ -131,6 +181,9 @@ export interface RunStats {
   slingshotCount: number;
   rivalsDefeated: number;
   speedTrapsCleared: number;
+  missionsCompleted?: number;
+  oncomingDistanceKm?: number;
+  trafficMode?: TrafficMode;
   isNewBestScore: boolean;
   isNewTopSpeed: boolean;
   isNewLongestChain: boolean;
@@ -145,6 +198,7 @@ export interface NearMissEvent {
   gap: number;
   overdriveJustActivated: boolean;
   brushSparks: boolean;
+  oncoming?: boolean;
   worldX: number;
   worldZ: number;
 }
@@ -153,7 +207,15 @@ export interface HudCallout {
   id: number;
   label: string;
   sublabel: string;
-  tier: NearMissTier | 'OVERDRIVE' | 'SLINGSHOT' | 'RIVAL_WIN' | 'RIVAL_LOSS' | 'SPEED_TRAP';
+  tier:
+    | NearMissTier
+    | 'OVERDRIVE'
+    | 'SLINGSHOT'
+    | 'RIVAL_WIN'
+    | 'RIVAL_LOSS'
+    | 'SPEED_TRAP'
+    | 'MISSION'
+    | 'ONCOMING';
 }
 
 export interface RadarBlip {
@@ -161,6 +223,7 @@ export interface RadarBlip {
   z: number; // relative meters (-180..+15)
   type: TrafficVehicleType | 'coin' | 'rival';
   blinkerDir: -1 | 0 | 1;
+  direction?: 1 | -1;
 }
 
 export interface HudSnapshot {
@@ -183,7 +246,15 @@ export interface HudSnapshot {
   cameraMode: CameraMode;
   quality: QualityPreset;
   muted: boolean;
+  musicEnabled: boolean;
+  musicVolume: number;
   showFps: boolean;
+  trafficMode: TrafficMode;
+  inOncomingLane: boolean;
+  oncomingRiskActive: boolean;
+  activeMission: ActiveMission | null;
+  missionsCompleted: number;
+  garageTuning: GarageTuningMap;
   callout: HudCallout | null;
   records: BestRecords;
   lastRun: RunStats | null;
@@ -216,6 +287,7 @@ export interface TrafficEntity {
   x: number;
   z: number; // relative to world z; negative is ahead of player
   speedMs: number;
+  direction?: 1 | -1; // 1 = same direction as player, -1 = oncoming (two-way lanes 0 & 1)
   halfWidth: number;
   halfLength: number;
   height: number;
@@ -285,6 +357,7 @@ export interface SimTickEvents {
   rivalIntroTriggered: RivalProfile | null;
   rivalOutcome: RivalOutcomeEvent | null;
   speedTrap: SpeedTrapEvent | null;
+  missionCompleted: MissionCompletedEvent | null;
 }
 
 export interface LeaderboardEntry {

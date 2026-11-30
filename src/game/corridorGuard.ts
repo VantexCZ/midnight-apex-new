@@ -84,7 +84,8 @@ export function evaluateCorridorPassability(
   for (let i = 0; i < traffic.length; i++) {
     const car = traffic[i];
     if (car.crashed || car.id === ignoreCarId) continue;
-    stampVehicle(car.lane, car.targetLane, car.z, car.halfLength, longitudinalMargin);
+    const oncomingExtra = car.direction === -1 ? 5.5 : 0;
+    stampVehicle(car.lane, car.targetLane, car.z, car.halfLength, longitudinalMargin + oncomingExtra);
   }
 
   if (extraCandidate) {
@@ -355,7 +356,12 @@ export function enforceTrafficCorridorSafety(
 
     const neededOtherMask = 0x0f & ~(1 << car.lane);
     if ((otherLanesMask & neededOtherMask) === neededOtherMask) {
-      if (carIsTrailing && slowestOtherSpeed < Infinity) {
+      if (car.direction === -1) {
+        // Oncoming vehicle moves toward player (+Z); ease slightly faster/slower without reversing direction
+        const oncomingCruise = Math.max(18, car.speedMs - 3.0);
+        car.speedMs += (oncomingCruise - car.speedMs) * (1 - Math.exp(-8 * simDt));
+        adjustedVehicles += 1;
+      } else if (carIsTrailing && slowestOtherSpeed < Infinity) {
         // Hold trailing vehicle cleanly behind the 3-car wall so its lane stays open!
         const safeCruise = Math.max(15, slowestOtherSpeed - 5.5);
         if (car.speedMs > safeCruise) {
@@ -486,6 +492,7 @@ export function computeRecommendedEscapeLane(
   traffic: readonly TrafficEntity[],
   playerLane: number,
   lookAheadMeters = 135,
+  preferRightLanes = false,
 ): number {
   _laneClearAhead.fill(lookAheadMeters);
   let occupiedLanesMask = 0;
@@ -497,13 +504,14 @@ export function computeRecommendedEscapeLane(
     const distAhead = -car.z - car.halfLength;
     if (distAhead < -4 || distAhead > lookAheadMeters) continue;
 
-    const clampedDist = Math.max(0, distAhead);
+    // Oncoming vehicles close in ~1.6x faster so discount their apparent runway
+    const effectiveDist = Math.max(0, car.direction === -1 ? distAhead * 0.62 : distAhead);
     occupiedLanesMask |= (1 << car.lane) | (1 << car.targetLane);
-    if (clampedDist < _laneClearAhead[car.lane]) {
-      _laneClearAhead[car.lane] = clampedDist;
+    if (effectiveDist < _laneClearAhead[car.lane]) {
+      _laneClearAhead[car.lane] = effectiveDist;
     }
-    if (clampedDist < _laneClearAhead[car.targetLane]) {
-      _laneClearAhead[car.targetLane] = clampedDist;
+    if (effectiveDist < _laneClearAhead[car.targetLane]) {
+      _laneClearAhead[car.targetLane] = effectiveDist;
     }
   }
 
@@ -518,7 +526,8 @@ export function computeRecommendedEscapeLane(
   let bestLane = playerLane;
   let bestScore = -Infinity;
   for (let l = 0; l < LANE_COUNT; l++) {
-    const score = _laneClearAhead[l] - Math.abs(l - playerLane) * 8;
+    const rightBonus = preferRightLanes && l >= 2 ? 10 : 0;
+    const score = _laneClearAhead[l] + rightBonus - Math.abs(l - playerLane) * 8;
     if (score > bestScore) {
       bestScore = score;
       bestLane = l;

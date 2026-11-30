@@ -8,6 +8,7 @@ import {
   MapPin,
   Settings,
   Shield,
+  Target,
   Wind,
 } from 'lucide-react';
 import type { CameraMode, HudSnapshot } from '../game/types';
@@ -64,21 +65,25 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const isRivalIntro = hud.gameState === 'rival_intro' && hud.rival !== null;
   const calloutAccent =
-    hud.callout?.tier === 'RIVAL_WIN'
-      ? 'text-amber-300'
-      : hud.callout?.tier === 'RIVAL_LOSS'
-        ? 'text-rose-400'
-        : hud.callout?.tier === 'SPEED_TRAP'
-          ? 'text-cyan-300'
-          : hud.callout?.tier === 'SLINGSHOT'
-            ? 'text-emerald-300'
-            : hud.callout?.tier === 'OVERDRIVE'
-              ? 'text-amber-300'
-              : hud.callout?.tier === 'INSANE'
-                ? 'text-rose-400'
-                : hud.callout?.tier === 'RAZOR EDGE'
-                  ? 'text-amber-400'
-                  : 'text-sky-300';
+    hud.callout?.tier === 'MISSION'
+      ? 'text-emerald-300'
+      : hud.callout?.tier === 'ONCOMING'
+        ? 'text-amber-300'
+        : hud.callout?.tier === 'RIVAL_WIN'
+          ? 'text-amber-300'
+          : hud.callout?.tier === 'RIVAL_LOSS'
+            ? 'text-rose-400'
+            : hud.callout?.tier === 'SPEED_TRAP'
+              ? 'text-cyan-300'
+              : hud.callout?.tier === 'SLINGSHOT'
+                ? 'text-emerald-300'
+                : hud.callout?.tier === 'OVERDRIVE'
+                  ? 'text-amber-300'
+                  : hud.callout?.tier === 'INSANE'
+                    ? 'text-rose-400'
+                    : hud.callout?.tier === 'RAZOR EDGE'
+                      ? 'text-amber-400'
+                      : 'text-sky-300';
 
   const rivalAccent = hud.rival?.profile.accentHex ?? '#a855f7';
   const rivalProgressPct = hud.rival
@@ -346,6 +351,53 @@ export const GameHud: React.FC<GameHudProps> = ({
           </span>
         </div>
 
+        {/* Active Mid-Run Highway Contract Card */}
+        {hud.activeMission && (
+          <div
+            data-testid="hud-mission"
+            className={`hud-panel hud-chamfer-sm w-[210px] sm:w-[232px] px-3 py-2 flex flex-col gap-1 border bg-black/72 transition-colors ${
+              hud.activeMission.progress >= hud.activeMission.target
+                ? 'border-emerald-400/70 shadow-[0_0_18px_rgba(16,185,129,0.28)]'
+                : 'border-sky-400/35'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[9px] font-display font-bold tracking-[0.18em] uppercase">
+              <span className="inline-flex items-center gap-1 text-emerald-300">
+                <Target className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>CONTRACT</span>
+              </span>
+              <span className="font-mono-num text-amber-300">
+                +{hud.activeMission.coinReward} COINS
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px] font-semibold text-white leading-tight truncate">
+                {hud.activeMission.title}
+              </span>
+              <span className="font-mono-num text-[10px] font-bold text-sky-200 tabular-nums shrink-0">
+                {Math.min(hud.activeMission.target, Math.floor(hud.activeMission.progress))}/
+                {hud.activeMission.target}
+                {hud.activeMission.unit}
+              </span>
+            </div>
+            <div className="w-full h-1 bg-white/10 overflow-hidden">
+              <div
+                className="h-full transition-[width] duration-150"
+                style={{
+                  width: `${Math.max(
+                    0,
+                    Math.min(100, (hud.activeMission.progress / Math.max(1, hud.activeMission.target)) * 100),
+                  ).toFixed(1)}%`,
+                  background:
+                    hud.activeMission.progress >= hud.activeMission.target
+                      ? '#34d399'
+                      : 'linear-gradient(90deg, #38bdf8 0%, #34d399 100%)',
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {hud.selectedCar === 'titan_vulcan' && (
           <div
             data-testid="hud-aegis-badge"
@@ -457,6 +509,16 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
           />
         </div>
+
+        {/* Active Oncoming Risk Bonus Strip (Two-Way Mode) */}
+        {hud.oncomingRiskActive && (
+          <div
+            data-testid="hud-oncoming"
+            className="text-[11px] font-display font-extrabold tracking-[0.24em] text-amber-300 hud-text-stroke uppercase"
+          >
+            ONCOMING · 2X RISK
+          </div>
+        )}
 
         {/* Active Apex Overdrive strip */}
         {hud.apexOverdrive && (
@@ -651,9 +713,16 @@ export const GameHud: React.FC<GameHudProps> = ({
           data-testid="hud-radar"
           className="hud-panel hud-chamfer-sm p-2 flex flex-col items-center gap-1 border border-white/12 bg-black/65"
         >
-          <span className="text-[9px] font-display font-bold tracking-[0.22em] text-slate-400 uppercase leading-none">
-            RADAR
-          </span>
+          <div className="flex items-center justify-between w-full px-0.5">
+            <span className="text-[9px] font-display font-bold tracking-[0.22em] text-slate-400 uppercase leading-none">
+              RADAR
+            </span>
+            {hud.trafficMode === 'two_way' && (
+              <span className="text-[8px] font-mono-num font-bold tracking-wider text-amber-300 uppercase leading-none">
+                2-WAY
+              </span>
+            )}
+          </div>
           <canvas
             ref={refs.radarCanvasRef}
             width={88}

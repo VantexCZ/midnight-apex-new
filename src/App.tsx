@@ -13,7 +13,16 @@ import {
   loadTotalCoins,
   loadUnlockedCars,
 } from './game/simulation';
-import type { CameraMode, CarId, HudSnapshot, QualityPreset, TimeOfDay } from './game/types';
+import { loadGarageTuning, type VisualTuningPatch } from './game/tuning';
+import type {
+  CameraMode,
+  CarId,
+  HudSnapshot,
+  QualityPreset,
+  TimeOfDay,
+  TrafficMode,
+  UpgradeCategory,
+} from './game/types';
 
 function createInitialHud(): HudSnapshot {
   const settings = loadSettings();
@@ -36,7 +45,15 @@ function createInitialHud(): HudSnapshot {
     cameraMode: settings.cameraMode,
     quality: settings.quality,
     muted: settings.muted,
+    musicEnabled: settings.musicEnabled,
+    musicVolume: settings.musicVolume,
     showFps: settings.showFps,
+    trafficMode: settings.trafficMode,
+    inOncomingLane: false,
+    oncomingRiskActive: false,
+    activeMission: null,
+    missionsCompleted: 0,
+    garageTuning: loadGarageTuning(),
     callout: null,
     records: loadBestRecords(),
     lastRun: null,
@@ -169,6 +186,15 @@ export default function App() {
         ctx.fillStyle = 'rgba(6, 10, 18, 0.92)';
         ctx.fillRect(0, 0, w, h);
 
+        const isTwoWay = frame.trafficMode === 'two_way';
+        if (isTwoWay) {
+          // Subtle amber hazard wash on oncoming lanes 0-1 (left half)
+          ctx.fillStyle = frame.inOncomingLane
+            ? 'rgba(245, 158, 11, 0.14)'
+            : 'rgba(245, 158, 11, 0.065)';
+          ctx.fillRect(1, 1, w * 0.5 - 1, h - 2);
+        }
+
         // Live Open-Corridor Guidance: highlight guaranteed passable escape lane in dense traffic
         if (frame.recommendedLane >= 0 && frame.recommendedLane < 4) {
           const laneW = w / 4;
@@ -190,11 +216,12 @@ export default function App() {
           ctx.fill();
         }
 
-        // 4-lane dashed dividers & outer edge lines
+        // 4-lane dashed dividers (or double solid amber centerline in two-way mode)
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         for (let lane = 1; lane < 4; lane++) {
+          if (isTwoWay && lane === 2) continue;
           const lx = (w * lane) / 4;
           ctx.beginPath();
           ctx.moveTo(lx, 2);
@@ -202,7 +229,20 @@ export default function App() {
           ctx.stroke();
         }
         ctx.setLineDash([]);
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+
+        if (isTwoWay) {
+          const midX = w * 0.5;
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(midX - 1.5, 2);
+          ctx.lineTo(midX - 1.5, h - 2);
+          ctx.moveTo(midX + 1.5, 2);
+          ctx.lineTo(midX + 1.5, h - 2);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = isTwoWay ? 'rgba(245, 158, 11, 0.36)' : 'rgba(56, 189, 248, 0.28)';
         ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
 
         // Coordinate mapping: z in [-175, +16] -> y in [4, h-4]; player at z=0 -> y ≈ h - 16
@@ -252,7 +292,24 @@ export default function App() {
           const isSupercar = b.type === 'supercar';
           const bw = isTruck ? 10 : isVan ? 9 : isMoto ? 4 : 8;
           const bh = isTruck ? 16 : isVan ? 12 : isMoto ? 6 : isSupercar ? 10 : 9;
-          const closeThreat = b.z > -45 && b.z < 6;
+          const closeThreat = b.z > -55 && b.z < 6;
+
+          if (b.direction === -1) {
+            // Downward-pointing oncoming threat chevron with bright xenon headlight tip
+            const halfW = bw * 0.56;
+            const halfH = Math.max(5.5, bh * 0.56);
+            ctx.fillStyle = closeThreat ? '#f43f5e' : '#f59e0b';
+            ctx.beginPath();
+            ctx.moveTo(bx, by + halfH);
+            ctx.lineTo(bx + halfW, by - halfH * 0.8);
+            ctx.lineTo(bx - halfW, by - halfH * 0.8);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#e0f2fe';
+            ctx.fillRect(bx - 1.5, by + halfH - 1.5, 3, 2);
+            continue;
+          }
 
           ctx.fillStyle =
             b.blinkerDir !== 0 && blinkFlash
@@ -376,6 +433,21 @@ export default function App() {
   const handleAcceptRival = useCallback(() => {
     engineRef.current?.acceptRivalChallenge();
   }, []);
+  const handleSetTrafficMode = useCallback((mode: TrafficMode) => {
+    engineRef.current?.setTrafficMode(mode);
+  }, []);
+  const handleSetMusicEnabled = useCallback((enabled: boolean) => {
+    engineRef.current?.setMusicEnabled(enabled);
+  }, []);
+  const handleSetMusicVolume = useCallback((volume: number) => {
+    engineRef.current?.setMusicVolume(volume);
+  }, []);
+  const handleBuyUpgrade = useCallback((carId: CarId, category: UpgradeCategory) => {
+    engineRef.current?.buyCarUpgrade(carId, category);
+  }, []);
+  const handleUpdateVisualTuning = useCallback((carId: CarId, patch: VisualTuningPatch) => {
+    engineRef.current?.setCarVisualTuning(carId, patch);
+  }, []);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#04060b]">
@@ -426,6 +498,8 @@ export default function App() {
           coins={hud.coins ?? 0}
           selectedCar={hud.selectedCar ?? 'apex_gtr'}
           unlockedCars={hud.unlockedCars ?? ['apex_gtr']}
+          trafficMode={hud.trafficMode}
+          garageTuning={hud.garageTuning}
           zoneName={hud.zoneName}
           routeShield={hud.routeShield}
           districtTag={hud.districtTag}
@@ -438,6 +512,9 @@ export default function App() {
           onSelectCar={handleSelectCar}
           onBuyCar={handleBuyCar}
           onPreviewCar={handlePreviewCar}
+          onSetTrafficMode={handleSetTrafficMode}
+          onBuyUpgrade={handleBuyUpgrade}
+          onUpdateVisualTuning={handleUpdateVisualTuning}
         />
       )}
 
@@ -489,15 +566,21 @@ export default function App() {
         <SettingsModal
           quality={hud.quality}
           timeOfDay={hud.timeOfDay}
+          trafficMode={hud.trafficMode}
           carColor={hud.carColor}
           cameraMode={hud.cameraMode}
           muted={hud.muted}
+          musicEnabled={hud.musicEnabled}
+          musicVolume={hud.musicVolume}
           showFps={hud.showFps}
           onSetQuality={handleSetQuality}
           onSetTimeOfDay={handleSetTimeOfDay}
+          onSetTrafficMode={handleSetTrafficMode}
           onSetCarColor={handleSetCarColor}
           onSetCameraMode={handleSetCameraMode}
           onToggleMute={handleToggleMute}
+          onSetMusicEnabled={handleSetMusicEnabled}
+          onSetMusicVolume={handleSetMusicVolume}
           onToggleFps={handleToggleFps}
           onClose={() => setShowSettings(false)}
         />

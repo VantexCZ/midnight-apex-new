@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowUpDown,
   Gamepad2,
   Gauge,
   Moon,
+  Music,
   Palette,
   Settings,
   Sunset,
@@ -10,20 +12,26 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { CameraMode, QualityPreset, TimeOfDay } from '../game/types';
+import type { CameraMode, QualityPreset, TimeOfDay, TrafficMode } from '../game/types';
 
 export interface SettingsModalProps {
   quality: QualityPreset;
   timeOfDay: TimeOfDay;
+  trafficMode: TrafficMode;
   carColor: 'default' | 'gold' | 'crimson' | 'white';
   cameraMode: CameraMode;
   muted: boolean;
+  musicEnabled: boolean;
+  musicVolume: number;
   showFps: boolean;
   onSetQuality: (q: QualityPreset) => void;
   onSetTimeOfDay: (t: TimeOfDay) => void;
+  onSetTrafficMode: (m: TrafficMode) => void;
   onSetCarColor: (c: 'default' | 'gold' | 'crimson' | 'white') => void;
   onSetCameraMode: (c: CameraMode) => void;
   onToggleMute: () => void;
+  onSetMusicEnabled: (enabled: boolean) => void;
+  onSetMusicVolume: (volume: number) => void;
   onToggleFps: () => void;
   onClose: () => void;
 }
@@ -63,15 +71,21 @@ const CAMERAS: Array<{ id: CameraMode; label: string; desc: string }> = [
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   quality,
   timeOfDay,
+  trafficMode,
   carColor,
   cameraMode,
   muted,
+  musicEnabled,
+  musicVolume,
   showFps,
   onSetQuality,
   onSetTimeOfDay,
+  onSetTrafficMode,
   onSetCarColor,
   onSetCameraMode,
   onToggleMute,
+  onSetMusicEnabled,
+  onSetMusicVolume,
   onToggleFps,
   onClose,
 }) => {
@@ -278,6 +292,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              {/* Highway Traffic Mode */}
+              <div className="border-t border-white/10 pt-4">
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Highway Traffic Mode
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    data-testid="settings-traffic-one-way"
+                    onClick={() => onSetTrafficMode('one_way')}
+                    className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
+                      trafficMode === 'one_way'
+                        ? 'bg-sky-500/20 border-sky-400/80 shadow-[0_0_15px_rgba(56,189,248,0.2)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded bg-sky-500/20 border border-sky-400/35 flex items-center justify-center shrink-0 font-display font-bold text-xs text-sky-300">
+                      1W
+                    </div>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        One-Way Expressway
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        All 4 lanes flow forward for clean high-speed weaving
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="settings-traffic-two-way"
+                    onClick={() => onSetTrafficMode('two_way')}
+                    className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
+                      trafficMode === 'two_way'
+                        ? 'bg-amber-500/20 border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.22)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded bg-amber-500/20 border border-amber-400/35 flex items-center justify-center shrink-0">
+                      <ArrowUpDown className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        Two-Way Oncoming · 2×
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Left 2 lanes carry oncoming xenon traffic for 2× head-on bonuses
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
               {/* Hypercar Paint */}
               <div className="border-t border-white/10 pt-4">
                 <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
@@ -348,6 +416,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     {muted ? 'MUTED [M]' : 'ACTIVE [M]'}
                   </button>
+                </div>
+
+                {/* Adaptive Procedural Synth Soundtrack */}
+                <div className="mt-3 p-4 rounded border border-white/10 bg-white/[0.02] flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded bg-amber-500/15 border border-amber-400/30 flex items-center justify-center shrink-0">
+                        <Music className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                      </div>
+                      <div>
+                        <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                          Adaptive Synth Soundtrack
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          Dynamic dark-synth stems reacting live to speed, NOS, Overdrive &amp; tunnels
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="music-toggle"
+                      onClick={() => onSetMusicEnabled(!musicEnabled)}
+                      className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
+                        musicEnabled
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/60 hover:bg-amber-500/30'
+                          : 'bg-white/[0.05] text-slate-400 border border-white/10 hover:bg-white/[0.1]'
+                      }`}
+                    >
+                      {musicEnabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3 pt-2 border-t border-white/8">
+                    <span className="text-[11px] font-semibold tracking-wider text-slate-300 uppercase shrink-0">
+                      Music Volume
+                    </span>
+                    <input
+                      type="range"
+                      data-testid="music-volume"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(musicVolume * 100)}
+                      disabled={!musicEnabled || muted}
+                      onChange={(e) => onSetMusicVolume(Number(e.target.value) / 100)}
+                      aria-label="Adaptive soundtrack volume"
+                      className="flex-1 accent-amber-400 cursor-pointer disabled:opacity-40"
+                    />
+                    <span className="font-mono-num text-xs font-semibold text-amber-300 w-10 text-right tabular-nums">
+                      {Math.round(musicVolume * 100)}%
+                    </span>
+                  </div>
                 </div>
               </div>
 

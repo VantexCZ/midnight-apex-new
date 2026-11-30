@@ -130,6 +130,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               {(run.speedTrapsCleared ?? 0) > 0
                 ? ` · ${run.speedTrapsCleared} speed trap${run.speedTrapsCleared > 1 ? 's' : ''}`
                 : ''}
+              {(run.missionsCompleted ?? 0) > 0
+                ? ` · ${run.missionsCompleted} contract${(run.missionsCompleted ?? 0) > 1 ? 's' : ''}`
+                : ''}
+              {(run.oncomingDistanceKm ?? 0) >= 0.05
+                ? ` · ${(run.oncomingDistanceKm ?? 0).toFixed(2)} km oncoming`
+                : ''}
             </p>
           </div>
           {run.isNewBestScore && (

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowUpDown,
   Coins,
   Flame,
   Magnet,
@@ -10,10 +11,23 @@ import {
   Volume2,
   VolumeX,
   Wind,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { CAR_CATALOG } from '../game/simulation';
-import type { BestRecords, CarId } from '../game/types';
+import {
+  computeEffectiveCarSpec,
+  getTotalUpgradeCount,
+  type VisualTuningPatch,
+} from '../game/tuning';
+import type {
+  BestRecords,
+  CarId,
+  GarageTuningMap,
+  TrafficMode,
+  UpgradeCategory,
+} from '../game/types';
+import { TuningPanel } from './TuningPanel';
 
 interface TitleScreenProps {
   records: BestRecords;
@@ -21,6 +35,8 @@ interface TitleScreenProps {
   coins: number;
   selectedCar: CarId;
   unlockedCars: CarId[];
+  trafficMode: TrafficMode;
+  garageTuning: GarageTuningMap;
   zoneName?: string;
   routeShield?: string;
   districtTag?: string;
@@ -33,6 +49,9 @@ interface TitleScreenProps {
   onSelectCar: (carId: CarId) => void;
   onBuyCar: (carId: CarId) => void;
   onPreviewCar?: (carId: CarId | null) => void;
+  onSetTrafficMode: (mode: TrafficMode) => void;
+  onBuyUpgrade: (carId: CarId, category: UpgradeCategory) => void;
+  onUpdateVisualTuning: (carId: CarId, patch: VisualTuningPatch) => void;
 }
 
 const GARAGE_ORDER: CarId[] = [
@@ -64,6 +83,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   coins,
   selectedCar,
   unlockedCars,
+  trafficMode,
+  garageTuning,
   zoneName,
   routeShield,
   districtTag,
@@ -76,8 +97,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onSelectCar,
   onBuyCar,
   onPreviewCar,
+  onSetTrafficMode,
+  onBuyUpgrade,
+  onUpdateVisualTuning,
 }) => {
   const [inspectedCar, setInspectedCar] = useState<CarId | null>(null);
+  const [garageTab, setGarageTab] = useState<'overview' | 'tuning'>('overview');
 
   const hasRecords =
     records.bestScore > 0 ||
@@ -86,11 +111,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     (records.rivalsDefeated ?? 0) > 0;
 
   // Car details to display on hover/inspect or fallback to currently selected car
-  const activeCarSpec = CAR_CATALOG[inspectedCar || selectedCar];
+  const activeCarId: CarId =
+    garageTab === 'tuning' ? selectedCar : inspectedCar || selectedCar;
+  const activeCarBase = CAR_CATALOG[activeCarId];
+  const activeCarTuning = garageTuning[activeCarId];
+  const activeCarSpec = computeEffectiveCarSpec(activeCarBase, activeCarTuning);
+  const activeIsUnlocked = unlockedCars.includes(activeCarId);
+  const activeUpgradeCount = getTotalUpgradeCount(activeCarTuning);
+  const showTuning = garageTab === 'tuning' && activeIsUnlocked;
 
   return (
     <div
-      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-8 md:p-12 overflow-y-auto"
+      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-6 md:px-10 md:py-6 overflow-y-auto"
       style={{
         background:
           'linear-gradient(18deg, rgba(4,6,11,0.88) 0%, rgba(4,6,11,0.48) 38%, rgba(4,6,11,0.08) 72%, rgba(4,6,11,0.25) 100%)',
@@ -191,9 +223,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       </div>
 
       {/* Main Title, Garage Car Selector, Hover Tooltip & CTA */}
-      <div className="flex flex-col items-start gap-3 sm:gap-4 max-w-3xl my-2 sm:mb-4">
+      <div className="flex flex-col items-start gap-2.5 sm:gap-3 max-w-3xl my-1 sm:mb-2">
         {/* SVG Wordmark */}
-        <div className="w-full max-w-[270px] sm:max-w-[420px]">
+        <div
+          className={`w-full transition-all duration-200 ${
+            showTuning ? 'max-w-[230px] sm:max-w-[300px]' : 'max-w-[270px] sm:max-w-[400px]'
+          }`}
+        >
           <svg
             viewBox="0 0 460 124"
             className="w-full h-auto overflow-visible drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
@@ -239,10 +275,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         )}
 
-        {/* GARAGE / CAR SELECTOR with Live 3D Preview & Perks */}
+        {/* GARAGE / CAR SELECTOR with Live 3D Preview, Perks & Tuning Workshop */}
         <div
           className="pointer-events-auto flex flex-col gap-2 w-full max-w-[820px] mt-1"
           onMouseLeave={() => {
+            if (garageTab === 'tuning') return;
             setInspectedCar(null);
             onPreviewCar?.(null);
           }}
@@ -259,27 +296,33 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           {/* Car Selector Tabs */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {GARAGE_ORDER.map((cId) => {
-              const spec = CAR_CATALOG[cId];
+              const spec = computeEffectiveCarSpec(CAR_CATALOG[cId], garageTuning[cId]);
               const isSelected = selectedCar === cId;
               const isUnlocked = unlockedCars.includes(cId);
-              const isInspected = inspectedCar === cId;
+              const isInspected = inspectedCar === cId && garageTab !== 'tuning';
 
               return (
                 <button
                   key={cId}
                   type="button"
                   onMouseEnter={() => {
+                    if (garageTab === 'tuning') return;
                     setInspectedCar(cId);
                     onPreviewCar?.(cId);
                   }}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    setInspectedCar(cId);
-                    onPreviewCar?.(cId);
                     if (isUnlocked) {
+                      setInspectedCar(cId);
                       onSelectCar(cId);
-                    } else if (coins >= spec.price) {
-                      onBuyCar(cId);
+                      onPreviewCar?.(null);
+                    } else {
+                      setGarageTab('overview');
+                      setInspectedCar(cId);
+                      onPreviewCar?.(cId);
+                      if (coins >= spec.price) {
+                        onBuyCar(cId);
+                      }
                     }
                   }}
                   className={`hud-panel hud-chamfer-sm px-2 py-2 flex flex-col items-start gap-1 text-left transition-all cursor-pointer relative overflow-hidden ${
@@ -321,12 +364,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             })}
           </div>
 
-          {/* ACTIVE / HOVERED CAR DETAILS CARD (Shows Unique Perks on Hover!) */}
+          {/* ACTIVE / HOVERED CAR DETAILS CARD (Overview & Embedded Tuning Workshop) */}
           <div
-            className="hud-panel hud-chamfer p-3 sm:p-3.5 flex flex-col gap-2 border border-white/15 bg-black/60 shadow-xl transition-all"
+            className="hud-panel hud-chamfer p-3 sm:p-3.5 flex flex-col gap-2 border border-white/15 bg-black/65 shadow-xl transition-all"
             style={{ borderColor: activeCarSpec.accentColor }}
           >
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-display font-bold text-sm sm:text-base text-white tracking-wider m-0">
@@ -340,7 +383,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       border: `1px solid ${activeCarSpec.accentColor}60`,
                     }}
                   >
-                    {unlockedCars.includes(activeCarSpec.id) ? (
+                    {activeIsUnlocked ? (
                       selectedCar === activeCarSpec.id ? 'EQUIPPED' : 'UNLOCKED'
                     ) : (
                       <>
@@ -355,90 +398,168 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </p>
               </div>
 
-              {/* Action Button inside Card if not equipped */}
-              {!unlockedCars.includes(activeCarSpec.id) ? (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onBuyCar(activeCarSpec.id);
-                  }}
-                  disabled={coins < activeCarSpec.price}
-                  className={`hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider shrink-0 inline-flex items-center gap-1.5 ${
-                    coins >= activeCarSpec.price
-                      ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.4)]'
-                      : 'bg-white/10 text-slate-500 cursor-not-allowed'
-                  }`}
-                >
-                  <span>BUY</span>
-                  <Coins className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{activeCarSpec.price}</span>
-                </button>
-              ) : selectedCar !== activeCarSpec.id ? (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onSelectCar(activeCarSpec.id);
-                  }}
-                  className="hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer shrink-0 shadow-[0_0_12px_rgba(56,189,248,0.4)]"
-                >
-                  EQUIP
-                </button>
-              ) : null}
-            </div>
+              {/* Right Header Controls: Overview/Tuning toggle for unlocked cars, or Buy/Equip CTA */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeIsUnlocked && (
+                  <div className="flex items-center border border-white/15 bg-black/50 p-0.5 hud-chamfer-sm">
+                    <button
+                      type="button"
+                      data-testid="garage-tab-overview"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setGarageTab('overview');
+                      }}
+                      className={`px-2.5 py-1 text-[10px] font-display font-bold tracking-[0.14em] uppercase transition-colors cursor-pointer ${
+                        !showTuning
+                          ? 'bg-white/15 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      OVERVIEW
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="garage-tab-tuning"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        if (selectedCar !== activeCarId) {
+                          onSelectCar(activeCarId);
+                          onPreviewCar?.(null);
+                        }
+                        setGarageTab('tuning');
+                      }}
+                      className={`px-2.5 py-1 text-[10px] font-display font-bold tracking-[0.14em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                        showTuning
+                          ? 'bg-amber-500/25 text-amber-300'
+                          : 'text-slate-400 hover:text-amber-200'
+                      }`}
+                    >
+                      <Wrench className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>TUNING</span>
+                      {activeUpgradeCount > 0 && (
+                        <span className="font-mono-num text-[9px] text-emerald-300">
+                          {activeUpgradeCount}/12
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
 
-            {/* Unique Perk Highlight Box */}
-            <div
-              className="p-2.5 rounded flex items-start gap-2.5 text-xs"
-              style={{
-                backgroundColor: `${activeCarSpec.accentColor}14`,
-                border: `1px solid ${activeCarSpec.accentColor}40`,
-              }}
-            >
-              <span
-                className="p-1.5 rounded bg-black/40 shrink-0 mt-0.5"
-                style={{ color: activeCarSpec.accentColor }}
-              >
-                <CarPerkIcon carId={activeCarSpec.id} className="w-4 h-4" />
-              </span>
-              <div className="flex flex-col">
-                <span
-                  className="font-display font-bold uppercase tracking-wider"
-                  style={{ color: activeCarSpec.accentColor }}
-                >
-                  {activeCarSpec.perkName}
-                </span>
-                <span className="text-slate-200 text-[11px] leading-snug mt-0.5">
-                  {activeCarSpec.perkDescription}
-                </span>
+                {!activeIsUnlocked ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onBuyCar(activeCarSpec.id);
+                    }}
+                    disabled={coins < activeCarSpec.price}
+                    className={`hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider shrink-0 inline-flex items-center gap-1.5 ${
+                      coins >= activeCarSpec.price
+                        ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.4)]'
+                        : 'bg-white/10 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <span>BUY</span>
+                    <Coins className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{activeCarSpec.price}</span>
+                  </button>
+                ) : selectedCar !== activeCarSpec.id ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onSelectCar(activeCarSpec.id);
+                    }}
+                    className="hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer shrink-0 shadow-[0_0_12px_rgba(56,189,248,0.4)]"
+                  >
+                    EQUIP
+                  </button>
+                ) : null}
               </div>
             </div>
 
-            {/* Performance Stat Meters */}
+            {/* Body: Unique Perk Box OR Apex Tuning Workshop */}
+            {showTuning ? (
+              <TuningPanel
+                carId={activeCarId}
+                tuning={activeCarTuning}
+                coins={coins}
+                accentColor={activeCarSpec.accentColor}
+                onBuyUpgrade={onBuyUpgrade}
+                onUpdateVisualTuning={onUpdateVisualTuning}
+              />
+            ) : (
+              <div
+                className="p-2.5 rounded flex items-start gap-2.5 text-xs"
+                style={{
+                  backgroundColor: `${activeCarSpec.accentColor}14`,
+                  border: `1px solid ${activeCarSpec.accentColor}40`,
+                }}
+              >
+                <span
+                  className="p-1.5 rounded bg-black/40 shrink-0 mt-0.5"
+                  style={{ color: activeCarSpec.accentColor }}
+                >
+                  <CarPerkIcon carId={activeCarSpec.id} className="w-4 h-4" />
+                </span>
+                <div className="flex flex-col">
+                  <span
+                    className="font-display font-bold uppercase tracking-wider"
+                    style={{ color: activeCarSpec.accentColor }}
+                  >
+                    {activeCarSpec.perkName}
+                  </span>
+                  <span className="text-slate-200 text-[11px] leading-snug mt-0.5">
+                    {activeCarSpec.perkDescription}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Performance Stat Meters (Live Tuned Effective Values) */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 text-[10px] text-slate-400 uppercase tracking-wider pt-1 border-t border-white/5 font-mono-num">
               <div>
                 <span>Speed: </span>
                 <strong className="text-amber-400">{activeCarSpec.topSpeedKmh}</strong>
+                {activeCarSpec.topSpeedKmh > activeCarBase.topSpeedKmh && (
+                  <span className="text-emerald-400 ml-1">
+                    +{activeCarSpec.topSpeedKmh - activeCarBase.topSpeedKmh}
+                  </span>
+                )}
               </div>
               <div>
                 <span>Handling: </span>
-                <strong className="text-sky-300">{activeCarSpec.handling}/10</strong>
+                <strong className="text-sky-300">{activeCarSpec.handling}</strong>
+                {activeCarSpec.handling > activeCarBase.handling && (
+                  <span className="text-emerald-400 ml-1">
+                    +{(activeCarSpec.handling - activeCarBase.handling).toFixed(1)}
+                  </span>
+                )}
               </div>
               <div>
                 <span>Accel: </span>
-                <strong className="text-emerald-400">{activeCarSpec.acceleration}/10</strong>
+                <strong className="text-emerald-400">{activeCarSpec.acceleration}</strong>
+                {activeCarSpec.acceleration > activeCarBase.acceleration && (
+                  <span className="text-emerald-300 ml-1">
+                    +{(activeCarSpec.acceleration - activeCarBase.acceleration).toFixed(1)}
+                  </span>
+                )}
               </div>
               <div>
                 <span>Nitro: </span>
-                <strong className="text-rose-400">{activeCarSpec.nitroPower}/10</strong>
+                <strong className="text-rose-400">{activeCarSpec.nitroPower}</strong>
+                {activeCarSpec.nitroPower > activeCarBase.nitroPower && (
+                  <span className="text-emerald-400 ml-1">
+                    +{(activeCarSpec.nitroPower - activeCarBase.nitroPower).toFixed(1)}
+                  </span>
+                )}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Primary Start & Leaderboard CTAs */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-3 sm:gap-4 mt-1 sm:mt-2">
+        {/* Primary Start, Traffic Mode & Leaderboard CTAs */}
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 sm:gap-3 mt-1 sm:mt-2">
           <button
             type="button"
             data-start="true"
@@ -447,6 +568,45 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           >
             DRIVE
           </button>
+
+          {/* Opt-in Highway Traffic Mode Selector (One-Way vs Two-Way Oncoming 2X) */}
+          <div
+            data-testid="traffic-mode-selector"
+            className="hud-panel hud-chamfer p-1 flex items-center gap-1 border border-white/15 bg-black/70 shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="traffic-mode-one-way"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSetTrafficMode('one_way');
+              }}
+              className={`hud-chamfer-sm px-3 py-2.5 font-display font-bold text-[11px] tracking-[0.14em] uppercase transition-colors cursor-pointer whitespace-nowrap ${
+                trafficMode === 'one_way'
+                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/60'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              ONE-WAY
+            </button>
+            <button
+              type="button"
+              data-testid="traffic-mode-two-way"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSetTrafficMode('two_way');
+              }}
+              className={`hud-chamfer-sm px-3 py-2.5 font-display font-bold text-[11px] tracking-[0.14em] uppercase transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                trafficMode === 'two_way'
+                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/70 shadow-[0_0_14px_rgba(245,158,11,0.28)]'
+                  : 'text-slate-400 hover:text-amber-200 border border-transparent'
+              }`}
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>TWO-WAY · 2X</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={(e) => {

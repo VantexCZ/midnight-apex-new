@@ -5,6 +5,11 @@ import {
 } from './corridorGuard';
 import { getHighwayCurvature, getZoneAtDistance } from './generator';
 import {
+  advanceMissionProgress,
+  generateMission,
+  getHighSpeedMissionThreshold,
+} from './missions';
+import {
   RIVAL_APPROACH_SPEED_DELTA_MS,
   RIVAL_APPROACH_START_Z,
   RIVAL_INTRO_LOCK_SECONDS,
@@ -17,19 +22,26 @@ import {
   pickFallbackRival,
 } from './rivalDirector';
 import {
+  computeEffectiveCarSpec,
+  loadGarageTuning,
+} from './tuning';
+import {
   computeTrafficDensityProfile,
   pickTrafficTypeFromProfile,
   type TrafficDensityProfile,
 } from './trafficDirector';
 import type {
+  ActiveMission,
   BestRecords,
   CameraMode,
   CarId,
   CarSpec,
   CoinEntity,
   GameState,
+  GarageTuningMap,
   InputIntent,
   LeaderboardEntry,
+  MissionType,
   NearMissEvent,
   NearMissTier,
   PlayerState,
@@ -40,6 +52,7 @@ import type {
   SimTickEvents,
   TimeOfDay,
   TrafficEntity,
+  TrafficMode,
   TrafficVehicleType,
   UpcomingSpeedTrap,
 } from './types';
@@ -71,6 +84,9 @@ export interface PersistentSettings {
   cameraMode: CameraMode;
   muted: boolean;
   showFps: boolean;
+  trafficMode: TrafficMode;
+  musicEnabled: boolean;
+  musicVolume: number;
 }
 
 export const DEFAULT_SETTINGS: PersistentSettings = {
@@ -80,6 +96,9 @@ export const DEFAULT_SETTINGS: PersistentSettings = {
   cameraMode: 'chase',
   muted: false,
   showFps: false,
+  trafficMode: 'one_way',
+  musicEnabled: true,
+  musicVolume: 0.55,
 };
 
 export function loadSettings(storage?: Pick<Storage, 'getItem'> | null): PersistentSettings {
@@ -96,6 +115,12 @@ export function loadSettings(storage?: Pick<Storage, 'getItem'> | null): Persist
       cameraMode: parsed.cameraMode === 'hood' || parsed.cameraMode === 'bumper' || parsed.cameraMode === 'drone' || parsed.cameraMode === 'chase' ? parsed.cameraMode : DEFAULT_SETTINGS.cameraMode,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
       showFps: typeof parsed.showFps === 'boolean' ? parsed.showFps : DEFAULT_SETTINGS.showFps,
+      trafficMode: parsed.trafficMode === 'two_way' || parsed.trafficMode === 'one_way' ? parsed.trafficMode : DEFAULT_SETTINGS.trafficMode,
+      musicEnabled: typeof parsed.musicEnabled === 'boolean' ? parsed.musicEnabled : DEFAULT_SETTINGS.musicEnabled,
+      musicVolume:
+        typeof parsed.musicVolume === 'number' && Number.isFinite(parsed.musicVolume)
+          ? Math.max(0, Math.min(1, parsed.musicVolume))
+          : DEFAULT_SETTINGS.musicVolume,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -583,6 +608,17 @@ export class RaceSimulation {
   private rivalPrefetchTargetMeters = -1;
   private rivalApproachSide: -1 | 1 = 1;
 
+  // Expansion: Two-Way Oncoming Traffic, Live Highway Contracts & Garage Tuning
+  public trafficMode: TrafficMode = 'one_way';
+  public garageTuning: GarageTuningMap = loadGarageTuning();
+  public activeMission: ActiveMission | null = null;
+  public missionsCompleted = 0;
+  public inOncomingLane = false;
+  public oncomingDistanceMeters = 0;
+  private missionIndex = 0;
+  private missionCooldownTimer = 0;
+  private lastMissionType: MissionType | null = null;
+
   private nextEntityId = 1;
   private nextEventId = 1;
   private spawnCooldown = 0;
@@ -596,6 +632,26 @@ export class RaceSimulation {
     this.seedTitleTraffic();
   }
 
+  public getEffectiveCarSpec(carId: CarId = this.selectedCar): CarSpec {
+    const base = CAR_CATALOG[carId] ?? CAR_CATALOG.apex_gtr;
+    return computeEffectiveCarSpec(base, this.garageTuning[carId]);
+  }
+
+  public setGarageTuning(tuning: GarageTuningMap): void {
+    this.garageTuning = tuning;
+  }
+
+  public setTrafficMode(mode: TrafficMode): void {
+    this.trafficMode = mode;
+    if (this.state === 'title') {
+      const safeLane = mode === 'two_way' ? 2 : 1;
+      this.player.x = LANE_CENTERS[safeLane];
+      this.seedTitleTraffic();
+    }
+  }
+
+  private missionRngState = 0x51a7c3f1;
+
   private rand(): number {
     // Mulberry32 deterministic PRNG
     this.rngState = (this.rngState + 0x6d2b79f5) >>> 0;
@@ -604,11 +660,19 @@ export class RaceSimulation {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
 
+  private missionRand(): number {
+    this.missionRngState = (this.missionRngState + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(this.missionRngState ^ (this.missionRngState >>> 15), 1 | this.missionRngState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
   private createInitialPlayer(): PlayerState {
     const startSpeedKmh = 162;
     const { gear, rpm } = computeGearAndRpm(startSpeedKmh);
+    const startLane = this.trafficMode === 'two_way' ? 2 : 1;
     return {
-      x: LANE_CENTERS[1], // Open interior-left lane
+      x: LANE_CENTERS[startLane],
       vx: 0,
       z: 0,
       speedMs: startSpeedKmh / 3.6,
@@ -633,15 +697,24 @@ export class RaceSimulation {
 
   public seedTitleTraffic(): void {
     this.traffic = [];
-    // Populate scenic traffic in lanes 0, 2, 3 so lane 1 (player) is clear and dramatic
-    const preset: Array<{ lane: number; z: number; type: TrafficVehicleType }> = [
-      { lane: 2, z: -48, type: 'sports' },
-      { lane: 0, z: -76, type: 'sedan' },
-      { lane: 3, z: -112, type: 'suv' },
-      { lane: 0, z: -158, type: 'truck' },
-      { lane: 2, z: -195, type: 'sedan' },
-      { lane: 3, z: -245, type: 'sports' },
-    ];
+    // Populate scenic traffic leaving player's showcase lane clear (lane 2 in two-way, lane 1 in one-way)
+    const preset: Array<{ lane: number; z: number; type: TrafficVehicleType }> =
+      this.trafficMode === 'two_way'
+        ? [
+            { lane: 3, z: -56, type: 'sports' },
+            { lane: 1, z: -98, type: 'sedan' },
+            { lane: 0, z: -154, type: 'suv' },
+            { lane: 3, z: -195, type: 'sedan' },
+            { lane: 1, z: -248, type: 'sports' },
+          ]
+        : [
+            { lane: 2, z: -48, type: 'sports' },
+            { lane: 0, z: -76, type: 'sedan' },
+            { lane: 3, z: -112, type: 'suv' },
+            { lane: 0, z: -158, type: 'truck' },
+            { lane: 2, z: -195, type: 'sedan' },
+            { lane: 3, z: -245, type: 'sports' },
+          ];
     for (const item of preset) {
       this.traffic.push(this.createTrafficVehicle(item.type, item.lane, item.z));
     }
@@ -709,17 +782,41 @@ export class RaceSimulation {
     this.bufferedRivalProfile = null;
     this.rivalPrefetchTargetMeters = -1;
     this.rivalApproachSide = 1;
+    this.inOncomingLane = false;
+    this.oncomingDistanceMeters = 0;
+    this.missionsCompleted = 0;
+    this.missionIndex = 0;
+    this.missionCooldownTimer = 0;
+    this.lastMissionType = null;
+    this.missionRngState = (this.rngState ^ 0x9e3779b9) >>> 0;
+    const effSpec = this.getEffectiveCarSpec(this.selectedCar);
+    this.activeMission = generateMission(
+      this.missionIndex,
+      this.trafficMode,
+      effSpec.topSpeedKmh,
+      () => this.missionRand(),
+      null,
+    );
 
-    // Seed an inviting opening traffic pack: lane 1 is completely open for >5 seconds without input!
+    // Seed an inviting opening traffic pack: player's starting lane is completely open for >5 seconds!
     this.traffic = [];
-    const openingPack: Array<{ lane: number; z: number; type: TrafficVehicleType }> = [
-      { lane: 2, z: -82, type: 'sports' },
-      { lane: 0, z: -112, type: 'sedan' },
-      { lane: 3, z: -148, type: 'suv' },
-      { lane: 0, z: -190, type: 'truck' },
-      { lane: 2, z: -225, type: 'sedan' },
-      { lane: 3, z: -268, type: 'sports' },
-    ];
+    const openingPack: Array<{ lane: number; z: number; type: TrafficVehicleType }> =
+      this.trafficMode === 'two_way'
+        ? [
+            { lane: 3, z: -86, type: 'sports' },
+            { lane: 1, z: -140, type: 'sedan' },
+            { lane: 0, z: -210, type: 'suv' },
+            { lane: 3, z: -230, type: 'sedan' },
+            { lane: 1, z: -290, type: 'sports' },
+          ]
+        : [
+            { lane: 2, z: -82, type: 'sports' },
+            { lane: 0, z: -112, type: 'sedan' },
+            { lane: 3, z: -148, type: 'suv' },
+            { lane: 0, z: -190, type: 'truck' },
+            { lane: 2, z: -225, type: 'sedan' },
+            { lane: 3, z: -268, type: 'sports' },
+          ];
     for (const item of openingPack) {
       this.traffic.push(this.createTrafficVehicle(item.type, item.lane, item.z));
     }
@@ -887,6 +984,13 @@ export class RaceSimulation {
     this.activeRival = null;
     this.bufferedRivalProfile = null;
     this.rivalPrefetchTargetMeters = -1;
+    this.activeMission = null;
+    this.missionsCompleted = 0;
+    this.missionIndex = 0;
+    this.missionCooldownTimer = 0;
+    this.lastMissionType = null;
+    this.inOncomingLane = false;
+    this.oncomingDistanceMeters = 0;
     this.player = this.createInitialPlayer();
     this.topSpeedKmh = Math.round(this.player.speedKmh);
     this.seedTitleTraffic();
@@ -896,10 +1000,15 @@ export class RaceSimulation {
     type: TrafficVehicleType,
     lane: number,
     z: number,
+    directionOverride?: 1 | -1,
   ): TrafficEntity {
     const spec = VEHICLE_SPECS[type];
+    const direction: 1 | -1 =
+      directionOverride ?? (this.trafficMode === 'two_way' && lane < 2 ? -1 : 1);
     const speedKmh =
-      spec.minSpeedKmh + this.rand() * (spec.maxSpeedKmh - spec.minSpeedKmh);
+      direction === -1
+        ? 78 + this.rand() * 34 // Readable 78..112 km/h oncoming pace
+        : spec.minSpeedKmh + this.rand() * (spec.maxSpeedKmh - spec.minSpeedKmh);
     return {
       id: this.nextEntityId++,
       type,
@@ -908,6 +1017,7 @@ export class RaceSimulation {
       x: LANE_CENTERS[lane],
       z,
       speedMs: speedKmh / 3.6,
+      direction,
       halfWidth: spec.halfWidth,
       halfLength: spec.halfLength,
       height: spec.height,
@@ -934,7 +1044,7 @@ export class RaceSimulation {
   }
 
   public getSpeedTrapTargetKmh(trapIdx: number): number {
-    const carSpec = CAR_CATALOG[this.selectedCar] ?? CAR_CATALOG.apex_gtr;
+    const carSpec = this.getEffectiveCarSpec(this.selectedCar);
     const desired = 240 + trapIdx * 30;
     return Math.min(carSpec.topSpeedKmh - 22, desired);
   }
@@ -968,7 +1078,12 @@ export class RaceSimulation {
         playerLane = i;
       }
     }
-    return computeRecommendedEscapeLane(this.traffic, playerLane, 135);
+    return computeRecommendedEscapeLane(
+      this.traffic,
+      playerLane,
+      135,
+      this.trafficMode === 'two_way',
+    );
   }
 
   public canSpawnInLane(lane: number, spawnZ: number, halfLength: number): boolean {
@@ -990,9 +1105,10 @@ export class RaceSimulation {
     excludeLane = -1,
   ): { lane: number; z: number } | null {
     const activeProfile = profile ?? this.getTrafficDensityProfile();
-    const spawnZ = spawnZOverride ?? -285 - this.rand() * 68;
+    const baseSpawnZ = spawnZOverride ?? -285 - this.rand() * 68;
     const type = this.pickRandomVehicleType(activeProfile);
     const spec = VEHICLE_SPECS[type];
+    const safeLane = this.trafficMode === 'two_way' ? 2 : 1;
 
     // Try lanes in shuffled order
     const lanes = [0, 1, 2, 3];
@@ -1004,14 +1120,17 @@ export class RaceSimulation {
     }
 
     for (const lane of lanes) {
-      if (safePlayerLaneOnly && lane === 1) continue;
+      if (safePlayerLaneOnly && lane === safeLane) continue;
       if (lane === excludeLane) continue;
-      if (this.canSpawnInLane(lane, spawnZ, spec.halfLength)) {
-        const entity = this.createTrafficVehicle(type, lane, spawnZ);
-        // Scale traffic speed smoothly with distance progression & Overdrive
-        entity.speedMs *= activeProfile.speedMultiplier;
+      const isOncoming = this.trafficMode === 'two_way' && lane < 2;
+      // Give oncoming traffic extra horizon lead so xenon beams are readable well ahead
+      const laneSpawnZ = isOncoming && spawnZOverride === undefined ? Math.min(baseSpawnZ, -315 - this.rand() * 55) : baseSpawnZ;
+      if (this.canSpawnInLane(lane, laneSpawnZ, spec.halfLength + (isOncoming ? 4 : 0))) {
+        const entity = this.createTrafficVehicle(type, lane, laneSpawnZ);
+        // Scale same-direction traffic speed with distance progression; keep oncoming readable
+        entity.speedMs *= isOncoming ? Math.min(1.12, activeProfile.speedMultiplier) : activeProfile.speedMultiplier;
         this.traffic.push(entity);
-        return { lane, z: spawnZ };
+        return { lane, z: laneSpawnZ };
       }
     }
     return null;
@@ -1040,6 +1159,7 @@ export class RaceSimulation {
       rivalIntroTriggered: null,
       rivalOutcome: null,
       speedTrap: null,
+      missionCompleted: null,
     };
 
     if (this.state === 'paused' || this.state === 'gameover') {
@@ -1108,23 +1228,28 @@ export class RaceSimulation {
     const simDt = dt * this.timeScale;
     this.elapsedPlayTime += simDt;
 
-    const carSpec = CAR_CATALOG[this.selectedCar] ?? CAR_CATALOG.apex_gtr;
-    const handlingScale = carSpec.handling / 8; // baseline 8 -> 1.0, 6 -> 0.75, 9 -> 1.125, 10 -> 1.25
+    const carSpec = this.getEffectiveCarSpec(this.selectedCar);
+    const handlingScale = carSpec.handling / 8; // baseline 8 -> 1.0, scales with garage tuning
     const accelScale = carSpec.acceleration / 8;
     const nitroScale = carSpec.nitroPower / 8;
     const isSpectre = this.selectedCar === 'spectre_v12';
     const isValkyrie = this.selectedCar === 'valkyrie_xr';
+    const oncomingRiskActive =
+      this.trafficMode === 'two_way' &&
+      this.player.x < -0.25 &&
+      this.player.speedKmh >= 135;
+    this.inOncomingLane = oncomingRiskActive;
 
     // 1. Tactical Braking, Slipstream Drafting, Nitrous & Forward Acceleration
     const isBraking = Boolean(input.brakeHeld);
     this.player.braking = isBraking;
 
-    // Aerodynamic Slipstream detection (trailing behind a car in the same lateral corridor, zero-alloc)
+    // Aerodynamic Slipstream detection (trailing behind a same-direction car, zero-alloc)
     let draftCandidateId: number | null = null;
     if (!isBraking && this.player.speedKmh >= 135) {
       let closestDist = 34;
       for (const car of this.traffic) {
-        if (car.crashed) continue;
+        if (car.crashed || car.direction === -1) continue;
         // Negative z is ahead of the player
         const longitudinalGap = -car.z - (PLAYER_HALF_LENGTH + car.halfLength);
         if (longitudinalGap > 1.2 && longitudinalGap < closestDist) {
@@ -1185,13 +1310,14 @@ export class RaceSimulation {
       const drainRate = isValkyrie ? 18 : 24;
       this.player.nitrous = Math.max(0, this.player.nitrous - drainRate * simDt);
     } else {
-      // Passive steady recharge (faster at high speed / overdrive / drafting)
+      // Passive steady recharge (faster at high speed / overdrive / drafting / oncoming risk / nitro tuning)
       const regenRate = this.apexOverdrive ? 7.5 : 4.8;
-      const passiveRegen = 2.0; // +2% per second when not using nitrous
+      const passiveRegen = 2.0 * nitroScale;
       const draftRegen = this.player.slipstream > 0.15 ? 11.0 * this.player.slipstream : 0;
+      const oncomingRegenMult = oncomingRiskActive ? 2.0 : 1.0;
       this.player.nitrous = Math.min(
         100,
-        this.player.nitrous + (regenRate + passiveRegen + draftRegen) * simDt,
+        this.player.nitrous + (regenRate + passiveRegen + draftRegen) * oncomingRegenMult * simDt,
       );
     }
 
@@ -1316,13 +1442,17 @@ export class RaceSimulation {
     this.player.roll = damp(this.player.roll, targetRoll, 11, simDt);
     this.player.pitch = damp(this.player.pitch, targetPitch, 9, simDt);
 
-    // 3. Distance & passive speed scoring
+    // 3. Distance & passive speed scoring (with Two-Way Oncoming Risk bonus)
     const dz = this.player.speedMs * simDt;
     this.distanceMeters += dz;
+    if (oncomingRiskActive) {
+      this.oncomingDistanceMeters += dz;
+    }
     const speedFactor = this.player.speedKmh / 100;
     const boostMult = canBoost ? 2.0 : this.player.slingshotTimer > 0 ? 1.5 : 1.0;
     const overdriveMult = this.apexOverdrive ? 1.5 : 1.0;
-    this.score += dz * 2.2 * speedFactor * this.multiplier * boostMult * overdriveMult;
+    const oncomingScoreMult = oncomingRiskActive ? 1.65 : 1.0;
+    this.score += dz * 2.2 * speedFactor * this.multiplier * boostMult * overdriveMult * oncomingScoreMult;
 
     // Exact 2.0 km Titan Vulcan Aegis Shield recharge after absorbing a crash
     if (
@@ -1430,13 +1560,15 @@ export class RaceSimulation {
       return events;
     }
 
-    // 6. Collision & Near-Miss detection (swept-Z interval prevents tunneling past thin motorcycles at 430+ km/h)
+    // 6. Collision & Near-Miss detection (swept-Z interval prevents tunneling past thin motorcycles or oncoming traffic)
     for (const car of this.traffic) {
       if (car.crashed) continue;
 
+      const dir = car.direction ?? 1;
+      const closingSpeedMs = this.player.speedMs - car.speedMs * dir;
       const dx = Math.abs(this.player.x - car.x);
       const dzDist = Math.abs(car.z - this.player.z);
-      const prevCarZ = car.z - (this.player.speedMs - car.speedMs) * simDt;
+      const prevCarZ = car.z - closingSpeedMs * simDt;
 
       // Forgiving motorsport hitbox
       const hitHalfW = (PLAYER_HALF_WIDTH + car.halfWidth) * 0.85;
@@ -1452,11 +1584,12 @@ export class RaceSimulation {
 
       // Near-miss triggers when passing alongside/just past the traffic vehicle
       const passWindowZ = PLAYER_HALF_LENGTH + car.halfLength + 1.4;
-      if (!car.nearMissed && car.z > -passWindowZ * 0.25 && car.z < passWindowZ + 4.5) {
+      if (!car.nearMissed && car.z > -passWindowZ * 0.25 && car.z < passWindowZ + 5.5) {
         const edgeGap = dx - (PLAYER_HALF_WIDTH + car.halfWidth);
         if (edgeGap >= -0.25 && this.player.speedKmh >= 135) {
           const result = evaluateNearMissTier(Math.max(0, edgeGap));
           if (result) {
+            const isHeadOn = dir === -1;
             car.nearMissed = true;
             this.nearMissCount += 1;
             this.nearMissChain += 1;
@@ -1464,7 +1597,9 @@ export class RaceSimulation {
               this.longestChain = this.nearMissChain;
             }
             // APEX GT-R perk: +15% multiplier build up (deterministic PRNG for reproducible tests)
-            const multAdd = this.selectedCar === 'apex_gtr' && this.rand() < 0.15 ? result.multBonus + 1 : result.multBonus;
+            const multAdd =
+              (this.selectedCar === 'apex_gtr' && this.rand() < 0.15 ? result.multBonus + 1 : result.multBonus) +
+              (isHeadOn ? 1 : 0);
             this.multiplier = Math.min(MAX_MULTIPLIER, this.multiplier + multAdd);
             if (this.multiplier > this.maxMultiplier) {
               this.maxMultiplier = this.multiplier;
@@ -1483,13 +1618,15 @@ export class RaceSimulation {
               result.basePoints *
                 this.multiplier *
                 (canBoost ? 2 : 1) *
-                (this.apexOverdrive ? 1.5 : 1),
+                (this.apexOverdrive ? 1.5 : 1) *
+                (isHeadOn ? 2.0 : 1),
             );
             this.score += points;
             const reactorBonusNos = isValkyrie && result.tier === 'INSANE' ? 15 : 0;
+            const headOnNosBonus = isHeadOn ? Math.round(result.nitrousRefill * 0.5) : 0;
             this.player.nitrous = Math.min(
               100,
-              this.player.nitrous + result.nitrousRefill + reactorBonusNos,
+              this.player.nitrous + result.nitrousRefill + reactorBonusNos + headOnNosBonus,
             );
 
             // Micro slow-motion impact pulse + tactile camera jolt
@@ -1510,6 +1647,7 @@ export class RaceSimulation {
               gap: Math.max(0, edgeGap),
               overdriveJustActivated,
               brushSparks: result.brushSparks,
+              oncoming: isHeadOn,
               worldX: (this.player.x + car.x) * 0.5,
               worldZ: car.z,
             };
@@ -1546,7 +1684,82 @@ export class RaceSimulation {
       }
     }
 
+    // 7. Live Highway Contracts progression & escalating handoff
+    this.advanceActiveMission(simDt, dz, oncomingRiskActive, carSpec.topSpeedKmh, events);
+
     return events;
+  }
+
+  private advanceActiveMission(
+    simDt: number,
+    dz: number,
+    oncomingRiskActive: boolean,
+    effectiveTopSpeedKmh: number,
+    events: SimTickEvents,
+  ): void {
+    if (!this.activeMission) {
+      if (this.missionCooldownTimer > 0) {
+        this.missionCooldownTimer = Math.max(0, this.missionCooldownTimer - simDt);
+      }
+      if (this.missionCooldownTimer <= 0) {
+        this.activeMission = generateMission(
+          this.missionIndex,
+          this.trafficMode,
+          effectiveTopSpeedKmh,
+          () => this.missionRand(),
+          this.lastMissionType,
+        );
+      }
+      return;
+    }
+
+    let delta = 0;
+    switch (this.activeMission.type) {
+      case 'near_miss':
+        delta = events.nearMisses.length;
+        break;
+      case 'high_speed': {
+        const threshold = getHighSpeedMissionThreshold(this.activeMission);
+        if (this.player.speedKmh >= threshold) {
+          delta = simDt;
+        }
+        break;
+      }
+      case 'coins':
+        delta = events.coinsCollectedCount;
+        break;
+      case 'slingshot':
+        delta = events.slingshotTriggered ? 1 : 0;
+        break;
+      case 'speed_trap':
+        delta = events.speedTrap?.passed ? 1 : 0;
+        break;
+      case 'oncoming_distance':
+        delta = oncomingRiskActive ? dz : 0;
+        break;
+    }
+
+    if (delta > 0) {
+      const next = advanceMissionProgress(this.activeMission, delta);
+      this.activeMission = next.mission;
+      if (next.completed) {
+        const completed = next.mission;
+        this.missionsCompleted += 1;
+        this.missionIndex += 1;
+        this.lastMissionType = completed.type;
+        this.coinsCollectedInRun += completed.coinReward;
+        this.score += completed.scoreReward;
+        this.player.nitrous = Math.min(100, this.player.nitrous + 20);
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.12);
+        events.missionCompleted = {
+          mission: completed,
+          coinReward: completed.coinReward,
+          scoreReward: completed.scoreReward,
+        };
+        this.activeMission = null;
+        this.missionCooldownTimer = 1.6;
+      }
+    }
   }
 
   private stepTitleCruise(dt: number): void {
@@ -1558,8 +1771,9 @@ export class RaceSimulation {
     this.player.rpm = rpm;
     this.distanceMeters += this.player.speedMs * dt;
 
-    // Gentle weaving showcase inside lane 1
-    const targetX = LANE_CENTERS[1] + Math.sin(this.distanceMeters * 0.012) * 0.45;
+    // Gentle weaving showcase inside safe lane (lane 2 in two-way, lane 1 in one-way)
+    const showcaseLane = this.trafficMode === 'two_way' ? 2 : 1;
+    const targetX = LANE_CENTERS[showcaseLane] + Math.sin(this.distanceMeters * 0.012) * 0.45;
     const prevX = this.player.x;
     this.player.x = damp(this.player.x, targetX, 3.0, dt);
     const vx = (this.player.x - prevX) / Math.max(dt, 0.0001);
@@ -1583,9 +1797,10 @@ export class RaceSimulation {
     const profile = allowLaneChange ? (densityProfile ?? this.getTrafficDensityProfile()) : null;
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const car = this.traffic[i];
+      const dir = car.direction ?? 1;
       if (car.crashed) {
         car.x = clamp(car.x + car.crashVx * simDt, -ROAD_HALF_WIDTH + 0.8, ROAD_HALF_WIDTH - 0.8);
-        car.z += (this.player.speedMs - car.speedMs + car.crashVz) * simDt;
+        car.z += (this.player.speedMs - car.speedMs * dir + car.crashVz) * simDt;
         car.yaw += car.crashSpin * simDt;
       } else {
         // Same-lane adaptive cruise spacing + 4-lane rolling-wall prevention
@@ -1598,14 +1813,18 @@ export class RaceSimulation {
 
           // Negative z is further ahead down the highway; positive zDelta means `other` is ahead of `car`
           const zDelta = car.z - other.z;
-          if (other.lane === car.lane || other.targetLane === car.lane) {
-            const gap = zDelta - (car.halfLength + other.halfLength);
-            if (gap > 0 && gap < 14 && car.speedMs > other.speedMs) {
+          const otherDir = other.direction ?? 1;
+          if (otherDir === dir && (other.lane === car.lane || other.targetLane === car.lane)) {
+            const aheadGap =
+              dir === 1
+                ? zDelta - (car.halfLength + other.halfLength)
+                : -zDelta - (car.halfLength + other.halfLength);
+            if (aheadGap > 0 && aheadGap < 14 && car.speedMs > other.speedMs) {
               car.speedMs = damp(car.speedMs, other.speedMs, 7.5, simDt);
             }
           } else if (zDelta > -6 && zDelta < 24) {
             wallOtherLanes |= (1 << other.lane) | (1 << other.targetLane);
-            if (other.speedMs < wallSlowestSpeed) {
+            if (otherDir === 1 && other.speedMs < wallSlowestSpeed) {
               wallSlowestSpeed = other.speedMs;
             }
           }
@@ -1613,19 +1832,22 @@ export class RaceSimulation {
         // If all 3 other lanes are occupied just ahead, hold back slightly so 4th lane never seals into a wall
         const allOtherLanesMask = ((1 << LANE_COUNT) - 1) & ~(1 << car.lane);
         if (
+          dir === 1 &&
           (wallOtherLanes & allOtherLanesMask) === allOtherLanesMask &&
           car.speedMs > wallSlowestSpeed
         ) {
           car.speedMs = damp(car.speedMs, Math.max(16, wallSlowestSpeed - 2.5), 10, simDt);
         }
 
-        // Relative longitudinal motion: player moves toward -Z, so slower cars move toward +Z in player frame
-        const relSpeed = this.player.speedMs - car.speedMs;
+        // Relative longitudinal motion: player moves toward -Z; oncoming cars (dir = -1) close faster!
+        const relSpeed = this.player.speedMs - car.speedMs * dir;
         car.z += relSpeed * simDt;
 
-        // Telegraphed lane changes for unlocked lane-changing archetypes well ahead of player
+        // Telegraphed lane changes for unlocked lane-changing archetypes (same-direction only; stay on right half in two-way!)
+        const minAllowedLane = this.trafficMode === 'two_way' ? 2 : 0;
         if (
           allowLaneChange &&
+          dir === 1 &&
           profile &&
           this.elapsedPlayTime > 8 &&
           profile.laneChangerTypes.includes(car.type) &&
@@ -1653,10 +1875,10 @@ export class RaceSimulation {
             if (car.laneChangeTimer <= 0) {
               car.laneChangeTimer =
                 (4.5 + this.rand() * 4.0) * profile.laneChangeCadenceMultiplier;
-              const dir: -1 | 1 = this.rand() < 0.5 ? -1 : 1;
-              const candidate = car.lane + dir;
+              const laneDir: -1 | 1 = this.rand() < 0.5 ? -1 : 1;
+              const candidate = car.lane + laneDir;
               if (
-                candidate >= 0 &&
+                candidate >= minAllowedLane &&
                 candidate < LANE_COUNT &&
                 wouldPreservePassableCorridor(
                   this.traffic,
@@ -1669,7 +1891,7 @@ export class RaceSimulation {
                 )
               ) {
                 car.targetLane = candidate;
-                car.blinkerDir = dir;
+                car.blinkerDir = laneDir;
                 car.blinkerTime = 0.85; // 0.85s visible blinker telegraph before moving
               }
             }
@@ -1679,7 +1901,7 @@ export class RaceSimulation {
         }
       }
 
-      if (car.z > 42 || car.z < -380) {
+      if (car.z > 42 || car.z < -410) {
         this.traffic.splice(i, 1);
       }
     }
@@ -1819,7 +2041,7 @@ export class RaceSimulation {
       // Dynamic competitive pacing:
       // Cruises slightly faster than unboosted base speed so drafting, clean near-misses,
       // slingshots, and Nitrous boosts are decisive to overtake and build a +150m lead.
-      const carSpec = CAR_CATALOG[this.selectedCar] ?? CAR_CATALOG.apex_gtr;
+      const carSpec = this.getEffectiveCarSpec(this.selectedCar);
       const progressionBonusKmh = Math.min(48, this.elapsedPlayTime * 0.72);
       const baseCruiseKmh = (232 + progressionBonusKmh) * (carSpec.topSpeedKmh / 382);
       const difficultyScale = 1 + Math.min(0.08, this.rivalEncountersCompleted * 0.02);
@@ -2082,6 +2304,9 @@ export class RaceSimulation {
       slingshotCount: this.slingshotCount,
       rivalsDefeated: this.rivalsDefeated,
       speedTrapsCleared: this.speedTrapsCleared,
+      missionsCompleted: this.missionsCompleted,
+      oncomingDistanceKm: this.oncomingDistanceMeters / 1000,
+      trafficMode: this.trafficMode,
       isNewBestScore,
       isNewTopSpeed,
       isNewLongestChain,

@@ -29,6 +29,7 @@ import {
   loadUnlockedCars,
   saveSelectedCar,
   saveSettings,
+  saveTotalCoins,
 } from './simulation';
 import {
   createMaterialTextureLibrary,
@@ -36,9 +37,16 @@ import {
   createSunsetCityEnvironment,
   type MaterialTextureLibrary,
 } from './textures';
+import {
+  applyVisualTuningPatch,
+  loadGarageTuning,
+  purchaseUpgradeWithCoins,
+  type VisualTuningPatch,
+} from './tuning';
 import type {
   CameraMode,
   CarId,
+  GarageTuningMap,
   HudCallout,
   HudSnapshot,
   InputIntent,
@@ -46,6 +54,8 @@ import type {
   RadarBlip,
   RivalPhase,
   TimeOfDay,
+  TrafficMode,
+  UpgradeCategory,
 } from './types';
 import {
   TrafficVehicleFactory,
@@ -87,6 +97,8 @@ export interface LiveTelemetryFrame {
   rivalPhase: RivalPhase | null;
   rivalGapMeters: number;
   rivalAccentHex: string;
+  trafficMode: TrafficMode;
+  inOncomingLane: boolean;
 }
 
 export interface EngineCallbacks {
@@ -180,6 +192,8 @@ export class MidnightApexEngine {
   private displayedCarId: CarId = 'apex_gtr';
   private cachedTotalCoins = 0;
   private cachedUnlockedCars: CarId[] = ['apex_gtr'];
+  private trafficMode: TrafficMode = 'one_way';
+  private garageTuning: GarageTuningMap = loadGarageTuning();
 
   // Input state
   private input: InputIntent = {
@@ -248,11 +262,14 @@ export class MidnightApexEngine {
       z: 0,
       type: 'sedan' as const,
       blinkerDir: 0 as const,
+      direction: 1 as const,
     })),
     rivalActive: false,
     rivalPhase: null,
     rivalGapMeters: 0,
     rivalAccentHex: '#a855f7',
+    trafficMode: 'one_way',
+    inOncomingLane: false,
   };
   private readonly _boundTick = (): void => this.tick();
   private camFov = 60;
@@ -276,6 +293,12 @@ export class MidnightApexEngine {
     this.displayedCarId = this.sim.selectedCar;
     this.cachedTotalCoins = loadTotalCoins();
     this.cachedUnlockedCars = loadUnlockedCars();
+    this.trafficMode = savedSettings.trafficMode;
+    this.garageTuning = loadGarageTuning();
+    this.sim.setTrafficMode(this.trafficMode);
+    this.sim.setGarageTuning(this.garageTuning);
+    this.sound.setMusicEnabled(savedSettings.musicEnabled);
+    this.sound.setMusicVolume(savedSettings.musicVolume);
     if (savedSettings.muted) {
       this.sound.setMuted(true);
     }
@@ -350,6 +373,7 @@ export class MidnightApexEngine {
     this.pinnedStartBiome = isHighwayBiome(biomeParam) ? biomeParam : undefined;
     const initialSeed = this.pinnedUrlSeed ?? createRandomMapSeed();
     this.generateAndApplyNewMap(initialSeed, this.pinnedStartBiome, false);
+    this.highway.setTrafficMode(this.trafficMode);
 
     this.applyTimeOfDayVisuals();
     this.scene.add(this.highway.group);
@@ -395,9 +419,24 @@ export class MidnightApexEngine {
         }
         this.pushHudState(true);
       },
+      setTrafficMode: (mode: TrafficMode) => this.setTrafficMode(mode),
+      getState: () => ({
+        state: this.sim.state,
+        trafficMode: this.trafficMode,
+        inOncomingLane: this.sim.inOncomingLane,
+        activeMission: this.sim.activeMission,
+        missionsCompleted: this.sim.missionsCompleted,
+        trafficCount: this.sim.traffic.length,
+        oncomingCount: this.sim.traffic.filter((t) => t.direction === -1).length,
+      }),
     };
 
-    this.playerRig = buildPlayerHypercar(this.textures, this.carColor, this.sim.selectedCar);
+    this.playerRig = buildPlayerHypercar(
+      this.textures,
+      this.carColor,
+      this.sim.selectedCar,
+      this.garageTuning[this.sim.selectedCar],
+    );
     this.scene.add(this.playerRig.group);
 
     this.rivalRig = buildRivalSupercar(this.textures);
@@ -1071,6 +1110,30 @@ export class MidnightApexEngine {
     this.pushHudState(true);
   }
 
+  public setMusicEnabled(enabled: boolean): void {
+    this.sound.unlock();
+    this.sound.setMusicEnabled(enabled);
+    saveSettings({ musicEnabled: enabled });
+    this.pushHudState(true);
+  }
+
+  public setMusicVolume(volume: number): void {
+    const clamped = clamp(volume, 0, 1);
+    this.sound.unlock();
+    this.sound.setMusicVolume(clamped);
+    saveSettings({ musicVolume: clamped });
+    this.pushHudState(true);
+  }
+
+  public setTrafficMode(mode: TrafficMode): void {
+    if (this.trafficMode === mode) return;
+    this.trafficMode = mode;
+    this.sim.setTrafficMode(mode);
+    this.highway.setTrafficMode(mode);
+    saveSettings({ trafficMode: mode });
+    this.pushHudState(true);
+  }
+
   public toggleFps(): void {
     this.showFps = !this.showFps;
     saveSettings({ showFps: this.showFps });
@@ -1089,7 +1152,12 @@ export class MidnightApexEngine {
     this.displayedCarId = carId;
     this.scene.remove(this.playerRig.group);
     this.playerRig.dispose();
-    this.playerRig = buildPlayerHypercar(this.textures, this.carColor, carId);
+    this.playerRig = buildPlayerHypercar(
+      this.textures,
+      this.carColor,
+      carId,
+      this.garageTuning[carId],
+    );
     this.scene.add(this.playerRig.group);
     this.syncPlayerVisuals(0.016);
   }
@@ -1126,6 +1194,34 @@ export class MidnightApexEngine {
     return false;
   }
 
+  public buyCarUpgrade(carId: CarId, category: UpgradeCategory): boolean {
+    const res = purchaseUpgradeWithCoins(
+      carId,
+      category,
+      this.cachedTotalCoins,
+      saveTotalCoins,
+    );
+    if (!res.success) return false;
+    this.sound.unlock();
+    this.sound.playTuningConfirm(true);
+    this.cachedTotalCoins = res.coinsRemaining;
+    this.garageTuning = res.tuning;
+    this.sim.setGarageTuning(this.garageTuning);
+    this.pushHudState(true);
+    return true;
+  }
+
+  public setCarVisualTuning(carId: CarId, patch: VisualTuningPatch): void {
+    this.sound.unlock();
+    this.sound.playTuningConfirm(false);
+    this.garageTuning = applyVisualTuningPatch(carId, patch);
+    this.sim.setGarageTuning(this.garageTuning);
+    if (this.displayedCarId === carId) {
+      this.playerRig.applyVisualTuning(this.garageTuning[carId]);
+    }
+    this.pushHudState(true);
+  }
+
   private syncBodyState(): void {
     document.body.dataset.state = this.sim.state;
   }
@@ -1157,6 +1253,18 @@ export class MidnightApexEngine {
       cameraMode: this.cameraMode,
       quality: this.quality,
       muted: this.sound.isMuted(),
+      musicEnabled: this.sound.isMusicEnabled(),
+      musicVolume: this.sound.getMusicVolume(),
+      trafficMode: this.trafficMode,
+      inOncomingLane: this.sim.inOncomingLane,
+      oncomingRiskActive:
+        this.sim.state === 'playing' &&
+        this.trafficMode === 'two_way' &&
+        this.sim.inOncomingLane &&
+        this.sim.player.speedKmh >= 135,
+      activeMission: this.sim.activeMission ? { ...this.sim.activeMission } : null,
+      missionsCompleted: this.sim.missionsCompleted,
+      garageTuning: this.garageTuning,
       showFps: this.showFps,
       callout: this.callout,
       records: this.sim.records,
@@ -1273,13 +1381,33 @@ export class MidnightApexEngine {
         const nmCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - nm.worldZ));
         this.effects.emitSparks(nm.worldX + nmCurve.lateralOffset, 0.65, nm.worldZ, 12, -nm.side, false);
       }
+      const isHeadOn = Boolean(nm.oncoming) && !nm.overdriveJustActivated;
       this.callout = {
         id: nm.id,
-        label: nm.overdriveJustActivated ? 'APEX OVERDRIVE' : nm.tier,
-        sublabel: `+${nm.points.toLocaleString()}  ·  x${nm.multiplier}`,
-        tier: nm.overdriveJustActivated ? 'OVERDRIVE' : nm.tier,
+        label: nm.overdriveJustActivated
+          ? 'APEX OVERDRIVE'
+          : isHeadOn
+            ? 'HEAD-ON NEAR MISS'
+            : nm.tier,
+        sublabel: isHeadOn
+          ? `+${nm.points.toLocaleString()}  ·  2X RISK  ·  x${nm.multiplier}`
+          : `+${nm.points.toLocaleString()}  ·  x${nm.multiplier}`,
+        tier: nm.overdriveJustActivated ? 'OVERDRIVE' : isHeadOn ? 'ONCOMING' : nm.tier,
       };
-      this.calloutTimer = 1.15;
+      this.calloutTimer = 1.25;
+      this.pushHudState(true);
+    }
+
+    if (events.missionCompleted) {
+      const mc = events.missionCompleted;
+      this.sound.playMissionComplete();
+      this.callout = {
+        id: Date.now() + 21,
+        label: 'CONTRACT COMPLETE',
+        sublabel: `+${mc.coinReward} COINS  ·  +${mc.scoreReward.toLocaleString()} PTS  ·  +20% NOS`,
+        tier: 'MISSION',
+      };
+      this.calloutTimer = 2.05;
       this.pushHudState(true);
     }
 
@@ -1599,9 +1727,10 @@ export class MidnightApexEngine {
     // 4. Update Camera Rig (Title showcase orbit vs Chase/Hood/Bumper + FOV warp + trauma shake)
     this.updateCamera(dt);
 
-    // 5. Update continuous procedural spatial audio (with tunnel acoustics & dry sunset mix)
+    // 5. Update continuous procedural spatial audio + adaptive soundtrack
     this.sound.updateContinuous({
       playing: this.sim.state === 'playing' && !this.sim.crashing,
+      paused: this.sim.state === 'paused',
       speedKmh: this.sim.player.speedKmh,
       rpm: this.sim.player.rpm,
       gear: this.sim.player.gear,
@@ -1614,6 +1743,8 @@ export class MidnightApexEngine {
       scrapeIntensity: events.scrapeIntensity,
       inTunnel,
       isSunset,
+      inOncomingLane: this.sim.inOncomingLane,
+      rivalActive: this.sim.activeRival !== null,
     });
 
     // 6. Push fast DOM-ref telemetry (reused object, zero GC!) & throttled React HUD snapshot
@@ -1642,6 +1773,8 @@ export class MidnightApexEngine {
       tf.shieldActive = this.sim.shieldActive;
       tf.playerNormX = clamp(this.sim.player.x / ROAD_HALF_WIDTH, -1, 1);
       tf.recommendedLane = this.sim.getRecommendedEscapeLane();
+      tf.trafficMode = this.trafficMode;
+      tf.inOncomingLane = this.sim.inOncomingLane;
 
       // Populate pre-allocated radar blips (zero allocations!)
       let blipIdx = 0;
@@ -1654,6 +1787,7 @@ export class MidnightApexEngine {
         b.z = car.z;
         b.type = car.type;
         b.blinkerDir = car.blinkerDir;
+        b.direction = car.direction ?? 1;
       }
       const coins = this.sim.coins;
       for (let i = 0; i < coins.length && blipIdx < MAX_RADAR_BLIPS; i++) {
@@ -1664,6 +1798,7 @@ export class MidnightApexEngine {
         b.z = coin.z;
         b.type = 'coin';
         b.blinkerDir = 0;
+        b.direction = 1;
       }
       // Populate active Rival pulsing radar blip (clamped to radar horizon if rival is further ahead/behind)
       const rival = this.sim.activeRival;
@@ -1825,8 +1960,10 @@ export class MidnightApexEngine {
       }
 
       const curve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - car.z));
+      const isOncoming = car.direction === -1;
       rig.group.position.set(car.x + curve.lateralOffset, 0, car.z);
-      rig.group.rotation.y = car.yaw - curve.curvature * 0.015;
+      rig.group.rotation.y = (isOncoming ? Math.PI : 0) + car.yaw - curve.curvature * 0.015;
+      rig.oncomingBeams.visible = isOncoming;
 
       const wheelSpin = (car.speedMs * simDt) / 0.36;
       const wheels = rig.wheels;

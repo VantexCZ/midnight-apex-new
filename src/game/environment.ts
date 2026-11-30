@@ -32,7 +32,7 @@ import {
 } from './roadsideAssets';
 import { LANE_WIDTH, ROAD_HALF_WIDTH, ROAD_WIDTH } from './simulation';
 import { paintGantrySignCanvas, type MaterialTextureLibrary } from './textures';
-import type { CoinEntity } from './types';
+import type { CoinEntity, TrafficMode } from './types';
 
 const ROAD_LENGTH = 440;
 const LAMP_COUNT = LAYOUT_COUNTS.LAMP_COUNT;
@@ -250,6 +250,7 @@ export class HighwayEnvironment {
   private activeStyle: ProceduralBiomeStyle = FALLBACK_BIOME_STYLES.metropolis;
   private lastGantrySignKey = '';
   private sunsetVal = 0;
+  private trafficMode: TrafficMode = 'one_way';
 
   // Instanced highway props
   private studsInstanced: THREE.InstancedMesh;
@@ -2741,6 +2742,27 @@ export class HighwayEnvironment {
 
   private lightningVal = 0;
 
+  public setTrafficMode(mode: TrafficMode): void {
+    if (this.trafficMode === mode) return;
+    this.trafficMode = mode;
+    this.roadMat.map = mode === 'two_way' ? this.textures.road.twoWayMap : this.textures.road.map;
+    this.roadMat.needsUpdate = true;
+
+    // Tint center cat's-eye road studs amber in two-way mode so the dividing line pops at 300+ km/h
+    const whiteCol = new THREE.Color(0xd8eeff);
+    const amberCol = new THREE.Color(0xffad38);
+    let sIdx = 0;
+    for (let r = 0; r < STUD_ROWS; r++) {
+      for (let col = 0; col < STUD_XS.length; col++) {
+        const isAmber = col === 0 || col === 4 || (mode === 'two_way' && col === 2);
+        this.studsInstanced.setColorAt(sIdx++, isAmber ? amberCol : whiteCol);
+      }
+    }
+    if (this.studsInstanced.instanceColor) {
+      this.studsInstanced.instanceColor.needsUpdate = true;
+    }
+  }
+
   public setLightning(val: number): void {
     this.lightningVal = val;
     this.skyDomeMat.uniforms.uLightning.value = val;
@@ -2769,6 +2791,7 @@ export class HighwayEnvironment {
     // 1. Scroll wet puddle asphalt, concrete & steel textures seamlessly
     this.roadScroll = (this.roadScroll + dz / (ROAD_LENGTH / 18)) % 1;
     this.textures.road.map.offset.y = -this.roadScroll;
+    this.textures.road.twoWayMap.offset.y = -this.roadScroll;
     this.textures.road.roughnessMap.offset.y = -this.roadScroll;
     this.textures.road.normalMap.offset.y = -this.roadScroll;
     this.roadUniforms.uRainTime.value = elapsedTime;

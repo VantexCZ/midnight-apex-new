@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { MaterialTextureLibrary } from './textures';
-import type { CarId, TrafficVehicleType } from './types';
+import {
+  CALIPER_PRESETS,
+  RIM_FINISH_PRESETS,
+  UNDERGLOW_PRESETS,
+} from './tuning';
+import type { CarId, CarTuningProfile, TrafficVehicleType } from './types';
 import {
   computeCreasedNormals,
   createAeroMirrorGeometry,
@@ -25,8 +30,12 @@ export interface PlayerVehicleRig {
   headlightGroundMat: THREE.MeshBasicMaterial;
   tailGroundMat: THREE.MeshBasicMaterial;
   nitrousGroundMat: THREE.MeshBasicMaterial;
+  underglowGroup: THREE.Group;
+  underglowGroundMat: THREE.MeshBasicMaterial;
+  underglowStripMat: THREE.MeshStandardMaterial;
   shieldShell: THREE.Mesh;
   shieldShellMat: THREE.ShaderMaterial;
+  applyVisualTuning: (tuning: CarTuningProfile) => void;
   dispose: () => void;
 }
 
@@ -38,6 +47,7 @@ export interface TrafficVehicleRig {
   rightBlinkerMesh: THREE.Mesh;
   leftBlinkerLit: boolean;
   rightBlinkerLit: boolean;
+  oncomingBeams: THREE.Group;
   type: TrafficVehicleType;
 }
 
@@ -333,6 +343,7 @@ export function buildPlayerHypercar(
   textures: MaterialTextureLibrary,
   colorScheme: 'default' | 'gold' | 'crimson' | 'white' = 'default',
   carId: CarId = 'apex_gtr',
+  initialTuning?: CarTuningProfile,
 ): PlayerVehicleRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -1305,6 +1316,134 @@ export function buildPlayerHypercar(
   shieldShell.visible = false;
   bodyGroup.add(shieldShell);
 
+  // 11. Custom Underglow Kit (zero extra PointLights — additive tarmac glow plane + under-sill & rear neon strips)
+  const underglowGroup = new THREE.Group();
+  const underglowGroundMat = track(
+    new THREE.MeshBasicMaterial({
+      map: textures.softGlowMap,
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.76,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const underglowGroundGeo = track(new THREE.PlaneGeometry(4.0, 6.5));
+  underglowGroundGeo.rotateX(-Math.PI / 2);
+  const underglowGroundMesh = new THREE.Mesh(underglowGroundGeo, underglowGroundMat);
+  underglowGroundMesh.position.set(0, 0.032, 0.04);
+  underglowGroup.add(underglowGroundMesh);
+
+  const underglowStripMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x22d3ee,
+      emissive: new THREE.Color(0x22d3ee),
+      emissiveIntensity: 3.8,
+      roughness: 0.12,
+    }),
+  );
+  const sillStripGeo = track(new THREE.BoxGeometry(0.06, 0.035, 2.56));
+  const lipStripGeo = track(new THREE.BoxGeometry(1.58, 0.03, 0.055));
+  const leftSill = new THREE.Mesh(sillStripGeo, underglowStripMat);
+  leftSill.position.set(-(sideX + 0.015), 0.145, 0.02);
+  const rightSill = new THREE.Mesh(sillStripGeo, underglowStripMat);
+  rightSill.position.set(sideX + 0.015, 0.145, 0.02);
+  const frontLip = new THREE.Mesh(lipStripGeo, underglowStripMat);
+  frontLip.position.set(0, 0.145, -2.18);
+  const rearDiffuserStrip = new THREE.Mesh(lipStripGeo, underglowStripMat);
+  rearDiffuserStrip.position.set(0, 0.155, 2.12);
+  underglowGroup.add(leftSill, rightSill, frontLip, rearDiffuserStrip);
+  underglowGroup.visible = false;
+  root.add(underglowGroup);
+
+  // Capture baseline paint/rim/caliper material properties so visual tuning mutates in-place cleanly
+  const basePaintRoughness = paintMat.roughness;
+  const basePaintMetalness = paintMat.metalness;
+  const basePaintClearcoat = paintMat.clearcoat;
+  const basePaintClearcoatRough = paintMat.clearcoatRoughness;
+  const basePaintEnvIntensity = paintMat.envMapIntensity;
+  const basePaintColor = paintMat.color.clone();
+  const baseAlloyColor = alloyMat.color.clone();
+  const baseAlloyMetalness = alloyMat.metalness;
+  const baseAlloyRoughness = alloyMat.roughness;
+  const baseCaliperColor = caliperMat.color.clone();
+  const baseCaliperEmissive = caliperMat.emissive.clone();
+
+  const applyVisualTuning = (tuning: CarTuningProfile): void => {
+    // 1. Underglow kit
+    const glowPreset = UNDERGLOW_PRESETS.find((p) => p.id === tuning.underglow);
+    if (!glowPreset || glowPreset.id === 'none' || glowPreset.threeHex === 0) {
+      underglowGroup.visible = false;
+    } else {
+      underglowGroup.visible = true;
+      underglowGroundMat.color.setHex(glowPreset.threeHex);
+      underglowStripMat.color.setHex(glowPreset.threeHex);
+      underglowStripMat.emissive.setHex(glowPreset.threeHex);
+    }
+
+    // 2. Body finish (factory gloss vs forged carbon wrap vs satin stealth matte)
+    if (tuning.finish === 'stealth_matte') {
+      paintMat.map = null;
+      paintMat.normalMap = null;
+      paintMat.roughnessMap = null;
+      paintMat.color.copy(basePaintColor).multiplyScalar(0.76);
+      paintMat.roughness = 0.50;
+      paintMat.metalness = 0.42;
+      paintMat.clearcoat = 0.14;
+      paintMat.clearcoatRoughness = 0.44;
+      paintMat.envMapIntensity = 1.25;
+      paintMat.needsUpdate = true;
+    } else if (tuning.finish === 'carbon_hood') {
+      paintMat.map = textures.carbonMap;
+      paintMat.normalMap = null;
+      paintMat.roughnessMap = textures.carbonRoughness;
+      paintMat.color.copy(basePaintColor).lerp(new THREE.Color(0x94a3b8), 0.28);
+      paintMat.roughness = 0.36;
+      paintMat.metalness = 0.40;
+      paintMat.clearcoat = 0.82;
+      paintMat.clearcoatRoughness = 0.14;
+      paintMat.envMapIntensity = 1.65;
+      paintMat.needsUpdate = true;
+    } else {
+      paintMat.map = null;
+      paintMat.normalMap = null;
+      paintMat.roughnessMap = null;
+      paintMat.color.copy(basePaintColor);
+      paintMat.roughness = basePaintRoughness;
+      paintMat.metalness = basePaintMetalness;
+      paintMat.clearcoat = basePaintClearcoat;
+      paintMat.clearcoatRoughness = basePaintClearcoatRough;
+      paintMat.envMapIntensity = basePaintEnvIntensity;
+      paintMat.needsUpdate = true;
+    }
+
+    // 3. Rim finish
+    const rimPreset = RIM_FINISH_PRESETS.find((r) => r.id === tuning.rimFinish);
+    if (!rimPreset || rimPreset.threeHex === null) {
+      alloyMat.color.copy(baseAlloyColor);
+      alloyMat.metalness = baseAlloyMetalness;
+      alloyMat.roughness = baseAlloyRoughness;
+    } else {
+      alloyMat.color.setHex(rimPreset.threeHex);
+      alloyMat.metalness = rimPreset.metalness ?? 0.94;
+      alloyMat.roughness = rimPreset.roughness ?? 0.16;
+    }
+
+    // 4. Brake caliper finish
+    const calPreset = CALIPER_PRESETS.find((c) => c.id === tuning.caliperColor);
+    if (!calPreset || calPreset.threeHex === null) {
+      caliperMat.color.copy(baseCaliperColor);
+      caliperMat.emissive.copy(baseCaliperEmissive);
+    } else {
+      caliperMat.color.setHex(calPreset.threeHex);
+      caliperMat.emissive.setHex(calPreset.emissiveHex ?? calPreset.threeHex);
+    }
+  };
+
+  if (initialTuning) {
+    applyVisualTuning(initialTuning);
+  }
+
   return {
     group: root,
     bodyGroup,
@@ -1316,8 +1455,12 @@ export function buildPlayerHypercar(
     headlightGroundMat,
     tailGroundMat,
     nitrousGroundMat,
+    underglowGroup,
+    underglowGroundMat,
+    underglowStripMat,
     shieldShell,
     shieldShellMat,
+    applyVisualTuning,
     dispose: () => {
       for (const d of disposables) d.dispose();
       coneLeft.geometry.dispose();
@@ -1373,6 +1516,10 @@ export class TrafficVehicleFactory {
   private shadowMat: THREE.MeshBasicMaterial;
   private roadReflectMat: THREE.MeshBasicMaterial;
   private headlightBeamMat: THREE.MeshBasicMaterial;
+  private oncomingConeGeo: THREE.BufferGeometry;
+  private oncomingConeMat: THREE.ShaderMaterial;
+  private oncomingGlareGeo: THREE.BufferGeometry;
+  private oncomingGlareMat: THREE.MeshBasicMaterial;
 
   private archetypes: Record<TrafficVehicleType, ArchetypeGeometries>;
   private freePools: Record<TrafficVehicleType, TrafficVehicleRig[]> = {
@@ -1502,6 +1649,56 @@ export class TrafficVehicleFactory {
       depthWrite: false,
     });
 
+    // Shared high-visibility xenon oncoming headlight beams + glare flares (zero per-car material allocations)
+    this.oncomingConeGeo = new THREE.ConeGeometry(1.75, 16.5, 14, 1, true);
+    this.oncomingConeGeo.translate(0, -8.25, 0);
+    this.oncomingConeGeo.rotateX(Math.PI / 2);
+    this.oncomingConeMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uColor: { value: new THREE.Color(0xfff4d6) },
+        uOpacity: { value: 0.18 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        void main() {
+          vUv = uv;
+          vNormalView = normalize(normalMatrix * normal);
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mv.xyz;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        void main() {
+          float edge = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.2);
+          float along = smoothstep(0.0, 0.55, vUv.y) * smoothstep(1.0, 0.85, vUv.y);
+          gl_FragColor = vec4(uColor, edge * along * uOpacity);
+        }
+      `,
+    });
+
+    this.oncomingGlareGeo = new THREE.PlaneGeometry(1.45, 0.82);
+    this.oncomingGlareMat = new THREE.MeshBasicMaterial({
+      map: textures.softGlowMap,
+      color: 0xfff8e6,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
     this.archetypes = {
       sedan: this.buildSedanArchetype(),
       suv: this.buildSuvArchetype(),
@@ -1553,6 +1750,7 @@ export class TrafficVehicleFactory {
 
   public release(rig: TrafficVehicleRig): void {
     rig.group.visible = false;
+    rig.oncomingBeams.visible = false;
     this.freePools[rig.type].push(rig);
   }
 
@@ -1590,6 +1788,25 @@ export class TrafficVehicleFactory {
     group.add(new THREE.Mesh(a.tailReflectGeo, this.roadReflectMat));
     group.add(new THREE.Mesh(a.headCastGeo, this.headlightBeamMat));
 
+    // Oncoming xenon headlight cones + glare flares (hidden for same-way traffic, visible when direction === -1)
+    const oncomingBeams = new THREE.Group();
+    const beamFrontZ =
+      type === 'truck' ? -5.15 : type === 'van' ? -2.78 : type === 'motorcycle' ? -1.06 : -2.35;
+    const beamY = type === 'truck' ? 0.96 : type === 'suv' || type === 'van' ? 0.82 : 0.62;
+    const beamXs = type === 'motorcycle' ? [0] : [-0.66, 0.66];
+    for (const bx of beamXs) {
+      const cone = new THREE.Mesh(this.oncomingConeGeo, this.oncomingConeMat);
+      cone.position.set(bx, beamY, beamFrontZ);
+      cone.rotation.x = -0.05;
+      oncomingBeams.add(cone);
+
+      const glare = new THREE.Mesh(this.oncomingGlareGeo, this.oncomingGlareMat);
+      glare.position.set(bx, beamY, beamFrontZ - 0.14);
+      oncomingBeams.add(glare);
+    }
+    oncomingBeams.visible = false;
+    group.add(oncomingBeams);
+
     const wheels: THREE.Object3D[] = [];
     for (let i = 0; i < a.wheelPositions.length; i++) {
       const [wx, wy, wz] = a.wheelPositions[i];
@@ -1611,6 +1828,7 @@ export class TrafficVehicleFactory {
       rightBlinkerMesh,
       leftBlinkerLit: false,
       rightBlinkerLit: false,
+      oncomingBeams,
       type,
     };
   }
@@ -2491,6 +2709,10 @@ export class TrafficVehicleFactory {
     this.shadowMat.dispose();
     this.roadReflectMat.dispose();
     this.headlightBeamMat.dispose();
+    this.oncomingConeGeo.dispose();
+    this.oncomingConeMat.dispose();
+    this.oncomingGlareGeo.dispose();
+    this.oncomingGlareMat.dispose();
 
     for (const a of Object.values(this.archetypes)) {
       a.paintGeo.dispose();

@@ -1,3 +1,4 @@
+import { AdaptiveMusicEngine } from './music';
 import type { CarId, NearMissTier } from './types';
 
 /**
@@ -6,11 +7,13 @@ import type { CarId, NearMissTier } from './types';
  * - Turbo blow-off flutter & exhaust backfire crackles
  * - Stereo-panned Doppler air-whoosh bursts on near-misses
  * - Ambient rain hiss, wet tire hydroplaning roar, and metallic spark scrapes
- * - Visceral layered collision crash
+ * - Visceral layered collision crash + adaptive procedural nocturnal dark-synth soundtrack
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
+  private music: AdaptiveMusicEngine | null = null;
   private engineGain: GainNode | null = null;
   private engineOsc1: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
@@ -25,11 +28,31 @@ export class SoundEngine {
 
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private musicEnabled = true;
+  private musicVolume = 0.55;
   private initialized = false;
   private paused = false;
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isMusicEnabled(): boolean {
+    return this.musicEnabled;
+  }
+
+  public getMusicVolume(): number {
+    return this.musicVolume;
+  }
+
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    this.music?.setEnabled(enabled);
+  }
+
+  public setMusicVolume(volume: number): void {
+    this.musicVolume = Math.max(0, Math.min(1, volume));
+    this.music?.setVolume(this.musicVolume);
   }
 
   public unlock(): void {
@@ -70,6 +93,16 @@ export class SoundEngine {
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0 : 0.72;
     this.masterGain.connect(ctx.destination);
+
+    // Separate SFX bus so pausing silences engine/rain/tire loops while music softly ducks
+    this.sfxGain = ctx.createGain();
+    this.sfxGain.gain.value = this.paused ? 0 : 1.0;
+    this.sfxGain.connect(this.masterGain);
+
+    // Adaptive procedural dark-synth soundtrack routed through masterGain
+    this.music = new AdaptiveMusicEngine(ctx, this.masterGain, this.noiseBuffer);
+    this.music.setEnabled(this.musicEnabled);
+    this.music.setVolume(this.musicVolume);
 
     // 1. Multi-oscillator supercar engine voice
     this.engineFilter = ctx.createBiquadFilter();
@@ -114,7 +147,7 @@ export class SoundEngine {
 
     shaper.connect(this.engineFilter);
     this.engineFilter.connect(this.engineGain);
-    this.engineGain.connect(this.masterGain);
+    this.engineGain.connect(this.sfxGain);
 
     this.engineOsc1.start();
     this.engineOsc2.start();
@@ -132,7 +165,7 @@ export class SoundEngine {
     this.rainGain.gain.value = 0.05;
     rainSrc.connect(rainHp);
     rainHp.connect(this.rainGain);
-    this.rainGain.connect(this.masterGain);
+    this.rainGain.connect(this.sfxGain);
     rainSrc.start();
 
     // 3. Wet tire hydroplaning texture
@@ -147,7 +180,7 @@ export class SoundEngine {
     this.tireGain.gain.value = 0.0;
     tireSrc.connect(this.tireFilter);
     this.tireFilter.connect(this.tireGain);
-    this.tireGain.connect(this.masterGain);
+    this.tireGain.connect(this.sfxGain);
     tireSrc.start();
 
     // 4. Nitrous jet roar loop
@@ -162,7 +195,7 @@ export class SoundEngine {
     this.nosGain.gain.value = 0.0;
     nosSrc.connect(nosFilter);
     nosFilter.connect(this.nosGain);
-    this.nosGain.connect(this.masterGain);
+    this.nosGain.connect(this.sfxGain);
     nosSrc.start();
 
     // 5. Metallic guardrail scrape loop
@@ -177,7 +210,7 @@ export class SoundEngine {
     this.scrapeGain.gain.value = 0.0;
     scrapeSrc.connect(scrapeFilter);
     scrapeFilter.connect(this.scrapeGain);
-    this.scrapeGain.connect(this.masterGain);
+    this.scrapeGain.connect(this.sfxGain);
     scrapeSrc.start();
   }
 
@@ -185,20 +218,21 @@ export class SoundEngine {
     this.muted = mute;
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.setTargetAtTime(mute || this.paused ? 0 : 0.72, now, 0.04);
+      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.72, now, 0.04);
     }
   }
 
   public setPaused(isPaused: boolean): void {
     this.paused = isPaused;
-    if (this.ctx && this.masterGain) {
+    if (this.ctx && this.sfxGain) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.setTargetAtTime(this.muted || isPaused ? 0 : 0.72, now, 0.05);
+      this.sfxGain.gain.setTargetAtTime(isPaused ? 0 : 1.0, now, 0.05);
     }
   }
 
   public updateContinuous(params: {
     playing: boolean;
+    paused?: boolean;
     speedKmh: number;
     rpm: number;
     gear: number;
@@ -211,11 +245,24 @@ export class SoundEngine {
     scrapeIntensity: number;
     inTunnel?: boolean;
     isSunset?: boolean;
+    inOncomingLane?: boolean;
+    rivalActive?: boolean;
   }): void {
     if (!this.ctx || !this.initialized || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const inTunnel = Boolean(params.inTunnel);
     const isSunset = Boolean(params.isSunset);
+
+    this.music?.update({
+      playing: params.playing,
+      paused: Boolean(params.paused ?? this.paused),
+      speedKmh: params.speedKmh,
+      nitrousActive: params.nitrousActive,
+      overdrive: params.overdrive,
+      inOncomingLane: Boolean(params.inOncomingLane),
+      rivalActive: Boolean(params.rivalActive),
+      inTunnel,
+    });
 
     const speedNorm = Math.max(0, Math.min(1, params.speedKmh / 380));
     const carPitchScale =
@@ -824,13 +871,94 @@ export class SoundEngine {
     });
   }
 
+  /** Crisp ascending 4-note emerald synth chord on live Highway Contract completion */
+  public playMissionComplete(): void {
+    if (!this.ctx || !this.masterGain || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const notes = [587.33, 739.99, 880.0, 1174.66]; // D5 -> F#5 -> A5 -> D6
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.068;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+
+      const overtone = this.ctx.createOscillator();
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(freq * 2, t);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.14, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+
+      const og = this.ctx.createGain();
+      og.gain.setValueAtTime(0.035, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+
+      osc.connect(g);
+      overtone.connect(og);
+      og.connect(g);
+      g.connect(this.masterGain);
+
+      osc.start(t);
+      overtone.start(t);
+      osc.stop(t + 0.38);
+      overtone.stop(t + 0.38);
+    });
+  }
+
+  /** Crisp pneumatic garage ratchet + harmonic confirmation tick on Tuning upgrade / visual change */
+  public playTuningConfirm(isUpgrade = true): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (this.noiseBuffer && isUpgrade) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2900, now);
+      bp.Q.value = 3.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.001, now);
+      ng.gain.linearRampToValueAtTime(0.12, now + 0.008);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now);
+      src.stop(now + 0.095);
+    }
+
+    const freqs = isUpgrade ? [523.25, 783.99] : [659.25];
+    freqs.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.055;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(isUpgrade ? 0.12 : 0.07, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+  }
+
   public dispose(): void {
+    this.music?.dispose();
+    this.music = null;
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
       this.initialized = false;
     }
     this.masterGain = null;
+    this.sfxGain = null;
     this.engineGain = null;
     this.engineOsc1 = null;
     this.engineOsc2 = null;

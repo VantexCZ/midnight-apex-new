@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export interface RoadTextureSet {
   map: THREE.CanvasTexture;
+  twoWayMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   normalMap: THREE.CanvasTexture;
 }
@@ -261,18 +262,17 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   rCtx.fillRect(Math.round(size * 0.018), 0, shoulderW, size);
   rCtx.fillRect(Math.round(size * 0.970), 0, shoulderW, size);
 
-  // Dashed lane dividers at 0.25, 0.50, 0.75
-  const dividerUs = [0.25, 0.5, 0.75];
+  // Dashed outer lane dividers at 0.25 and 0.75 (shared by one-way and two-way highways)
   const dashCount = 4;
   const dashStep = size / dashCount;
   const dashLen = dashStep * 0.44;
   const lineW = Math.round(size * 0.0108);
 
-  for (const du of dividerUs) {
+  for (const du of [0.25, 0.75]) {
     const px = Math.round(du * size - lineW / 2);
     for (let d = 0; d < dashCount; d++) {
       const py = Math.round(d * dashStep + dashStep * 0.14);
-      aCtx.fillStyle = du === 0.5 ? 'rgba(244, 248, 255, 0.94)' : 'rgba(228, 234, 244, 0.88)';
+      aCtx.fillStyle = 'rgba(228, 234, 244, 0.88)';
       aCtx.fillRect(px, py, lineW, dashLen);
 
       rCtx.fillStyle = 'rgb(92, 92, 92)';
@@ -280,12 +280,40 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
     }
   }
 
+  // Clone base canvas BEFORE drawing center divider so two-way gets crisp twin solid amber-yellow lines
+  const twoWayCanvas = document.createElement('canvas');
+  twoWayCanvas.width = size;
+  twoWayCanvas.height = size;
+  const twCtx = twoWayCanvas.getContext('2d')!;
+  twCtx.drawImage(albedoCanvas, 0, 0);
+
+  // One-way center white dashed line at u = 0.50
+  const centerPx = Math.round(0.5 * size - lineW / 2);
+  for (let d = 0; d < dashCount; d++) {
+    const py = Math.round(d * dashStep + dashStep * 0.14);
+    aCtx.fillStyle = 'rgba(244, 248, 255, 0.94)';
+    aCtx.fillRect(centerPx, py, lineW, dashLen);
+
+    rCtx.fillStyle = 'rgb(92, 92, 92)';
+    rCtx.fillRect(centerPx, py, lineW, dashLen);
+  }
+
+  // Two-way double solid amber-yellow center divider at u = 0.491 and u = 0.509
+  const yellowW = Math.max(4, Math.round(size * 0.0082));
+  twCtx.fillStyle = 'rgba(245, 178, 36, 0.95)';
+  twCtx.fillRect(Math.round(size * 0.491 - yellowW / 2), 0, yellowW, size);
+  twCtx.fillRect(Math.round(size * 0.509 - yellowW / 2), 0, yellowW, size);
+
   // Subtle asphalt grit chipping over paint lines for photorealistic wear
   aCtx.fillStyle = 'rgba(16, 19, 25, 0.28)';
+  twCtx.fillStyle = 'rgba(16, 19, 25, 0.28)';
   for (let i = 0; i < 320; i++) {
     const sx = hash2(i, 19.3) * size;
     const sy = hash2(i, 41.7) * size;
-    aCtx.fillRect(sx, sy, 2 + hash2(i, 5.1) * 3, 3 + hash2(i, 9.7) * 5);
+    const sw = 2 + hash2(i, 5.1) * 3;
+    const sh = 3 + hash2(i, 9.7) * 5;
+    aCtx.fillRect(sx, sy, sw, sh);
+    twCtx.fillRect(sx, sy, sw, sh);
   }
 
   const normalCanvas = heightToNormalCanvas(heightField, size, size, 1.55);
@@ -296,6 +324,13 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(1, 18);
   map.anisotropy = maxAniso;
+
+  const twoWayMap = new THREE.CanvasTexture(twoWayCanvas);
+  twoWayMap.colorSpace = THREE.SRGBColorSpace;
+  twoWayMap.wrapS = THREE.RepeatWrapping;
+  twoWayMap.wrapT = THREE.RepeatWrapping;
+  twoWayMap.repeat.set(1, 18);
+  twoWayMap.anisotropy = maxAniso;
 
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.wrapS = THREE.RepeatWrapping;
@@ -309,7 +344,7 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   normalMap.repeat.set(1, 18);
   normalMap.anisotropy = maxAniso;
 
-  return { map, roughnessMap, normalMap };
+  return { map, twoWayMap, roughnessMap, normalMap };
 }
 
 function generateConcreteTextures(maxAniso: number): {
@@ -1628,6 +1663,7 @@ export function createMaterialTextureLibrary(
     treeFoliageMap,
     dispose: () => {
       road.map.dispose();
+      road.twoWayMap.dispose();
       road.roughnessMap.dispose();
       road.normalMap.dispose();
       concrete.map.dispose();
