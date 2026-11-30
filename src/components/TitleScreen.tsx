@@ -2,17 +2,12 @@ import React, { useState } from 'react';
 import {
   ArrowUpDown,
   Coins,
-  Flame,
-  Magnet,
   RefreshCw,
   Settings,
-  Shield,
   Trophy,
   Volume2,
   VolumeX,
-  Wind,
   Wrench,
-  Zap,
 } from 'lucide-react';
 import { CAR_CATALOG } from '../game/simulation';
 import {
@@ -62,19 +57,42 @@ const GARAGE_ORDER: CarId[] = [
   'valkyrie_xr',
 ];
 
-function CarPerkIcon({ carId, className = 'w-4 h-4' }: { carId: CarId; className?: string }) {
-  switch (carId) {
-    case 'phantom_hyperion':
-      return <Magnet className={className} aria-hidden="true" />;
-    case 'titan_vulcan':
-      return <Shield className={className} aria-hidden="true" />;
-    case 'spectre_v12':
-      return <Wind className={className} aria-hidden="true" />;
-    case 'valkyrie_xr':
-      return <Flame className={className} aria-hidden="true" />;
-    default:
-      return <Zap className={className} aria-hidden="true" />;
-  }
+function StatBarRow({
+  label,
+  valueText,
+  basePct,
+  effectivePct,
+  deltaText,
+  color,
+}: {
+  label: string;
+  valueText: string;
+  basePct: number;
+  effectivePct: number;
+  deltaText?: string;
+  color: string;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between text-[11px]">
+        <span className="text-slate-400 font-medium">{label}</span>
+        <span className="font-mono-num text-white font-semibold">
+          {valueText}
+          {deltaText && <span className="text-emerald-400 ml-1">{deltaText}</span>}
+        </span>
+      </div>
+      <div className="relative w-full h-1.5 bg-white/10 overflow-hidden">
+        <div
+          className="absolute inset-y-0 left-0 transition-[width] duration-200"
+          style={{ width: `${Math.min(100, effectivePct)}%`, backgroundColor: '#34d399' }}
+        />
+        <div
+          className="absolute inset-y-0 left-0 transition-[width] duration-200"
+          style={{ width: `${Math.min(100, basePct)}%`, backgroundColor: color }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -87,8 +105,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   garageTuning,
   zoneName,
   routeShield,
-  districtTag,
-  routeCode,
   onStart,
   onRegenerateRoute,
   onOpenSettings,
@@ -110,7 +126,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     records.longestChain > 0 ||
     (records.rivalsDefeated ?? 0) > 0;
 
-  // Car details to display on hover/inspect or fallback to currently selected car
   const activeCarId: CarId =
     garageTab === 'tuning' ? selectedCar : inspectedCar || selectedCar;
   const activeCarBase = CAR_CATALOG[activeCarId];
@@ -122,52 +137,87 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-6 md:px-10 md:py-6 overflow-y-auto"
+      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-6 lg:px-9 lg:py-7 overflow-y-auto"
       style={{
         background:
-          'linear-gradient(18deg, rgba(4,6,11,0.88) 0%, rgba(4,6,11,0.48) 38%, rgba(4,6,11,0.08) 72%, rgba(4,6,11,0.25) 100%)',
+          'linear-gradient(180deg, rgba(4,6,11,0.72) 0%, rgba(4,6,11,0.08) 28%, rgba(4,6,11,0.05) 58%, rgba(4,6,11,0.88) 100%)',
       }}
     >
-      {/* Top utility controls, Total Coins & Procedural Route Strip (stacks cleanly on narrow mobile) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 w-full pointer-events-auto">
-        {/* Coins Badge */}
-        <div className="order-1 hud-panel hud-chamfer-sm px-3 sm:px-4 py-2 flex items-center gap-2 border border-amber-500/40 bg-amber-500/10 shadow-[0_0_15px_rgba(245,158,11,0.25)] shrink-0">
-          <Coins className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-          <span className="font-display font-bold text-sm text-amber-300 tracking-wider tabular-nums">
-            {coins.toLocaleString()}
-          </span>
-          <span className="text-[10px] uppercase tracking-widest text-amber-400/80 font-semibold">
-            COINS
-          </span>
+      {/* TOP BAR: Clean 3-zone layout leaving the center 3D hypercar showcase completely unobstructed */}
+      <header className="flex flex-wrap items-center justify-between gap-3 w-full pointer-events-auto">
+        {/* Zone 1: Iconic Compact Wordmark + quiet personal records */}
+        <div className="flex flex-col gap-1 shrink-0">
+          <div className="w-[146px] sm:w-[244px]">
+            <svg
+              viewBox="0 0 460 112"
+              className="w-full h-auto overflow-visible drop-shadow-[0_6px_20px_rgba(0,0,0,0.85)]"
+              role="img"
+              aria-label="MIDNIGHT APEX"
+            >
+              <path d="M2 54 L24 14 L42 14 L20 54 Z" fill="#e11d38" />
+              <path d="M30 54 L46 26 L57 26 L41 54 Z" fill="#f59e0b" />
+              <text
+                x="62"
+                y="56"
+                fill="#f8fafc"
+                fontFamily="Oxanium, sans-serif"
+                fontWeight="800"
+                fontSize="44"
+                letterSpacing="5"
+              >
+                MIDNIGHT
+              </text>
+              <text
+                x="64"
+                y="98"
+                fill="#e11d38"
+                fontFamily="Oxanium, sans-serif"
+                fontWeight="800"
+                fontSize="44"
+                letterSpacing="12"
+              >
+                APEX
+              </text>
+              <path d="M2 108 L236 108 L244 104 L2 104 Z" fill="#e11d38" />
+              <path d="M252 108 L334 108 L340 104 L258 104 Z" fill="rgba(245,158,11,0.8)" />
+            </svg>
+          </div>
+          {hasRecords && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300 font-mono-num hud-text-stroke pl-1">
+              <span>
+                Best <strong className="text-white">{records.bestScore.toLocaleString()}</strong>
+              </span>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <span>
+                Top <strong className="text-amber-300">{records.topSpeed} km/h</strong>
+              </span>
+              <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+              <span className="hidden sm:inline">
+                Chain <strong className="text-sky-300">{records.longestChain}</strong>
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* Procedural Highway Route Indicator & Live Reroll */}
+        {/* Zone 2: Minimal Procedural Route Selector */}
         {zoneName && (
           <div
             data-testid="title-route-bar"
-            className="order-3 w-full sm:order-2 sm:w-auto sm:mr-auto hud-panel hud-chamfer-sm pl-3 pr-1.5 py-1.5 flex items-center justify-between sm:justify-start gap-2.5 border border-sky-400/35 bg-slate-950/75 shadow-[0_4px_18px_rgba(0,0,0,0.4)] max-w-full"
+            className="order-3 w-full sm:order-2 sm:w-auto flex items-center justify-between sm:justify-center gap-3 px-3.5 py-2 hud-panel hud-chamfer-sm"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 text-xs">
               {routeShield && (
-                <span className="px-1.5 py-0.5 bg-sky-500/20 border border-sky-400/50 text-sky-200 font-display font-extrabold text-[11px] tracking-wider shrink-0">
+                <span className="font-display font-extrabold text-sky-300 tracking-wider shrink-0">
                   {routeShield}
                 </span>
               )}
-              <div className="flex flex-col leading-tight min-w-0">
-                <span
-                  data-testid="title-route-zone"
-                  className="font-display font-bold text-xs text-white tracking-[0.1em] uppercase truncate"
-                >
-                  {zoneName}
-                </span>
-                <span
-                  data-testid="title-route-code"
-                  className="text-[9px] font-mono-num tracking-[0.14em] text-slate-400 uppercase truncate"
-                >
-                  {districtTag ? `${districtTag} · ` : ''}
-                  {routeCode ?? 'ROUTE'}
-                </span>
-              </div>
+              <span className="text-slate-600" aria-hidden="true">/</span>
+              <span
+                data-testid="title-route-zone"
+                className="font-display font-bold text-white tracking-wider truncate"
+              >
+                {zoneName}
+              </span>
             </div>
             <button
               type="button"
@@ -178,16 +228,38 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               }}
               tabIndex={-1}
               title="Generate a fresh procedural highway route"
-              className="hud-chamfer-sm px-2.5 py-1.5 bg-white/[0.07] hover:bg-sky-500/25 border border-white/15 hover:border-sky-400/60 text-[10px] font-display font-bold tracking-[0.14em] uppercase text-sky-200 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5"
+              className="px-2.5 py-1 bg-white/[0.07] hover:bg-sky-500/25 border border-white/12 hover:border-sky-400/50 text-[11px] font-display font-bold tracking-wider text-sky-200 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
             >
               <RefreshCw className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span>NEW ROUTE</span>
+              <span>New Route</span>
             </button>
           </div>
         )}
 
-        {/* Sleek Settings & Audio controls */}
-        <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0">
+        {/* Zone 3: Unboxed Coins + Utility Icons */}
+        <div className="order-2 sm:order-3 flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 hud-panel hud-chamfer-sm flex items-center gap-1.5 border-amber-500/35">
+            <Coins className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="font-display font-bold text-xs sm:text-sm text-amber-300 tabular-nums">
+              {coins.toLocaleString()}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onShowLeaderboard();
+            }}
+            tabIndex={-1}
+            aria-label="Open Leaderboard"
+            title="Hall of Fame"
+            className="hud-panel hud-chamfer-sm px-2.5 sm:px-3 py-2 text-xs font-display font-bold tracking-wider text-slate-200 hover:text-white hover:border-amber-400/55 transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+          >
+            <Trophy className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+            <span className="hidden md:inline">Ranks</span>
+          </button>
+
           <button
             type="button"
             onClick={(e) => {
@@ -196,10 +268,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             }}
             tabIndex={-1}
             aria-label="Open Settings"
-            className="hud-panel hud-chamfer-sm px-3 sm:px-4 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-amber-400/60 hover:bg-white/[0.06] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1.5 sm:gap-2 shadow-[0_4px_16px_rgba(0,0,0,0.3)]"
+            title="Settings"
+            className="hud-panel hud-chamfer-sm px-2.5 sm:px-3 py-2 text-xs font-display font-bold tracking-wider text-slate-200 hover:text-white hover:border-white/30 transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
           >
-            <Settings className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
-            <span className="tracking-widest uppercase">SETTINGS</span>
+            <Settings className="w-3.5 h-3.5 text-slate-300 shrink-0" aria-hidden="true" />
+            <span className="hidden md:inline">Settings</span>
           </button>
 
           <button
@@ -211,7 +284,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             tabIndex={-1}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
             title="Toggle Audio (M)"
-            className="hud-panel hud-chamfer-sm px-3 py-2 text-xs font-medium text-slate-200 hover:text-white hover:border-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center"
+            className="hud-panel hud-chamfer-sm w-8 h-8 sm:w-9 sm:h-9 text-slate-200 hover:text-white hover:border-white/30 transition-colors cursor-pointer shrink-0 flex items-center justify-center"
           >
             {muted ? (
               <VolumeX className="w-4 h-4 text-slate-400" aria-hidden="true" />
@@ -220,81 +293,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             )}
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Title, Garage Car Selector, Hover Tooltip & CTA */}
-      <div className="flex flex-col items-start gap-2.5 sm:gap-3 max-w-3xl my-1 sm:mb-2">
-        {/* SVG Wordmark */}
-        <div
-          className={`w-full transition-all duration-200 ${
-            showTuning ? 'max-w-[230px] sm:max-w-[300px]' : 'max-w-[270px] sm:max-w-[400px]'
-          }`}
-        >
-          <svg
-            viewBox="0 0 460 124"
-            className="w-full h-auto overflow-visible drop-shadow-[0_10px_28px_rgba(0,0,0,0.85)]"
-            role="img"
-            aria-label="MIDNIGHT APEX"
-          >
-            <path d="M2 58 L26 16 L46 16 L22 58 Z" fill="#e11d38" />
-            <path d="M32 58 L50 28 L62 28 L44 58 Z" fill="#f59e0b" />
-            <path d="M68 20 L432 20 L424 23 L66 23 Z" fill="rgba(226,236,252,0.28)" />
-            <text x="66" y="62" fill="#f8fafc" fontFamily="Oxanium, sans-serif" fontWeight="800" fontSize="44" letterSpacing="5">
-              MIDNIGHT
-            </text>
-            <text x="68" y="108" fill="#e11d38" fontFamily="Oxanium, sans-serif" fontWeight="800" fontSize="48" letterSpacing="12">
-              APEX
-            </text>
-            <path d="M2 118 L244 118 L254 114 L2 114 Z" fill="#e11d38" />
-            <path d="M262 118 L348 118 L354 114 L268 114 Z" fill="rgba(245,158,11,0.8)" />
-          </svg>
-        </div>
-
-        {/* Personal Best Records */}
-        {hasRecords && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-300 font-mono-num hud-text-stroke">
-            <span>
-              Best <strong className="text-white font-semibold">{records.bestScore.toLocaleString()}</strong>
-            </span>
-            <span className="text-slate-500" aria-hidden="true">·</span>
-            <span>
-              Top <strong className="text-amber-400 font-semibold">{records.topSpeed} km/h</strong>
-            </span>
-            <span className="text-slate-500" aria-hidden="true">·</span>
-            <span>
-              Chain <strong className="text-sky-300 font-semibold">{records.longestChain}</strong>
-            </span>
-            {(records.rivalsDefeated ?? 0) > 0 && (
-              <>
-                <span className="text-slate-500" aria-hidden="true">·</span>
-                <span>
-                  Rivals <strong className="text-purple-300 font-semibold">{records.rivalsDefeated}</strong>
-                </span>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* GARAGE / CAR SELECTOR with Live 3D Preview, Perks & Tuning Workshop */}
-        <div
-          className="pointer-events-auto flex flex-col gap-2 w-full max-w-[820px] mt-1"
+      {/* BOTTOM DOCK: Garage & Tuning left, Single Dominant Launch Control right */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 w-full mt-auto pt-4">
+        {/* Left: Compact Garage & Embedded Tuning Panel */}
+        <section
+          aria-label="Garage"
+          className="pointer-events-auto flex flex-col gap-2 w-full lg:max-w-[710px]"
           onMouseLeave={() => {
             if (garageTab === 'tuning') return;
             setInspectedCar(null);
             onPreviewCar?.(null);
           }}
         >
-          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-semibold uppercase tracking-widest text-slate-400">
-            <span className="truncate">
-              Select Hypercar <span className="hidden sm:inline">(Hover 3D · Drag Scene to Orbit)</span>
-            </span>
-            <span className="text-[11px] text-slate-500 font-mono-num shrink-0">
-              {unlockedCars.length}/{GARAGE_ORDER.length} Unlocked
-            </span>
-          </div>
-
-          {/* Car Selector Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {/* 5-car clean selector strip (horizontal scroll on mobile to keep 3D car open) */}
+          <div className="flex overflow-x-auto sm:grid sm:grid-cols-5 sm:overflow-visible gap-1.5">
             {GARAGE_ORDER.map((cId) => {
               const spec = computeEffectiveCarSpec(CAR_CATALOG[cId], garageTuning[cId]);
               const isSelected = selectedCar === cId;
@@ -325,83 +339,59 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       }
                     }
                   }}
-                  className={`hud-panel hud-chamfer-sm px-2 py-2 flex flex-col items-start gap-1 text-left transition-all cursor-pointer relative overflow-hidden ${
+                  style={{
+                    borderTopColor: isSelected ? spec.accentColor : undefined,
+                    borderTopWidth: isSelected ? '2px' : undefined,
+                  }}
+                  className={`hud-panel px-2.5 py-2 flex flex-col items-start gap-0.5 text-left transition-colors cursor-pointer min-w-[136px] shrink-0 sm:min-w-0 ${
                     isSelected
-                      ? 'border-sky-400 bg-sky-500/15 shadow-[0_0_16px_rgba(56,189,248,0.3)]'
+                      ? 'bg-white/[0.11] border-white/30'
                       : isInspected
-                        ? 'border-white/40 bg-white/10'
-                        : 'border-white/10 bg-white/[0.04]'
+                        ? 'bg-white/[0.08] border-white/25'
+                        : 'bg-black/55 border-white/10 hover:border-white/25'
                   }`}
                 >
-                  <div className="flex items-center justify-between w-full gap-1 min-w-0">
-                    <span className="text-[10px] font-display font-bold tracking-wide text-white truncate">
-                      {spec.name}
-                    </span>
-                    <span className="shrink-0" style={{ color: spec.accentColor }}>
-                      <CarPerkIcon carId={cId} className="w-3.5 h-3.5" />
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between w-full mt-0.5 text-[10px]">
+                  <span className="text-[11px] font-display font-bold text-white truncate w-full">
+                    {spec.name}
+                  </span>
+                  <div className="flex items-center justify-between w-full text-[10px] font-mono-num">
                     {isUnlocked ? (
-                      <span className={isSelected ? 'text-sky-300 font-bold' : 'text-slate-400'}>
-                        {isSelected ? 'ACTIVE' : 'EQUIP'}
+                      <span className={isSelected ? 'text-sky-300 font-semibold' : 'text-slate-400'}>
+                        {isSelected ? 'Equipped' : 'Owned'}
                       </span>
                     ) : (
                       <span
-                        className={`inline-flex items-center gap-1 ${
-                          coins >= spec.price ? 'text-amber-300 font-bold' : 'text-slate-500'
+                        className={`inline-flex items-center gap-0.5 ${
+                          coins >= spec.price ? 'text-amber-300 font-semibold' : 'text-slate-500'
                         }`}
                       >
-                        <Coins className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <Coins className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                         <span>{spec.price}</span>
                       </span>
                     )}
-                    <span className="text-slate-400 font-mono-num">{spec.topSpeedKmh}k</span>
+                    <span className="text-slate-400">{spec.topSpeedKmh}</span>
                   </div>
                 </button>
               );
             })}
           </div>
 
-          {/* ACTIVE / HOVERED CAR DETAILS CARD (Overview & Embedded Tuning Workshop) */}
-          <div
-            className="hud-panel hud-chamfer p-3 sm:p-3.5 flex flex-col gap-2 border border-white/15 bg-black/65 shadow-xl transition-all"
-            style={{ borderColor: activeCarSpec.accentColor }}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-display font-bold text-sm sm:text-base text-white tracking-wider m-0">
-                    {activeCarSpec.name}
-                  </h3>
-                  <span
-                    className="text-[10px] px-2 py-0.5 font-bold uppercase tracking-widest rounded inline-flex items-center gap-1"
-                    style={{
-                      backgroundColor: `${activeCarSpec.accentColor}25`,
-                      color: activeCarSpec.accentColor,
-                      border: `1px solid ${activeCarSpec.accentColor}60`,
-                    }}
-                  >
-                    {activeIsUnlocked ? (
-                      selectedCar === activeCarSpec.id ? 'EQUIPPED' : 'UNLOCKED'
-                    ) : (
-                      <>
-                        <Coins className="w-3 h-3" aria-hidden="true" />
-                        <span>{activeCarSpec.price} COINS</span>
-                      </>
-                    )}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 m-0 mt-0.5">
+          {/* Focused Car Details / Tuning Drawer (single elevation, clean hairline dividers) */}
+          <div className="hud-panel hud-chamfer p-3.5 sm:p-4 flex flex-col gap-3">
+            {/* Header row */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h2 className="font-display font-extrabold text-base sm:text-lg text-white tracking-wider m-0 truncate">
+                  {activeCarSpec.name}
+                </h2>
+                <span className="text-xs text-slate-400 truncate hidden sm:inline">
                   {activeCarSpec.subtitle}
-                </p>
+                </span>
               </div>
 
-              {/* Right Header Controls: Overview/Tuning toggle for unlocked cars, or Buy/Equip CTA */}
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 {activeIsUnlocked && (
-                  <div className="flex items-center border border-white/15 bg-black/50 p-0.5 hud-chamfer-sm">
+                  <div className="inline-flex items-center bg-black/55 border border-white/12 p-0.5">
                     <button
                       type="button"
                       data-testid="garage-tab-overview"
@@ -409,13 +399,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         e.currentTarget.blur();
                         setGarageTab('overview');
                       }}
-                      className={`px-2.5 py-1 text-[10px] font-display font-bold tracking-[0.14em] uppercase transition-colors cursor-pointer ${
+                      className={`px-2.5 py-1 text-[11px] font-display font-bold tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap ${
                         !showTuning
                           ? 'bg-white/15 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          : 'text-slate-400 hover:text-white'
                       }`}
                     >
-                      OVERVIEW
+                      Overview
                     </button>
                     <button
                       type="button"
@@ -428,16 +418,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         }
                         setGarageTab('tuning');
                       }}
-                      className={`px-2.5 py-1 text-[10px] font-display font-bold tracking-[0.14em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                      className={`px-2.5 py-1 text-[11px] font-display font-bold tracking-wider uppercase transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
                         showTuning
                           ? 'bg-amber-500/25 text-amber-300'
                           : 'text-slate-400 hover:text-amber-200'
                       }`}
                     >
                       <Wrench className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span>TUNING</span>
+                      <span>Tuning</span>
                       {activeUpgradeCount > 0 && (
-                        <span className="font-mono-num text-[9px] text-emerald-300">
+                        <span className="font-mono-num text-[10px] text-emerald-300">
                           {activeUpgradeCount}/12
                         </span>
                       )}
@@ -453,15 +443,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       onBuyCar(activeCarSpec.id);
                     }}
                     disabled={coins < activeCarSpec.price}
-                    className={`hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider shrink-0 inline-flex items-center gap-1.5 ${
+                    className={`hud-chamfer-sm px-3.5 py-1.5 text-xs font-display font-bold tracking-wider inline-flex items-center gap-1.5 whitespace-nowrap ${
                       coins >= activeCarSpec.price
-                        ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.4)]'
+                        ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer'
                         : 'bg-white/10 text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    <span>BUY</span>
+                    <span>Buy</span>
                     <Coins className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{activeCarSpec.price}</span>
+                    <span className="font-mono-num">{activeCarSpec.price}</span>
                   </button>
                 ) : selectedCar !== activeCarSpec.id ? (
                   <button
@@ -470,15 +460,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       e.currentTarget.blur();
                       onSelectCar(activeCarSpec.id);
                     }}
-                    className="hud-chamfer-sm px-3 py-1.5 text-xs font-bold font-display uppercase tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer shrink-0 shadow-[0_0_12px_rgba(56,189,248,0.4)]"
+                    className="hud-chamfer-sm px-3.5 py-1.5 text-xs font-display font-bold tracking-wider bg-sky-500 hover:bg-sky-400 text-white cursor-pointer whitespace-nowrap"
                   >
-                    EQUIP
+                    Equip
                   </button>
                 ) : null}
               </div>
             </div>
 
-            {/* Body: Unique Perk Box OR Apex Tuning Workshop */}
             {showTuning ? (
               <TuningPanel
                 carId={activeCarId}
@@ -489,90 +478,81 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 onUpdateVisualTuning={onUpdateVisualTuning}
               />
             ) : (
-              <div
-                className="p-2.5 rounded flex items-start gap-2.5 text-xs"
-                style={{
-                  backgroundColor: `${activeCarSpec.accentColor}14`,
-                  border: `1px solid ${activeCarSpec.accentColor}40`,
-                }}
-              >
+              /* Clean unboxed Perk line (no card-inside-card clutter) */
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs border-t border-white/8 pt-2.5">
                 <span
-                  className="p-1.5 rounded bg-black/40 shrink-0 mt-0.5"
+                  className="font-display font-bold uppercase tracking-wider shrink-0"
                   style={{ color: activeCarSpec.accentColor }}
                 >
-                  <CarPerkIcon carId={activeCarSpec.id} className="w-4 h-4" />
+                  {activeCarSpec.perkName}
                 </span>
-                <div className="flex flex-col">
-                  <span
-                    className="font-display font-bold uppercase tracking-wider"
-                    style={{ color: activeCarSpec.accentColor }}
-                  >
-                    {activeCarSpec.perkName}
-                  </span>
-                  <span className="text-slate-200 text-[11px] leading-snug mt-0.5">
-                    {activeCarSpec.perkDescription}
-                  </span>
-                </div>
+                <span className="text-slate-600" aria-hidden="true">·</span>
+                <span className="text-slate-300 leading-snug">
+                  {activeCarSpec.perkDescription}
+                </span>
               </div>
             )}
 
-            {/* Performance Stat Meters (Live Tuned Effective Values) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 text-[10px] text-slate-400 uppercase tracking-wider pt-1 border-t border-white/5 font-mono-num">
-              <div>
-                <span>Speed: </span>
-                <strong className="text-amber-400">{activeCarSpec.topSpeedKmh}</strong>
-                {activeCarSpec.topSpeedKmh > activeCarBase.topSpeedKmh && (
-                  <span className="text-emerald-400 ml-1">
-                    +{activeCarSpec.topSpeedKmh - activeCarBase.topSpeedKmh}
-                  </span>
-                )}
-              </div>
-              <div>
-                <span>Handling: </span>
-                <strong className="text-sky-300">{activeCarSpec.handling}</strong>
-                {activeCarSpec.handling > activeCarBase.handling && (
-                  <span className="text-emerald-400 ml-1">
-                    +{(activeCarSpec.handling - activeCarBase.handling).toFixed(1)}
-                  </span>
-                )}
-              </div>
-              <div>
-                <span>Accel: </span>
-                <strong className="text-emerald-400">{activeCarSpec.acceleration}</strong>
-                {activeCarSpec.acceleration > activeCarBase.acceleration && (
-                  <span className="text-emerald-300 ml-1">
-                    +{(activeCarSpec.acceleration - activeCarBase.acceleration).toFixed(1)}
-                  </span>
-                )}
-              </div>
-              <div>
-                <span>Nitro: </span>
-                <strong className="text-rose-400">{activeCarSpec.nitroPower}</strong>
-                {activeCarSpec.nitroPower > activeCarBase.nitroPower && (
-                  <span className="text-emerald-400 ml-1">
-                    +{(activeCarSpec.nitroPower - activeCarBase.nitroPower).toFixed(1)}
-                  </span>
-                )}
-              </div>
+            {/* 4 Visual Motorsport Stat Bars */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-white/8 pt-2.5">
+              <StatBarRow
+                label="Top Speed"
+                valueText={`${activeCarSpec.topSpeedKmh}`}
+                deltaText={
+                  activeCarSpec.topSpeedKmh > activeCarBase.topSpeedKmh
+                    ? `+${activeCarSpec.topSpeedKmh - activeCarBase.topSpeedKmh}`
+                    : undefined
+                }
+                basePct={(activeCarBase.topSpeedKmh / 460) * 100}
+                effectivePct={(activeCarSpec.topSpeedKmh / 460) * 100}
+                color="#f59e0b"
+              />
+              <StatBarRow
+                label="Handling"
+                valueText={`${activeCarSpec.handling}`}
+                deltaText={
+                  activeCarSpec.handling > activeCarBase.handling
+                    ? `+${(activeCarSpec.handling - activeCarBase.handling).toFixed(1)}`
+                    : undefined
+                }
+                basePct={(activeCarBase.handling / 12.5) * 100}
+                effectivePct={(activeCarSpec.handling / 12.5) * 100}
+                color="#38bdf8"
+              />
+              <StatBarRow
+                label="Accel"
+                valueText={`${activeCarSpec.acceleration}`}
+                deltaText={
+                  activeCarSpec.acceleration > activeCarBase.acceleration
+                    ? `+${(activeCarSpec.acceleration - activeCarBase.acceleration).toFixed(1)}`
+                    : undefined
+                }
+                basePct={(activeCarBase.acceleration / 12.5) * 100}
+                effectivePct={(activeCarSpec.acceleration / 12.5) * 100}
+                color="#22d3ee"
+              />
+              <StatBarRow
+                label="Nitro"
+                valueText={`${activeCarSpec.nitroPower}`}
+                deltaText={
+                  activeCarSpec.nitroPower > activeCarBase.nitroPower
+                    ? `+${(activeCarSpec.nitroPower - activeCarBase.nitroPower).toFixed(1)}`
+                    : undefined
+                }
+                basePct={(activeCarBase.nitroPower / 12.5) * 100}
+                effectivePct={(activeCarSpec.nitroPower / 12.5) * 100}
+                color="#f43f5e"
+              />
             </div>
           </div>
-        </div>
+        </section>
 
-        {/* Primary Start, Traffic Mode & Leaderboard CTAs */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2.5 sm:gap-3 mt-1 sm:mt-2">
-          <button
-            type="button"
-            data-start="true"
-            onClick={onStart}
-            className="hud-chamfer bg-[#e11d38] hover:bg-[#f02843] active:scale-[0.98] text-white font-display font-bold text-base sm:text-lg tracking-[0.18em] px-8 sm:px-10 py-3.5 sm:py-4 transition-all duration-150 cursor-pointer shadow-[0_12px_34px_rgba(225,29,56,0.45)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
-          >
-            DRIVE
-          </button>
-
-          {/* Opt-in Highway Traffic Mode Selector (One-Way vs Two-Way Oncoming 2X) */}
+        {/* Right: Single Dominant Focal Launch Cluster */}
+        <div className="pointer-events-auto flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2.5 shrink-0">
+          {/* Traffic Mode Switch */}
           <div
             data-testid="traffic-mode-selector"
-            className="hud-panel hud-chamfer p-1 flex items-center gap-1 border border-white/15 bg-black/70 shrink-0"
+            className="hud-panel p-1 inline-flex items-center gap-1 self-start sm:self-auto lg:self-end"
           >
             <button
               type="button"
@@ -581,13 +561,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 e.currentTarget.blur();
                 onSetTrafficMode('one_way');
               }}
-              className={`hud-chamfer-sm px-3 py-2.5 font-display font-bold text-[11px] tracking-[0.14em] uppercase transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3 py-1.5 font-display font-bold text-xs tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap ${
                 trafficMode === 'one_way'
-                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/60'
-                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  ? 'bg-sky-500/25 text-sky-200 border border-sky-400/55'
+                  : 'text-slate-400 hover:text-white border border-transparent'
               }`}
             >
-              ONE-WAY
+              One-Way
             </button>
             <button
               type="button"
@@ -596,45 +576,33 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 e.currentTarget.blur();
                 onSetTrafficMode('two_way');
               }}
-              className={`hud-chamfer-sm px-3 py-2.5 font-display font-bold text-[11px] tracking-[0.14em] uppercase transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 font-display font-bold text-xs tracking-wider uppercase transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
                 trafficMode === 'two_way'
-                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/70 shadow-[0_0_14px_rgba(245,158,11,0.28)]'
+                  ? 'bg-amber-500/25 text-amber-300 border border-amber-400/65'
                   : 'text-slate-400 hover:text-amber-200 border border-transparent'
               }`}
             >
               <ArrowUpDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>TWO-WAY · 2X</span>
+              <span>Two-Way · 2×</span>
             </button>
           </div>
 
+          {/* Primary Launch CTA */}
           <button
             type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onShowLeaderboard();
-            }}
-            className="hud-panel hud-chamfer px-5 sm:px-6 py-3.5 sm:py-4 font-display font-bold text-xs sm:text-sm tracking-[0.18em] text-slate-200 hover:text-white hover:border-amber-400/50 hover:bg-white/[0.04] transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-2"
+            data-start="true"
+            onClick={onStart}
+            className="hud-chamfer bg-[#e11d38] hover:bg-[#f02843] active:scale-[0.98] text-white font-display font-extrabold text-lg sm:text-xl tracking-[0.22em] px-12 py-4 transition-all duration-150 cursor-pointer shadow-[0_14px_38px_rgba(225,29,56,0.48)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap"
           >
-            <Trophy className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-            <span>LEADERBOARD</span>
+            DRIVE
           </button>
-        </div>
-      </div>
 
-      {/* Adaptive Control Hint Footer (Desktop keyboard/mouse vs Mobile touch) */}
-      <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-300/85 hud-text-stroke">
-        <p className="m-0 tracking-wide [@media(pointer:coarse)]:hidden">
-          Mouse / A D Steer <span className="mx-1.5 text-slate-500">·</span> S / ↓ Brake{' '}
-          <span className="mx-1.5 text-slate-500">·</span> Space / Click Nitrous{' '}
-          <span className="mx-1.5 text-slate-500">·</span> C Camera{' '}
-          <span className="mx-1.5 text-slate-500">·</span> P Pause
-        </p>
-        <p className="m-0 tracking-wide hidden [@media(pointer:coarse)]:block">
-          Drag Road to Steer <span className="mx-1.5 text-slate-500">·</span> Hold NOS to Boost{' '}
-          <span className="mx-1.5 text-slate-500">·</span> Hold BRK to Slow
-        </p>
+          {/* Quiet single-line controls hint */}
+          <p className="m-0 text-[11px] text-slate-400 hud-text-stroke hidden lg:block text-right">
+            A/D or Mouse Steer · Space Boost · S Brake · H Focus HUD
+          </p>
+        </div>
       </div>
     </div>
   );
 };
-

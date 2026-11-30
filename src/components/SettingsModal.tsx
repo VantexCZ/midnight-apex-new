@@ -574,16 +574,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span className="font-mono text-sky-300 font-semibold">P or Esc</span>
                   </div>
                   <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
-                    <span className="text-slate-300">Mute Audio</span>
-                    <span className="font-mono text-sky-300 font-semibold">M</span>
+                    <span className="text-slate-300">Focus HUD</span>
+                    <span className="font-mono text-sky-300 font-semibold">H</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Toggle Music / Mute</span>
+                    <span className="font-mono text-sky-300 font-semibold">N / M</span>
                   </div>
                   <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
                     <span className="text-slate-300">Toggle FPS</span>
                     <span className="font-mono text-sky-300 font-semibold">F</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between sm:col-span-2">
-                    <span className="text-slate-300">Accept Rival Challenge & Outrun (+150m to Win)</span>
-                    <span className="font-mono text-purple-300 font-semibold">Space / Enter / Click</span>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                    <span className="text-slate-300">Accept Rival Challenge</span>
+                    <span className="font-mono text-purple-300 font-semibold">Space / Click</span>
                   </div>
                 </div>
               </div>

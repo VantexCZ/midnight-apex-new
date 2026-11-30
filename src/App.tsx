@@ -75,8 +75,17 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MidnightApexEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
+  const [focusHud, setFocusHud] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('midnight_apex_focus_hud_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [webglError, setWebglError] = useState<string | null>(null);
   const [mountNonce, setMountNonce] = useState(0);
+  const bestScoreRef = useRef<number>(hud.records.bestScore);
+  bestScoreRef.current = hud.records.bestScore;
 
   // Direct DOM refs for 60Hz HUD telemetry without React reconciliation
   const scoreEl = useRef<HTMLSpanElement | null>(null);
@@ -94,6 +103,9 @@ export default function App() {
   const coinsEl = useRef<HTMLSpanElement | null>(null);
   const rivalGapEl = useRef<HTMLSpanElement | null>(null);
   const rivalMeterBarEl = useRef<HTMLDivElement | null>(null);
+  const pbBadgeEl = useRef<HTMLSpanElement | null>(null);
+  const threatLeftEl = useRef<HTMLDivElement | null>(null);
+  const threatRightEl = useRef<HTMLDivElement | null>(null);
 
   const hudDomRefs: HudDomRefs = {
     scoreEl,
@@ -111,14 +123,21 @@ export default function App() {
     coinsEl,
     rivalGapEl,
     rivalMeterBarEl,
+    pbBadgeEl,
+    threatLeftEl,
+    threatRightEl,
   };
 
   const applyLiveTelemetry = useCallback((frame: LiveTelemetryFrame) => {
     if (scoreEl.current) {
       scoreEl.current.textContent = Math.round(frame.score).toLocaleString();
     }
+    if (pbBadgeEl.current) {
+      const beatingBest = bestScoreRef.current > 0 && frame.score > bestScoreRef.current;
+      pbBadgeEl.current.style.opacity = beatingBest ? '1' : '0';
+    }
     if (multiplierEl.current) {
-      multiplierEl.current.textContent = `x${frame.multiplier}`;
+      multiplierEl.current.textContent = `×${frame.multiplier}`;
     }
     if (comboBarEl.current) {
       comboBarEl.current.style.transform = `scaleX(${Math.max(0, Math.min(1, frame.comboProgress))})`;
@@ -354,6 +373,30 @@ export default function App() {
       }
     }
 
+    // 60Hz Peripheral Oncoming / Close-Proximity Edge Threat Glow (zero React re-renders)
+    if (threatLeftEl.current && threatRightEl.current) {
+      let leftIntensity = 0;
+      let rightIntensity = 0;
+      for (let i = 0; i < frame.radarBlipCount; i++) {
+        const b = frame.radarBlips[i];
+        if (b.type === 'coin' || b.type === 'rival') continue;
+        const isOncoming = b.direction === -1;
+        const warnDist = isOncoming ? -82 : -36;
+        if (b.z > warnDist && b.z < 2) {
+          const dx = b.x - frame.playerNormX;
+          const absDx = Math.abs(dx);
+          if (absDx < 0.72) {
+            const prox = Math.max(0, Math.min(1, 1 - Math.abs(b.z) / Math.abs(warnDist)));
+            const weight = (isOncoming ? 1.0 : 0.65) * prox;
+            if (dx <= 0.08 && weight > leftIntensity) leftIntensity = weight;
+            if (dx >= -0.08 && weight > rightIntensity) rightIntensity = weight;
+          }
+        }
+      }
+      threatLeftEl.current.style.opacity = leftIntensity > 0.12 ? leftIntensity.toFixed(2) : '0';
+      threatRightEl.current.style.opacity = rightIntensity > 0.12 ? rightIntensity.toFixed(2) : '0';
+    }
+
     if (frame.fpsUpdated && fpsEl.current) {
       fpsEl.current.textContent = `${frame.fps} FPS · ${frame.frameMs.toFixed(1)} ms`;
     }
@@ -426,10 +469,6 @@ export default function App() {
   const handleTouchNitrous = useCallback((held: boolean) => {
     engineRef.current?.setTouchNitrous(held);
   }, []);
-  const handleOpenSettingsInGame = useCallback(() => {
-    engineRef.current?.pauseGame();
-    setShowSettings(true);
-  }, []);
   const handleAcceptRival = useCallback(() => {
     engineRef.current?.acceptRivalChallenge();
   }, []);
@@ -448,6 +487,36 @@ export default function App() {
   const handleUpdateVisualTuning = useCallback((carId: CarId, patch: VisualTuningPatch) => {
     engineRef.current?.setCarVisualTuning(carId, patch);
   }, []);
+  const handleToggleFocusHud = useCallback(() => {
+    setFocusHud((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('midnight_apex_focus_hud_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const handleToggleMusic = useCallback(() => {
+    engineRef.current?.setMusicEnabled(!hud.musicEnabled);
+  }, [hud.musicEnabled]);
+
+  // Driver keyboard hotkeys for Focus HUD (H) and Quick Music Toggle (N)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.code === 'KeyH') {
+        handleToggleFocusHud();
+      } else if (e.code === 'KeyN') {
+        handleToggleMusic();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleFocusHud, handleToggleMusic]);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#04060b]">
@@ -522,9 +591,11 @@ export default function App() {
         <GameHud
           hud={hud}
           refs={hudDomRefs}
+          focusHud={focusHud}
+          onToggleFocusHud={handleToggleFocusHud}
           onToggleMute={handleToggleMute}
+          onToggleMusic={handleToggleMusic}
           onCycleCamera={handleCycleCamera}
-          onOpenSettings={handleOpenSettingsInGame}
           onPause={handlePause}
           onAcceptRival={handleAcceptRival}
           onTouchBrake={handleTouchBrake}
@@ -535,7 +606,13 @@ export default function App() {
       {hud.gameState === 'paused' && (
         <PauseModal
           showFps={hud.showFps}
+          focusHud={focusHud}
+          musicEnabled={hud.musicEnabled}
+          cameraMode={hud.cameraMode}
           onToggleFps={handleToggleFps}
+          onToggleFocusHud={handleToggleFocusHud}
+          onToggleMusic={handleToggleMusic}
+          onCycleCamera={handleCycleCamera}
           onResume={handleResume}
           onRestart={handleStart}
           onTitle={handleTitle}

@@ -39,50 +39,52 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
   const [subTab, setSubTab] = useState<'performance' | 'visuals'>('performance');
 
   return (
-    <div data-testid="tuning-panel" className="flex flex-col gap-2.5 pt-1">
-      {/* Sub-tab bar: Performance vs Visuals */}
-      <div className="flex items-center gap-1.5 border-b border-white/10 pb-2">
-        <button
-          type="button"
-          data-testid="tuning-subtab-performance"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setSubTab('performance');
-          }}
-          className={`hud-chamfer-sm px-2.5 py-1 text-[10px] font-display font-bold tracking-[0.16em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-            subTab === 'performance'
-              ? 'bg-amber-500/20 text-amber-300 border border-amber-400/60'
-              : 'bg-white/[0.04] text-slate-400 border border-white/10 hover:text-slate-200'
-          }`}
-        >
-          <Wrench className="w-3 h-3 shrink-0" aria-hidden="true" />
-          <span>PERFORMANCE</span>
-        </button>
+    <div data-testid="tuning-panel" className="flex flex-col gap-3">
+      {/* Clean segmented mode bar */}
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+        <div className="inline-flex items-center gap-1 bg-black/50 p-0.5 border border-white/10">
+          <button
+            type="button"
+            data-testid="tuning-subtab-performance"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setSubTab('performance');
+            }}
+            className={`px-3 py-1 text-[11px] font-display font-bold tracking-[0.12em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+              subTab === 'performance'
+                ? 'bg-amber-500/20 text-amber-300'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Wrench className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>Performance</span>
+          </button>
 
-        <button
-          type="button"
-          data-testid="tuning-subtab-visuals"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            setSubTab('visuals');
-          }}
-          className={`hud-chamfer-sm px-2.5 py-1 text-[10px] font-display font-bold tracking-[0.16em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-            subTab === 'visuals'
-              ? 'bg-sky-500/20 text-sky-300 border border-sky-400/60'
-              : 'bg-white/[0.04] text-slate-400 border border-white/10 hover:text-slate-200'
-          }`}
-        >
-          <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
-          <span>VISUALS</span>
-        </button>
+          <button
+            type="button"
+            data-testid="tuning-subtab-visuals"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setSubTab('visuals');
+            }}
+            className={`px-3 py-1 text-[11px] font-display font-bold tracking-[0.12em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+              subTab === 'visuals'
+                ? 'bg-sky-500/20 text-sky-300'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>Visuals</span>
+          </button>
+        </div>
 
-        <span className="ml-auto text-[10px] font-mono-num text-slate-400 uppercase tracking-wider">
-          {subTab === 'performance' ? 'STAGE 1–3' : 'LIVE 3D'}
+        <span className="text-[11px] text-slate-400 font-mono-num">
+          {subTab === 'performance' ? 'Stage 1–3' : 'Live 3D'}
         </span>
       </div>
 
       {subTab === 'performance' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
           {UPGRADE_CATEGORIES.map((category) => {
             const meta = UPGRADE_META[category];
             const level = tuning[category] ?? 0;
@@ -93,30 +95,31 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
             return (
               <div
                 key={category}
-                className="px-2.5 py-2 rounded border border-white/10 bg-white/[0.03] flex items-center justify-between gap-2"
+                className="flex items-center justify-between gap-2.5 py-1.5 border-b border-white/[0.07]"
               >
                 <div className="flex flex-col min-w-0">
-                  <span className="font-display font-bold text-[11px] text-white tracking-wider uppercase truncate">
-                    {meta.label}
-                  </span>
-                  <span className="text-[10px] text-slate-400 truncate">
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    <span className="font-display font-bold text-xs text-white tracking-wide truncate">
+                      {meta.label}
+                    </span>
+                    <span className="text-[10px] font-mono-num text-slate-400 shrink-0">
+                      {level}/{MAX_UPGRADE_LEVEL}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-400 truncate">
                     {meta.shortDesc}
                   </span>
-                  {/* 3-tier segmented pips */}
-                  <div className="flex items-center gap-1 mt-1.5" aria-label={`Level ${level} of ${MAX_UPGRADE_LEVEL}`}>
+                  <div className="flex items-center gap-1 mt-1.5" aria-hidden="true">
                     {[0, 1, 2].map((pip) => (
                       <span
                         key={pip}
-                        className="h-1.5 w-6 transition-colors"
+                        className="h-1 flex-1 max-w-[28px] transition-colors"
                         style={{
                           backgroundColor:
-                            pip < level ? accentColor : 'rgba(255,255,255,0.12)',
+                            pip < level ? accentColor : 'rgba(255,255,255,0.14)',
                         }}
                       />
                     ))}
-                    <span className="text-[9px] font-mono-num text-slate-400 ml-1">
-                      {level}/{MAX_UPGRADE_LEVEL}
-                    </span>
                   </div>
                 </div>
 
@@ -128,12 +131,12 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                     e.currentTarget.blur();
                     onBuyUpgrade(carId, category);
                   }}
-                  className={`hud-chamfer-sm px-2.5 py-1.5 text-[10px] font-display font-bold uppercase tracking-wider shrink-0 inline-flex items-center gap-1 transition-colors ${
+                  className={`hud-chamfer-sm px-3 py-1.5 text-[11px] font-display font-bold tracking-wider shrink-0 inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
                     isMax
-                      ? 'bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 cursor-default'
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-default'
                       : canAfford
-                        ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer shadow-[0_0_12px_rgba(245,158,11,0.3)]'
-                        : 'bg-white/[0.06] border border-white/10 text-slate-500 cursor-not-allowed'
+                        ? 'bg-amber-500 hover:bg-amber-400 text-black cursor-pointer'
+                        : 'bg-white/[0.06] text-slate-500 border border-white/10 cursor-not-allowed'
                   }`}
                 >
                   {isMax ? (
@@ -150,11 +153,11 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
           })}
         </div>
       ) : (
-        <div className="flex flex-col gap-2.5 text-[10px]">
+        <div className="flex flex-col gap-3 text-[11px]">
           {/* Underglow Neon */}
-          <div className="flex flex-col gap-1">
-            <span className="font-semibold tracking-[0.16em] text-slate-400 uppercase">
-              Chassis Underglow
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+              Underglow
             </span>
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
               {UNDERGLOW_PRESETS.map((preset) => {
@@ -168,10 +171,10 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                       e.currentTarget.blur();
                       onUpdateVisualTuning(carId, { underglow: preset.id });
                     }}
-                    className={`px-2 py-1.5 rounded border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                    className={`px-2 py-1.5 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
                       active
-                        ? 'bg-white/15 border-white/70 text-white'
-                        : 'bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/30'
+                        ? 'bg-white/15 border-white/75 text-white'
+                        : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'
                     }`}
                   >
                     <span
@@ -184,7 +187,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                             : undefined,
                       }}
                     />
-                    <span className="font-display font-semibold truncate">
+                    <span className="font-display font-semibold truncate text-[11px]">
                       {preset.id === 'none' ? 'Off' : preset.label.split(' ')[1] ?? preset.label}
                     </span>
                   </button>
@@ -194,9 +197,9 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
           </div>
 
           {/* Body Finish */}
-          <div className="flex flex-col gap-1">
-            <span className="font-semibold tracking-[0.16em] text-slate-400 uppercase">
-              Body Clearcoat &amp; Aero Spec
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+              Body Finish
             </span>
             <div className="grid grid-cols-3 gap-1.5">
               {BODY_FINISH_PRESETS.map((preset) => {
@@ -210,25 +213,25 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                       e.currentTarget.blur();
                       onUpdateVisualTuning(carId, { finish: preset.id });
                     }}
-                    className={`px-2 py-1.5 rounded border text-left transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1.5 border text-left transition-colors cursor-pointer ${
                       active
                         ? 'bg-sky-500/20 border-sky-400/75 text-white'
-                        : 'bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/30'
+                        : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'
                     }`}
                   >
-                    <div className="font-display font-bold truncate">{preset.label}</div>
-                    <div className="text-[9px] text-slate-400 truncate">{preset.desc}</div>
+                    <div className="font-display font-bold text-[11px] truncate">{preset.label}</div>
+                    <div className="text-[10px] text-slate-400 truncate">{preset.desc}</div>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Rims & Calipers side-by-side */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div className="flex flex-col gap-1">
-              <span className="font-semibold tracking-[0.16em] text-slate-400 uppercase">
-                Forged Rims
+          {/* Rims & Calipers */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                Rims
               </span>
               <div className="grid grid-cols-2 gap-1.5">
                 {RIM_FINISH_PRESETS.map((preset) => {
@@ -242,17 +245,17 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                         e.currentTarget.blur();
                         onUpdateVisualTuning(carId, { rimFinish: preset.id });
                       }}
-                      className={`px-2 py-1 rounded border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                      className={`px-2 py-1 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
                         active
-                          ? 'bg-white/15 border-white/70 text-white'
-                          : 'bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/30'
+                          ? 'bg-white/15 border-white/75 text-white'
+                          : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'
                       }`}
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0"
                         style={{ backgroundColor: preset.hex }}
                       />
-                      <span className="font-display font-semibold truncate">
+                      <span className="font-display font-semibold truncate text-[11px]">
                         {preset.label}
                       </span>
                     </button>
@@ -261,9 +264,9 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-col gap-1">
-              <span className="font-semibold tracking-[0.16em] text-slate-400 uppercase">
-                Brake Calipers
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                Calipers
               </span>
               <div className="grid grid-cols-2 gap-1.5">
                 {CALIPER_PRESETS.map((preset) => {
@@ -277,17 +280,17 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                         e.currentTarget.blur();
                         onUpdateVisualTuning(carId, { caliperColor: preset.id });
                       }}
-                      className={`px-2 py-1 rounded border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                      className={`px-2 py-1 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
                         active
-                          ? 'bg-white/15 border-white/70 text-white'
-                          : 'bg-white/[0.03] border-white/10 text-slate-300 hover:border-white/30'
+                          ? 'bg-white/15 border-white/75 text-white'
+                          : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'
                       }`}
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0"
                         style={{ backgroundColor: preset.hex }}
                       />
-                      <span className="font-display font-semibold truncate">
+                      <span className="font-display font-semibold truncate text-[11px]">
                         {preset.label}
                       </span>
                     </button>
