@@ -569,20 +569,27 @@ export class WeatherAndEffects {
     lightningIntensity = 0,
     inTunnel = false,
     isSunset = false,
+    tunnelPresence?: number,
+    tunnelClipMinZ = 1e6,
+    tunnelClipMaxZ = -1e6,
   ): void {
-    // 1. Update ultra-fine rain streaks (clear & dry during Golden Sunset and inside enclosed tunnels)
-    const suppressRain = inTunnel || isSunset;
-    const activeRain = suppressRain ? 0 : quality === 'smooth' ? 520 : RAIN_COUNT;
+    // 1. Update ultra-fine rain streaks (clear & dry during Golden Sunset and inside enclosed tunnel bores,
+    //    while remaining visible outside tunnel entry and exit portals!)
+    const effectiveTunnelPresence = tunnelPresence !== undefined ? tunnelPresence : (inTunnel ? 1 : 0);
+    const hasTunnelClip = tunnelClipMaxZ > tunnelClipMinZ;
+    const fullyInsideTunnel = hasTunnelClip
+      ? (tunnelClipMinZ <= -96 && tunnelClipMaxZ >= 6)
+      : inTunnel;
+    const suppressRain = isSunset || fullyInsideTunnel;
+    const targetRain = suppressRain ? 0 : quality === 'smooth' ? 520 : RAIN_COUNT;
     const rainTilt = Math.min(0.42, speedMs * 0.0045);
     const baseLen = 0.72 + speedMs * 0.011 + overdriveIntensity * 0.32;
     const zMove = speedMs * dt * 0.85;
 
     this.rainMat.uniforms.uPlayerX.value = playerX;
     this.rainMat.uniforms.uOverdrive.value = overdriveIntensity;
-    this.rainMesh.visible = activeRain > 0;
-    this.rainMesh.count = activeRain;
 
-    if (activeRain > 0) {
+    if (targetRain > 0) {
       // Precompute shared Euler(rainTilt, 0, 0.04, 'XYZ') rotation basis ONCE per frame!
       // Eliminates 1,050 per-frame Euler -> Quaternion -> Matrix4.compose trig conversions.
       const cx = Math.cos(rainTilt);
@@ -601,8 +608,9 @@ export class WeatherAndEffects {
       const rainArr = this.rainMesh.instanceMatrix.array as Float32Array;
       const data = this.rainData;
       const fallMult = 1 + overdriveIntensity * 0.3;
+      let writtenRain = 0;
 
-      for (let i = 0; i < activeRain; i++) {
+      for (let i = 0; i < targetRain; i++) {
         const o = i * 6;
         let rx = data[o];
         let ry = data[o + 1] - data[o + 3] * fallMult * dt;
@@ -617,8 +625,13 @@ export class WeatherAndEffects {
         data[o + 1] = ry;
         data[o + 2] = rz;
 
+        // Clip raindrops strictly outside the visible tunnel bore so rain never falls through the tunnel roof
+        if (hasTunnelClip && rz < tunnelClipMaxZ && rz > tunnelClipMinZ) {
+          continue;
+        }
+
         const sy = baseLen * data[o + 4];
-        const m = i * 16;
+        const m = writtenRain * 16;
         rainArr[m] = r00;
         rainArr[m + 1] = r10;
         rainArr[m + 2] = r20;
@@ -635,8 +648,16 @@ export class WeatherAndEffects {
         rainArr[m + 13] = ry;
         rainArr[m + 14] = rz;
         rainArr[m + 15] = 1;
+        writtenRain++;
       }
-      this.rainMesh.instanceMatrix.needsUpdate = true;
+      this.rainMesh.count = writtenRain;
+      this.rainMesh.visible = writtenRain > 0;
+      if (writtenRain > 0) {
+        this.rainMesh.instanceMatrix.needsUpdate = true;
+      }
+    } else {
+      this.rainMesh.count = 0;
+      this.rainMesh.visible = false;
     }
 
     // 2. Update dense low-lying wet tire spray mist (O(1) short-circuit when idle + direct matrix writes)
@@ -764,11 +785,9 @@ export class WeatherAndEffects {
       this.lensPass.uniforms.uSpeedNorm.value = speedNorm;
       this.lensPass.uniforms.uNitrous.value = nitrousActive ? 1 : 0;
       this.lensPass.uniforms.uOverdrive.value = overdriveIntensity;
-      this.lensPass.uniforms.uRainStrength.value = suppressRain
-        ? 0.0
-        : quality === 'ultra'
-          ? 0.25 + overdriveIntensity * 0.06
-          : 0.12;
+      const dryFactor = isSunset ? 0 : Math.max(0, 1 - effectiveTunnelPresence);
+      const baseRainLens = quality === 'ultra' ? 0.25 + overdriveIntensity * 0.06 : 0.12;
+      this.lensPass.uniforms.uRainStrength.value = baseRainLens * dryFactor;
       this.lensPass.uniforms.uLightning.value = isSunset ? 0 : lightningIntensity;
       this.lensPass.uniforms.uStreakTaps.value = quality === 'ultra' ? 3.0 : 2.0;
     }

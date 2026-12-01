@@ -440,7 +440,36 @@ export class MidnightApexEngine {
           if (this.scene.fog instanceof THREE.FogExp2) this.scene.fog.color.setHex(targetHex);
           if (this.scene.background instanceof THREE.Color) this.scene.background.setHex(targetHex);
         }
+        const pJump = this.sim.player;
+        const pJumpWorldX = pJump.x + getHighwayLateralOffset(this.sim.distanceMeters);
+        const jumpClip = this.highway.getVisibleTunnelClipZ();
+        this.syncPlayerVisuals(0);
+        this.syncTrafficVisuals(0);
+        this.effects.update(
+          0.016,
+          this.elapsedTime,
+          pJumpWorldX,
+          pJump.speedMs,
+          this.sim.overdriveIntensity,
+          pJump.nitrousActive,
+          this.quality,
+          this.lightningActive,
+          this.highway.isTunnelBiome(),
+          this.timeOfDay === 'sunset',
+          this.highway.getTunnelPresence(),
+          jumpClip.active ? jumpClip.minZ : 1e6,
+          jumpClip.active ? jumpClip.maxZ : -1e6,
+        );
         this.pushHudState(true);
+        this.emitLiveTelemetry(false);
+        this.updateCamera(0);
+        this.effects.render(
+          this.renderer,
+          this.scene,
+          this.camera,
+          this.isSoftwareGl,
+          this.quality,
+        );
       },
       setTrafficMode: (mode: TrafficMode) => this.setTrafficMode(mode),
       getState: () => ({
@@ -508,6 +537,7 @@ export class MidnightApexEngine {
     this.camera.updateProjectionMatrix();
     this.syncPlayerVisuals(0.016);
     this.syncTrafficVisuals(0.016);
+    const clip0 = this.highway.getVisibleTunnelClipZ();
     this.effects.update(
       0.016,
       0,
@@ -519,6 +549,9 @@ export class MidnightApexEngine {
       0,
       this.highway.isTunnelBiome(),
       this.timeOfDay === 'sunset',
+      this.highway.getTunnelPresence(),
+      clip0.active ? clip0.minZ : 1e6,
+      clip0.active ? clip0.maxZ : -1e6,
     );
     this.camera.position.copy(this._camPos);
     this.camera.lookAt(this._camLook);
@@ -1817,6 +1850,10 @@ export class MidnightApexEngine {
 
     const isSunset = this.timeOfDay === 'sunset';
     const inTunnel = this.highway.isTunnelBiome();
+    const tunnelPresence = this.highway.getTunnelPresence();
+    const tunnelClip = this.highway.getVisibleTunnelClipZ();
+    const clipMinZ = tunnelClip.active ? tunnelClip.minZ : 1e6;
+    const clipMaxZ = tunnelClip.active ? tunnelClip.maxZ : -1e6;
 
     // Atmospheric distant thunderstorm sheet lightning (Midnight Storm only)
     if (!isSunset) {
@@ -1833,32 +1870,39 @@ export class MidnightApexEngine {
     }
     this.highway.setLightning(this.lightningActive);
 
-    // 3. Emit dense low-lying wet tire spray mist aligned to road curvature (wet Midnight Storm tarmac only)
+    // 3. Emit dense low-lying wet tire spray mist aligned to road curvature (wet Midnight Storm tarmac outside tunnels)
     if (isMoving) {
       const p = this.sim.player;
       const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
+      const fullyCoveredForSpray = tunnelClip.active && clipMinZ <= -76 && clipMaxZ >= 12;
 
-      if (!isSunset && !inTunnel) {
+      if (!isSunset && !fullyCoveredForSpray) {
         this.sprayTimer += dt;
         if (this.sprayTimer >= 0.022) {
           this.sprayTimer = 0;
-          this.effects.emitTireSpray(pWorldX - 0.88, 2.05, p.speedMs, 2, true);
-          this.effects.emitTireSpray(pWorldX + 0.88, 2.05, p.speedMs, 2, true);
+          if (tunnelPresence < 0.5) {
+            this.effects.emitTireSpray(pWorldX - 0.88, 2.05, p.speedMs, 2, true);
+            this.effects.emitTireSpray(pWorldX + 0.88, 2.05, p.speedMs, 2, true);
+          }
           for (const car of this.sim.traffic) {
             if (car.z > -75 && car.z < 12) {
-              const cx = car.x + getHighwayLateralOffset(this.sim.distanceMeters - car.z);
               // Oncoming cars face +Z (rotated PI), so their rear wheels sit at car.z - car.halfLength with neutral mist spray
               const isOncoming = car.direction === -1;
               const rearZ = isOncoming ? car.z - car.halfLength : car.z + car.halfLength;
+              if (tunnelClip.active && rearZ < clipMaxZ && rearZ > clipMinZ) continue;
+              const cx = car.x + getHighwayLateralOffset(this.sim.distanceMeters - car.z);
               this.effects.emitTireSpray(cx - car.halfWidth * 0.78, rearZ, car.speedMs, 1, !isOncoming);
               this.effects.emitTireSpray(cx + car.halfWidth * 0.78, rearZ, car.speedMs, 1, !isOncoming);
             }
           }
           const rival = this.sim.activeRival;
           if (rival && rival.z > -75 && rival.z < 24) {
-            const rx = rival.x + getHighwayLateralOffset(this.sim.distanceMeters - rival.z);
-            this.effects.emitTireSpray(rx - rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
-            this.effects.emitTireSpray(rx + rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
+            const rivalRearZ = rival.z + rival.halfLength;
+            if (!(tunnelClip.active && rivalRearZ < clipMaxZ && rivalRearZ > clipMinZ)) {
+              const rx = rival.x + getHighwayLateralOffset(this.sim.distanceMeters - rival.z);
+              this.effects.emitTireSpray(rx - rival.halfWidth * 0.82, rivalRearZ, rival.speedMs, 2, true);
+              this.effects.emitTireSpray(rx + rival.halfWidth * 0.82, rivalRearZ, rival.speedMs, 2, true);
+            }
           }
         }
       }
@@ -1873,6 +1917,9 @@ export class MidnightApexEngine {
         this.lightningActive,
         inTunnel,
         isSunset,
+        tunnelPresence,
+        clipMinZ,
+        clipMaxZ,
       );
     }
 

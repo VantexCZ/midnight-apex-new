@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
+  createVisibleBiomeWindow,
+  FALLBACK_BIOME_STYLES,
+  fillWorldLockedSpanZs,
+  getSliceAtWorldDistance,
+  isWithinTunnelPortalClearance,
+  resolveVisibleBiomeWindow,
+  type VisibleBiomeWindow,
+} from './biomeTransition';
+import {
   getHighwayLateralOffset,
   getNextZoneAfterDistance,
   getProceduralZoneAtDistance,
@@ -10,9 +19,8 @@ import {
   type HighwayBiome,
 } from './generator';
 import {
-  createBiomeStyle,
-  createSeededRng,
   LAYOUT_COUNTS,
+  type GroundMode,
   type ProceduralBiomeStyle,
   type ProceduralMapBlueprint,
 } from './proceduralMap';
@@ -59,10 +67,13 @@ const SKYLINE_COUNT = LAYOUT_COUNTS.SKYLINE_COUNT;
 const SKYLINE_SPAN = LAYOUT_COUNTS.SKYLINE_SPAN;
 const CRANE_COUNT = LAYOUT_COUNTS.CRANE_COUNT;
 const SILO_COUNT = LAYOUT_COUNTS.SILO_COUNT;
-const BRIDGE_SPAN_COUNT = LAYOUT_COUNTS.BRIDGE_SPAN_COUNT;
 const BRIDGE_SPAN_SPACING = LAYOUT_COUNTS.BRIDGE_SPAN_SPACING;
-const SKY_ARCH_COUNT = LAYOUT_COUNTS.SKY_ARCH_COUNT;
+const BRIDGE_SPAN_POOL = 7;
 const SKY_ARCH_SPACING = LAYOUT_COUNTS.SKY_ARCH_SPACING;
+const SKY_ARCH_POOL = 9;
+const TUNNEL_BAY_POOL = 28;
+const VISIBLE_Z_NEAR = 44;
+const VISIBLE_Z_FAR = -ROAD_LENGTH + VISIBLE_Z_NEAR;
 
 const STUD_XS = [
   -ROAD_HALF_WIDTH + 0.35,
@@ -79,6 +90,7 @@ const _tempScale = new THREE.Vector3();
 const _tempEuler = new THREE.Euler();
 const _tempColor = new THREE.Color();
 const _tempColor2 = new THREE.Color();
+const _tempColor3 = new THREE.Color();
 const _curveScratch: CurvatureSample = { curvature: 0, lateralOffset: 0 };
 
 /**
@@ -90,6 +102,7 @@ interface CurveSliceLut {
   uniqueWorldZ: Float32Array;
   vertexSliceIdx: Uint16Array;
   sliceOffsets: Float32Array;
+  sliceMappedZ: Float32Array;
 }
 
 function buildCurveSliceLut(geo: THREE.BufferGeometry, zShift = 0): CurveSliceLut {
@@ -118,6 +131,7 @@ function buildCurveSliceLut(geo: THREE.BufferGeometry, zShift = 0): CurveSliceLu
     uniqueWorldZ: new Float32Array(uniqueZs),
     vertexSliceIdx,
     sliceOffsets: new Float32Array(uniqueZs.length),
+    sliceMappedZ: new Float32Array(uniqueZs.length),
   };
 }
 
@@ -143,6 +157,110 @@ function applyCurveSliceLut(
     arr[idx] = base[idx] + sliceOffsets[vMap[v]];
   }
   posAttr.needsUpdate = true;
+}
+
+/**
+ * Deforms a curved longitudinal mesh (such as the tunnel bore) strictly within screen-space
+ * [visMinZ, visMaxZ] by clamping slice Z coordinates. Slices inside the bore retain native
+ * Z spacing (zero UV stretching/swimming) while out-of-range slices collapse cleanly onto
+ * the portal boundary planes (zero-area degenerate triangles skipped by GPU hardware).
+ */
+function applyCurveSliceLutBounded(
+  geo: THREE.BufferGeometry,
+  lut: CurveSliceLut,
+  currentDistanceMeters: number,
+  visMinZ: number,
+  visMaxZ: number,
+): void {
+  const uniqueWorldZ = lut.uniqueWorldZ;
+  const sliceOffsets = lut.sliceOffsets;
+  const sliceMappedZ = lut.sliceMappedZ;
+  const sliceCount = uniqueWorldZ.length;
+  for (let s = 0; s < sliceCount; s++) {
+    const rawZ = uniqueWorldZ[s];
+    const mappedZ = rawZ < visMinZ ? visMinZ : rawZ > visMaxZ ? visMaxZ : rawZ;
+    sliceMappedZ[s] = mappedZ;
+    sliceOffsets[s] = getHighwayLateralOffset(currentDistanceMeters - mappedZ);
+  }
+
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const arr = posAttr.array as Float32Array;
+  const base = lut.basePositions;
+  const vMap = lut.vertexSliceIdx;
+  const count = posAttr.count;
+  for (let v = 0; v < count; v++) {
+    const sIdx = vMap[v];
+    const idx = v * 3;
+    arr[idx] = base[idx] + sliceOffsets[sIdx];
+    arr[idx + 2] = sliceMappedZ[sIdx];
+  }
+  posAttr.needsUpdate = true;
+}
+
+/** Updates a 4-vertex horizontal ground quad to span [zMin, zMax] at height y with world-locked UVs. */
+function updateGroundQuad(
+  geo: THREE.BufferGeometry,
+  zMin: number,
+  zMax: number,
+  y: number,
+): void {
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const pArr = pos.array as Float32Array;
+  const uvArr = uv.array as Float32Array;
+  const vFar = (VISIBLE_Z_NEAR - zMin) / ROAD_LENGTH;
+  const vNear = (VISIBLE_Z_NEAR - zMax) / ROAD_LENGTH;
+
+  // Vertex 0: (-270, y, zMin), 1: (+270, y, zMin), 2: (-270, y, zMax), 3: (+270, y, zMax)
+  pArr[1] = y;
+  pArr[2] = zMin;
+  pArr[4] = y;
+  pArr[5] = zMin;
+  pArr[7] = y;
+  pArr[8] = zMax;
+  pArr[10] = y;
+  pArr[11] = zMax;
+
+  uvArr[1] = vFar;
+  uvArr[3] = vFar;
+  uvArr[5] = vNear;
+  uvArr[7] = vNear;
+
+  pos.needsUpdate = true;
+  uv.needsUpdate = true;
+}
+
+function applyGroundModeMaterial(
+  mat: THREE.MeshStandardMaterial,
+  mode: GroundMode,
+  sunsetVal: number,
+): number {
+  if (mode === 'ocean') {
+    mat.color.setHex(0x081a2e);
+    mat.roughness = 0.14;
+    mat.metalness = 0.62;
+    mat.emissiveIntensity = 0.06;
+    return -5.4;
+  }
+  if (mode === 'abyss') {
+    mat.color.setHex(0x16243d);
+    mat.roughness = 0.56;
+    mat.metalness = 0.24;
+    mat.emissiveIntensity = Math.max(0.18, 0.54 - sunsetVal * 0.18);
+    return -34.0;
+  }
+  if (mode === 'industrial') {
+    mat.color.setHex(0x3a3e48);
+    mat.roughness = 0.62;
+    mat.metalness = 0.24;
+    mat.emissiveIntensity = 0.18;
+    return -5.4;
+  }
+  mat.color.setHex(0xffffff);
+  mat.roughness = 0.72;
+  mat.metalness = 0.14;
+  mat.emissiveIntensity = Math.max(0.14, 0.42 - sunsetVal * 0.18);
+  return -5.4;
 }
 
 /** Writes a column-major Y-rotation + scale + translation 4x4 matrix directly into an InstancedMesh buffer. */
@@ -372,25 +490,25 @@ interface SiloInstanceMeta {
   slotNorm: number;
 }
 
-const FALLBACK_BIOME_STYLES: Record<HighwayBiome, ProceduralBiomeStyle> = {
-  metropolis: createBiomeStyle('metropolis', createSeededRng(101)),
-  bridge: createBiomeStyle('bridge', createSeededRng(202)),
-  tunnel: createBiomeStyle('tunnel', createSeededRng(303)),
-  industrial: createBiomeStyle('industrial', createSeededRng(404)),
-  skyline: createBiomeStyle('skyline', createSeededRng(505)),
-};
-
 export class HighwayEnvironment {
   public readonly group = new THREE.Group();
   private textures: MaterialTextureLibrary;
   private activeMap: ProceduralMapBlueprint | null = null;
   private activeStyle: ProceduralBiomeStyle = FALLBACK_BIOME_STYLES.metropolis;
+  private readonly biomeWin: VisibleBiomeWindow = createVisibleBiomeWindow();
+  private readonly _fogBlendedColor = new THREE.Color(0x040812);
+  private readonly _tunnelClipResult = { active: false, minZ: 1e6, maxZ: -1e6 };
   private lastGantrySignKey = '';
   private lastGantryCheckBucket = -1;
   private lastGantrySeedKey = -1;
-  private lastMaterialBiome: HighwayBiome | null = null;
-  private lastMaterialStyle: ProceduralBiomeStyle | null = null;
-  private lastMaterialSunset = -1;
+  private lastBridgeStyle: ProceduralBiomeStyle | null = null;
+  private lastSkylineStyle: ProceduralBiomeStyle | null = null;
+  private lastTunnelStyle: ProceduralBiomeStyle | null = null;
+  private lastNearGroundMode: GroundMode | null = null;
+  private lastFarGroundMode: GroundMode | null = null;
+  private lastGroundSunset = -1;
+  private nearGroundY = -5.4;
+  private farGroundY = -5.4;
   private sunsetVal = 0;
   private trafficMode: TrafficMode = 'one_way';
 
@@ -446,7 +564,7 @@ export class HighwayEnvironment {
   private bridgeTowerMat!: THREE.MeshStandardMaterial;
   private bridgeCableMat!: THREE.MeshStandardMaterial;
   private bridgeSpanLightMat!: THREE.MeshStandardMaterial;
-  private bridgeSpanZ: Float32Array = new Float32Array(BRIDGE_SPAN_COUNT);
+  private bridgeSpanZ: Float32Array = new Float32Array(BRIDGE_SPAN_POOL);
 
   // 2) Industrial Waterfront Petrochemical Silos & Refinery Flare Stacks
   private siloTankInstanced!: THREE.InstancedMesh;
@@ -458,7 +576,7 @@ export class HighwayEnvironment {
   private skyArchFrameInstanced!: THREE.InstancedMesh;
   private skyArchGlowInstanced!: THREE.InstancedMesh;
   private skyArchGlowMat!: THREE.MeshStandardMaterial;
-  private skyArchZ: Float32Array = new Float32Array(SKY_ARCH_COUNT);
+  private skyArchZ: Float32Array = new Float32Array(SKY_ARCH_POOL);
 
   // Realistic roadside trees & mid-rise street-level urban blocks
   private treeTrunksInstanced!: THREE.InstancedMesh;
@@ -484,6 +602,9 @@ export class HighwayEnvironment {
   private treeFoliageMat!: THREE.MeshStandardMaterial;
   private groundMesh!: THREE.Mesh;
   private groundMat!: THREE.MeshStandardMaterial;
+  private groundMeshFar!: THREE.Mesh;
+  private groundMatFar!: THREE.MeshStandardMaterial;
+  private coastBulkheadGroup = new THREE.Group();
   private horizonMesh!: THREE.Mesh;
   private horizonMat!: THREE.MeshBasicMaterial;
   private cranesInstanced!: THREE.InstancedMesh;
@@ -530,15 +651,17 @@ export class HighwayEnvironment {
   private speedTrapFlashMat!: THREE.MeshBasicMaterial;
   private speedTrapFlashMesh!: THREE.Mesh;
 
-  // Biome Tunnel continuous shell enclosure, structural ribs & scrolling lights
+  // Biome Tunnel continuous shell enclosure, architectural entry/exit portals, structural ribs & lights
   private tunnelShellMesh!: THREE.Mesh;
   private tunnelCurveLut!: CurveSliceLut;
   private tunnelWallMat!: THREE.MeshStandardMaterial;
   private tunnelStripMat!: THREE.MeshStandardMaterial;
+  private tunnelPortalLedMat!: THREE.MeshStandardMaterial;
+  private tunnelEntryPortal = new THREE.Group();
+  private tunnelExitPortal = new THREE.Group();
   private tunnelLightInstanced!: THREE.InstancedMesh;
   private tunnelRibInstanced!: THREE.InstancedMesh;
-  private tunnelLightZ = new Float32Array(18);
-  private activeTunnelBaySpacing = 24;
+  private tunnelLightZ = new Float32Array(TUNNEL_BAY_POOL);
   private skyDomeMesh!: THREE.Mesh;
   private inTunnel = false;
 
@@ -728,26 +851,67 @@ export class HighwayEnvironment {
     roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
 
-    // Wet lower-level urban street-grid ground plane beneath & flanking the elevated expressway
-    const groundGeo = this.track(new THREE.PlaneGeometry(540, ROAD_LENGTH, 1, 80));
-    groundGeo.rotateX(-Math.PI / 2);
-    this.groundMat = this.track(
+    // Dual Z-bounded lower-level ground decks (enables seamless shoreline & terrain transitions)
+    const createDynamicGroundQuad = () => {
+      const g = this.track(new THREE.PlaneGeometry(540, ROAD_LENGTH, 1, 1));
+      g.rotateX(-Math.PI / 2);
+      (g.attributes.position as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      (g.attributes.uv as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      updateGroundQuad(g, VISIBLE_Z_FAR, VISIBLE_Z_NEAR, -5.4);
+      return g;
+    };
+    const createGroundMat = () =>
+      this.track(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: textures.cityGroundMap,
+          roughnessMap: textures.cityGroundRoughness,
+          emissive: new THREE.Color(0x283448),
+          emissiveMap: textures.cityGroundMap,
+          emissiveIntensity: 0.42,
+          roughness: 0.72,
+          metalness: 0.14,
+          envMapIntensity: 0.65,
+        }),
+      );
+
+    const groundNearGeo = createDynamicGroundQuad();
+    const groundFarGeo = createDynamicGroundQuad();
+    this.groundMat = createGroundMat();
+    this.groundMatFar = createGroundMat();
+    this.groundMesh = new THREE.Mesh(groundNearGeo, this.groundMat);
+    this.groundMesh.frustumCulled = false;
+    this.groundMeshFar = new THREE.Mesh(groundFarGeo, this.groundMatFar);
+    this.groundMeshFar.frustumCulled = false;
+    this.groundMeshFar.visible = false;
+    this.group.add(this.groundMesh, this.groundMeshFar);
+
+    // Concrete coastline seawall / viaduct embankment bulkhead placed at land <-> ocean/abyss borders
+    const bulkheadWallGeo = this.track(new THREE.BoxGeometry(540, 29.2, 4.4));
+    const bulkheadMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: textures.cityGroundMap,
-        roughnessMap: textures.cityGroundRoughness,
-        emissive: new THREE.Color(0x283448),
-        emissiveMap: textures.cityGroundMap,
-        emissiveIntensity: 0.42,
-        roughness: 0.72,
-        metalness: 0.14,
-        envMapIntensity: 0.65,
+        color: 0x263042,
+        map: textures.concreteMap,
+        roughness: 0.86,
+        metalness: 0.12,
       }),
     );
-    const groundMesh = new THREE.Mesh(groundGeo, this.groundMat);
-    groundMesh.position.set(0, -5.4, -ROAD_LENGTH / 2 + 44);
-    this.groundMesh = groundMesh;
-    this.group.add(groundMesh);
+    const bulkheadWall = new THREE.Mesh(bulkheadWallGeo, bulkheadMat);
+    bulkheadWall.position.set(0, -19.5, 0);
+    const quayStripGeo = this.track(new THREE.BoxGeometry(540, 0.34, 4.8));
+    const quayStripMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: new THREE.Color(0x0ea5e9),
+        emissiveIntensity: 1.4,
+        roughness: 0.24,
+      }),
+    );
+    const quayStrip = new THREE.Mesh(quayStripGeo, quayStripMat);
+    quayStrip.position.set(0, -5.05, 0);
+    this.coastBulkheadGroup.add(bulkheadWall, quayStrip);
+    this.coastBulkheadGroup.visible = false;
+    this.group.add(this.coastBulkheadGroup);
 
     // 360-degree distant horizon mountain & metropolitan ridge silhouette
     const horizonGeo = createHorizonSilhouetteGeometry(345, 96, 0);
@@ -1147,14 +1311,20 @@ export class HighwayEnvironment {
   }
 
   private updateLampInstances(): void {
+    const win = this.biomeWin;
     let allIdx = 0;
     let warmIdx = 0;
     let coolIdx = 0;
-    const mode = this.activeStyle.lampColorMode;
 
     for (let i = 0; i < LAMP_COUNT; i++) {
       const lamp = this.lamps[i];
-      const curve = sampleHighwayCurvature(this.currentDistanceMeters - lamp.z, _curveScratch);
+      const worldDist = this.currentDistanceMeters - lamp.z;
+      const slice = getSliceAtWorldDistance(win, worldDist);
+      if (slice.biome === 'tunnel' || isWithinTunnelPortalClearance(win.tunnel, worldDist, 9)) {
+        continue;
+      }
+      const mode = slice.style.lampColorMode;
+      const curve = sampleHighwayCurvature(worldDist, _curveScratch);
       const curveRotY = -curve.curvature * 0.015;
       const cos0 = Math.cos(curveRotY);
       const sin0 = Math.sin(curveRotY);
@@ -1188,15 +1358,29 @@ export class HighwayEnvironment {
       }
     }
 
+    this.lampSteelInstanced.count = allIdx;
+    this.lampHousingInstanced.count = allIdx;
+    this.lampSteelInstanced.visible = allIdx > 0;
+    this.lampHousingInstanced.visible = allIdx > 0;
+
     this.lampWarmLensInstanced.count = warmIdx;
     this.lampWarmConeInstanced.count = warmIdx;
     this.lampWarmPoolInstanced.count = warmIdx;
+    this.lampWarmLensInstanced.visible = warmIdx > 0;
+    this.lampWarmConeInstanced.visible = warmIdx > 0;
+    this.lampWarmPoolInstanced.visible = warmIdx > 0;
+
     this.lampCoolLensInstanced.count = coolIdx;
     this.lampCoolConeInstanced.count = coolIdx;
     this.lampCoolPoolInstanced.count = coolIdx;
+    this.lampCoolLensInstanced.visible = coolIdx > 0;
+    this.lampCoolConeInstanced.visible = coolIdx > 0;
+    this.lampCoolPoolInstanced.visible = coolIdx > 0;
 
-    this.lampSteelInstanced.instanceMatrix.needsUpdate = true;
-    this.lampHousingInstanced.instanceMatrix.needsUpdate = true;
+    if (allIdx > 0) {
+      this.lampSteelInstanced.instanceMatrix.needsUpdate = true;
+      this.lampHousingInstanced.instanceMatrix.needsUpdate = true;
+    }
     if (warmIdx > 0) {
       this.lampWarmLensInstanced.instanceMatrix.needsUpdate = true;
       this.lampWarmConeInstanced.instanceMatrix.needsUpdate = true;
@@ -1372,23 +1556,44 @@ export class HighwayEnvironment {
   }
 
   private updateGantryInstances(): void {
+    const win = this.biomeWin;
+    let activeIdx = 0;
     for (let i = 0; i < GANTRY_COUNT; i++) {
       const z = this.gantryZ[i];
-      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const worldDist = this.currentDistanceMeters - z;
+      const slice = getSliceAtWorldDistance(win, worldDist);
+      const hidden =
+        slice.biome === 'tunnel' || isWithinTunnelPortalClearance(win.tunnel, worldDist, 15);
+      this.gantrySigns[i].visible = !hidden;
+      if (hidden) continue;
+
+      const curve = sampleHighwayCurvature(worldDist, _curveScratch);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.gantrySteelInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.gantryLedInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.gantryLaneLeftInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.gantryLaneRightInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantrySteelInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantryLedInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantryLaneLeftInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantryLaneRightInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
       this.gantrySigns[i].position.set(curve.lateralOffset, 7.82, z + 0.50);
       this.gantrySigns[i].rotation.y = rotY;
+      activeIdx++;
     }
-    this.gantrySteelInstanced.instanceMatrix.needsUpdate = true;
-    this.gantryLedInstanced.instanceMatrix.needsUpdate = true;
-    this.gantryLaneLeftInstanced.instanceMatrix.needsUpdate = true;
-    this.gantryLaneRightInstanced.instanceMatrix.needsUpdate = true;
+    this.gantrySteelInstanced.count = activeIdx;
+    this.gantryLedInstanced.count = activeIdx;
+    this.gantryLaneLeftInstanced.count = activeIdx;
+    this.gantryLaneRightInstanced.count = activeIdx;
+    const vis = activeIdx > 0;
+    this.gantrySteelInstanced.visible = vis;
+    this.gantryLedInstanced.visible = vis;
+    this.gantryLaneLeftInstanced.visible = vis;
+    this.gantryLaneRightInstanced.visible = vis;
+    if (vis) {
+      this.gantrySteelInstanced.instanceMatrix.needsUpdate = true;
+      this.gantryLedInstanced.instanceMatrix.needsUpdate = true;
+      this.gantryLaneLeftInstanced.instanceMatrix.needsUpdate = true;
+      this.gantryLaneRightInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /**
@@ -1542,79 +1747,142 @@ export class HighwayEnvironment {
   }
 
   private updateOverpassInstances(): void {
+    const win = this.biomeWin;
+    let activeIdx = 0;
     for (let i = 0; i < OVERPASS_COUNT; i++) {
       const z = this.overpassZ[i];
-      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const worldDist = this.currentDistanceMeters - z;
+      const slice = getSliceAtWorldDistance(win, worldDist);
+      if (
+        slice.biome === 'tunnel' ||
+        !slice.style.overpassEnabled ||
+        isWithinTunnelPortalClearance(win.tunnel, worldDist, 20)
+      ) {
+        continue;
+      }
+      const curve = sampleHighwayCurvature(worldDist, _curveScratch);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.overpassConcreteInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.overpassSteelInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.overpassLightInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.overpassConcreteInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.overpassSteelInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.overpassLightInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      activeIdx++;
     }
-    this.overpassConcreteInstanced.instanceMatrix.needsUpdate = true;
-    this.overpassSteelInstanced.instanceMatrix.needsUpdate = true;
-    this.overpassLightInstanced.instanceMatrix.needsUpdate = true;
+    const vis = activeIdx > 0;
+    this.overpassConcreteInstanced.count = activeIdx;
+    this.overpassSteelInstanced.count = activeIdx;
+    this.overpassLightInstanced.count = activeIdx;
+    this.overpassConcreteInstanced.visible = vis;
+    this.overpassSteelInstanced.visible = vis;
+    this.overpassLightInstanced.visible = vis;
+    if (vis) {
+      this.overpassConcreteInstanced.instanceMatrix.needsUpdate = true;
+      this.overpassSteelInstanced.instanceMatrix.needsUpdate = true;
+      this.overpassLightInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateAcousticInstances(): void {
+    const win = this.biomeWin;
     const wallXOffset = ROAD_HALF_WIDTH + 0.84;
-    const coverage = this.activeStyle.acousticWallCoverage;
     let activeIdx = 0;
-    if (coverage > 0) {
-      for (let i = 0; i < this.acousticMeta.length; i++) {
-        const m = this.acousticMeta[i];
-        if (m.clusterNorm > coverage) continue;
-        const curve = sampleHighwayCurvature(this.currentDistanceMeters - m.z, _curveScratch);
-        const rotY = -curve.curvature * 0.015;
-        const c = Math.cos(rotY);
-        const s = Math.sin(rotY);
-        const x = curve.lateralOffset + m.side * wallXOffset;
-        writeYRotScaleMat(this.acousticFrameInstanced, activeIdx, x, 1.04, m.z, c, s);
-        writeYRotScaleMat(this.acousticGlassInstanced, activeIdx, x, 1.04, m.z, c, s);
-        activeIdx++;
+    for (let i = 0; i < this.acousticMeta.length; i++) {
+      const m = this.acousticMeta[i];
+      const worldDist = this.currentDistanceMeters - m.z;
+      const slice = getSliceAtWorldDistance(win, worldDist);
+      const coverage = slice.style.acousticWallCoverage;
+      if (
+        slice.biome === 'tunnel' ||
+        coverage <= 0 ||
+        m.clusterNorm > coverage ||
+        isWithinTunnelPortalClearance(win.tunnel, worldDist, 7)
+      ) {
+        continue;
       }
+      const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      const x = curve.lateralOffset + m.side * wallXOffset;
+      writeYRotScaleMat(this.acousticFrameInstanced, activeIdx, x, 1.04, m.z, c, s);
+      writeYRotScaleMat(this.acousticGlassInstanced, activeIdx, x, 1.04, m.z, c, s);
+      activeIdx++;
     }
+    const vis = activeIdx > 0;
     this.acousticFrameInstanced.count = activeIdx;
     this.acousticGlassInstanced.count = activeIdx;
-    if (activeIdx > 0) {
+    this.acousticFrameInstanced.visible = vis;
+    this.acousticGlassInstanced.visible = vis;
+    if (vis) {
       this.acousticFrameInstanced.instanceMatrix.needsUpdate = true;
       this.acousticGlassInstanced.instanceMatrix.needsUpdate = true;
     }
   }
 
   private updateSignPostInstances(): void {
+    const win = this.biomeWin;
     const signXOffset = ROAD_HALF_WIDTH + 1.56;
+    let activeIdx = 0;
     for (let i = 0; i < SIGN_POST_COUNT; i++) {
       const z = this.signZ[i];
+      const worldDist = this.currentDistanceMeters - z;
+      const slice = getSliceAtWorldDistance(win, worldDist);
+      if (slice.biome === 'tunnel' || isWithinTunnelPortalClearance(win.tunnel, worldDist, 9)) {
+        continue;
+      }
       const side = i % 2 === 0 ? -1 : 1;
-      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const curve = sampleHighwayCurvature(worldDist, _curveScratch);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       const x = curve.lateralOffset + side * signXOffset;
-      writeYRotScaleMat(this.signPostInstanced, i, x, 0.22, z, c, s);
-      writeYRotScaleMat(this.signBoardInstanced, i, x, 0.22, z, c, s);
-      writeYRotScaleMat(this.signSosInstanced, i, x, 0.22, z, c, s);
+      writeYRotScaleMat(this.signPostInstanced, activeIdx, x, 0.22, z, c, s);
+      writeYRotScaleMat(this.signBoardInstanced, activeIdx, x, 0.22, z, c, s);
+      writeYRotScaleMat(this.signSosInstanced, activeIdx, x, 0.22, z, c, s);
+      activeIdx++;
     }
-    this.signPostInstanced.instanceMatrix.needsUpdate = true;
-    this.signBoardInstanced.instanceMatrix.needsUpdate = true;
-    this.signSosInstanced.instanceMatrix.needsUpdate = true;
+    const vis = activeIdx > 0;
+    this.signPostInstanced.count = activeIdx;
+    this.signBoardInstanced.count = activeIdx;
+    this.signSosInstanced.count = activeIdx;
+    this.signPostInstanced.visible = vis;
+    this.signBoardInstanced.visible = vis;
+    this.signSosInstanced.visible = vis;
+    if (vis) {
+      this.signPostInstanced.instanceMatrix.needsUpdate = true;
+      this.signBoardInstanced.instanceMatrix.needsUpdate = true;
+      this.signSosInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updatePierInstances(): void {
+    const win = this.biomeWin;
     const pierX = ROAD_HALF_WIDTH + 0.85;
     let idx = 0;
     for (let r = 0; r < PIER_ROWS; r++) {
       const z = 32 - r * PIER_SPACING + this.pierScroll;
-      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const worldDist = this.currentDistanceMeters - z;
+      const slice = getSliceAtWorldDistance(win, worldDist);
+      if (
+        slice.biome === 'tunnel' ||
+        slice.style.groundMode === 'abyss' ||
+        isWithinTunnelPortalClearance(win.tunnel, worldDist, 10)
+      ) {
+        continue;
+      }
+      const curve = sampleHighwayCurvature(worldDist, _curveScratch);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       writeYRotScaleMat(this.viaductPiersInstanced, idx++, -pierX + curve.lateralOffset, -1.0, z, c, s);
       writeYRotScaleMat(this.viaductPiersInstanced, idx++, pierX + curve.lateralOffset, -1.0, z, c, s);
     }
-    this.viaductPiersInstanced.instanceMatrix.needsUpdate = true;
+    this.viaductPiersInstanced.count = idx;
+    this.viaductPiersInstanced.visible = idx > 0;
+    if (idx > 0) {
+      this.viaductPiersInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /**
@@ -1663,29 +1931,27 @@ export class HighwayEnvironment {
     this.bridgeTowerInstanced = new THREE.InstancedMesh(
       bridgeTowerGeo,
       this.bridgeTowerMat,
-      BRIDGE_SPAN_COUNT,
+      BRIDGE_SPAN_POOL,
     );
     this.bridgeCableInstanced = new THREE.InstancedMesh(
       bridgeCableGeo,
       this.bridgeCableMat,
-      BRIDGE_SPAN_COUNT,
+      BRIDGE_SPAN_POOL,
     );
     this.bridgeLightInstanced = new THREE.InstancedMesh(
       bridgeLightGeo,
       this.bridgeSpanLightMat,
-      BRIDGE_SPAN_COUNT,
+      BRIDGE_SPAN_POOL,
     );
     for (const im of [
       this.bridgeTowerInstanced,
       this.bridgeCableInstanced,
       this.bridgeLightInstanced,
     ]) {
-      im.frustumCulled = false;
+      setDynamicInstanced(im);
+      im.count = 0;
       im.visible = false;
       this.group.add(im);
-    }
-    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
-      this.bridgeSpanZ[i] = -28 - i * BRIDGE_SPAN_SPACING;
     }
 
     // 2. Industrial Petrochemical Silos & Refinery Flare Stacks
@@ -1726,7 +1992,8 @@ export class HighwayEnvironment {
       this.siloStackInstanced,
       this.siloBeaconInstanced,
     ]) {
-      im.frustumCulled = false;
+      setDynamicInstanced(im);
+      im.count = 0;
       im.visible = false;
       this.group.add(im);
     }
@@ -1760,25 +2027,46 @@ export class HighwayEnvironment {
     this.skyArchFrameInstanced = new THREE.InstancedMesh(
       skyArchFrameGeo,
       steelMat,
-      SKY_ARCH_COUNT,
+      SKY_ARCH_POOL,
     );
     this.skyArchGlowInstanced = new THREE.InstancedMesh(
       skyArchGlowGeo,
       this.skyArchGlowMat,
-      SKY_ARCH_COUNT,
+      SKY_ARCH_POOL,
     );
     for (const im of [this.skyArchFrameInstanced, this.skyArchGlowInstanced]) {
-      im.frustumCulled = false;
+      setDynamicInstanced(im);
+      im.count = 0;
       im.visible = false;
       this.group.add(im);
-    }
-    for (let i = 0; i < SKY_ARCH_COUNT; i++) {
-      this.skyArchZ[i] = -24 - i * SKY_ARCH_SPACING;
     }
   }
 
   private updateBridgeSpanInstances(): void {
-    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
+    const b = this.biomeWin.bridge;
+    if (!b.visible) {
+      this.bridgeTowerInstanced.count = 0;
+      this.bridgeCableInstanced.count = 0;
+      this.bridgeLightInstanced.count = 0;
+      this.bridgeTowerInstanced.visible = false;
+      this.bridgeCableInstanced.visible = false;
+      this.bridgeLightInstanced.visible = false;
+      return;
+    }
+
+    const spanInset = Math.ceil(BRIDGE_SPAN_SPACING * 0.6);
+    const count = fillWorldLockedSpanZs(
+      b.startMeters,
+      b.endMeters,
+      spanInset,
+      spanInset,
+      BRIDGE_SPAN_SPACING,
+      this.currentDistanceMeters,
+      -405,
+      BRIDGE_SPAN_SPACING * 0.65,
+      this.bridgeSpanZ,
+    );
+    for (let i = 0; i < count; i++) {
       const z = this.bridgeSpanZ[i];
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
       const rotY = -curve.curvature * 0.015;
@@ -1788,13 +2076,42 @@ export class HighwayEnvironment {
       writeYRotScaleMat(this.bridgeCableInstanced, i, curve.lateralOffset, 0, z, c, s);
       writeYRotScaleMat(this.bridgeLightInstanced, i, curve.lateralOffset, 0, z, c, s);
     }
-    this.bridgeTowerInstanced.instanceMatrix.needsUpdate = true;
-    this.bridgeCableInstanced.instanceMatrix.needsUpdate = true;
-    this.bridgeLightInstanced.instanceMatrix.needsUpdate = true;
+    const vis = count > 0;
+    this.bridgeTowerInstanced.count = count;
+    this.bridgeCableInstanced.count = count;
+    this.bridgeLightInstanced.count = count;
+    this.bridgeTowerInstanced.visible = vis;
+    this.bridgeCableInstanced.visible = vis;
+    this.bridgeLightInstanced.visible = vis;
+    if (vis) {
+      this.bridgeTowerInstanced.instanceMatrix.needsUpdate = true;
+      this.bridgeCableInstanced.instanceMatrix.needsUpdate = true;
+      this.bridgeLightInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateSkyArchInstances(): void {
-    for (let i = 0; i < SKY_ARCH_COUNT; i++) {
+    const sk = this.biomeWin.skyline;
+    if (!sk.visible) {
+      this.skyArchFrameInstanced.count = 0;
+      this.skyArchGlowInstanced.count = 0;
+      this.skyArchFrameInstanced.visible = false;
+      this.skyArchGlowInstanced.visible = false;
+      return;
+    }
+
+    const count = fillWorldLockedSpanZs(
+      sk.startMeters,
+      sk.endMeters,
+      32,
+      32,
+      SKY_ARCH_SPACING,
+      this.currentDistanceMeters,
+      -405,
+      36,
+      this.skyArchZ,
+    );
+    for (let i = 0; i < count; i++) {
       const z = this.skyArchZ[i];
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
       const rotY = -curve.curvature * 0.015;
@@ -1803,8 +2120,15 @@ export class HighwayEnvironment {
       writeYRotScaleMat(this.skyArchFrameInstanced, i, curve.lateralOffset, 0, z, c, s);
       writeYRotScaleMat(this.skyArchGlowInstanced, i, curve.lateralOffset, 0, z, c, s);
     }
-    this.skyArchFrameInstanced.instanceMatrix.needsUpdate = true;
-    this.skyArchGlowInstanced.instanceMatrix.needsUpdate = true;
+    const vis = count > 0;
+    this.skyArchFrameInstanced.count = count;
+    this.skyArchGlowInstanced.count = count;
+    this.skyArchFrameInstanced.visible = vis;
+    this.skyArchGlowInstanced.visible = vis;
+    if (vis) {
+      this.skyArchFrameInstanced.instanceMatrix.needsUpdate = true;
+      this.skyArchGlowInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /**
@@ -2320,8 +2644,6 @@ export class HighwayEnvironment {
     this.group.add(this.tunnelShellMesh);
 
     // Structural concrete arch ribs + twin ceiling jet-ventilation turbine shrouds per tunnel bay!
-    const LIGHT_SPANS = 18;
-    const LIGHT_SPACING = 24;
     const rawRibWall = new THREE.BoxGeometry(0.45, 5.2, 0.65);
     const rawRibCeil = new THREE.BoxGeometry(wCeil * 2, 0.42, 0.65);
     const rawJetFan = new THREE.CylinderGeometry(0.46, 0.46, 1.85, 12, 1, true);
@@ -2347,8 +2669,9 @@ export class HighwayEnvironment {
         metalness: 0.45,
       }),
     );
-    this.tunnelRibInstanced = new THREE.InstancedMesh(mergedRib, ribMat, LIGHT_SPANS);
-    this.tunnelRibInstanced.frustumCulled = false;
+    this.tunnelRibInstanced = new THREE.InstancedMesh(mergedRib, ribMat, TUNNEL_BAY_POOL);
+    setDynamicInstanced(this.tunnelRibInstanced);
+    this.tunnelRibInstanced.count = 0;
     this.tunnelRibInstanced.visible = false;
     this.group.add(this.tunnelRibInstanced);
 
@@ -2378,21 +2701,84 @@ export class HighwayEnvironment {
     );
     this.tunnelStripMat = stripMat;
 
-    this.tunnelLightInstanced = new THREE.InstancedMesh(mergedLightFixture, stripMat, LIGHT_SPANS);
-    this.tunnelLightInstanced.frustumCulled = false;
+    this.tunnelLightInstanced = new THREE.InstancedMesh(
+      mergedLightFixture,
+      stripMat,
+      TUNNEL_BAY_POOL,
+    );
+    setDynamicInstanced(this.tunnelLightInstanced);
+    this.tunnelLightInstanced.count = 0;
     this.tunnelLightInstanced.visible = false;
-
-    for (let i = 0; i < LIGHT_SPANS; i++) {
-      this.tunnelLightZ[i] = 20 - i * LIGHT_SPACING;
-      this._dummy.position.set(0, -100, 0);
-      this._dummy.scale.set(0.001, 0.001, 0.001);
-      this._dummy.updateMatrix();
-      this.tunnelLightInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.tunnelRibInstanced.setMatrixAt(i, this._dummy.matrix);
-    }
-    this.tunnelLightInstanced.instanceMatrix.needsUpdate = true;
-    this.tunnelRibInstanced.instanceMatrix.needsUpdate = true;
     this.group.add(this.tunnelLightInstanced);
+
+    // Monumental Reinforced-Concrete Tunnel Entry & Exit Portal Headwalls (shared geometry, 2 instances)
+    const rawPortalBrow = new THREE.BoxGeometry(wOut * 2 + 10.6, 4.8, 3.6);
+    const rawPortalCornice = new THREE.BoxGeometry(wOut * 2 + 12.2, 0.72, 4.2);
+    const rawPortalJamb = new THREE.BoxGeometry(4.8, 11.4, 3.8);
+    const rawWingWall = new THREE.BoxGeometry(16.0, 14.2, 2.8);
+    const rawEmbankmentRoof = new THREE.BoxGeometry(wOut * 2 + 24.0, 5.4, 22.0);
+    const portalConcreteGeo = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(rawPortalBrow, 0, hCeil + 2.35, 0),
+        bakeGeometry(rawPortalCornice, 0, hCeil + 4.85, 0),
+        bakeGeometry(rawPortalJamb, -(wOut + 2.6), 5.2, 0),
+        bakeGeometry(rawPortalJamb, wOut + 2.6, 5.2, 0),
+        bakeGeometry(rawWingWall, -(wOut + 12.2), 1.6, -1.6, 0, 0.24, 0),
+        bakeGeometry(rawWingWall, wOut + 12.2, 1.6, -1.6, 0, -0.24, 0),
+        // Embankment cap extends strictly in -Z (tunnel side) so it covers the bore roof seamlessly
+        bakeGeometry(rawEmbankmentRoof, 0, hCeil + 3.0, -11.6),
+      ]),
+    );
+    rawPortalBrow.dispose();
+    rawPortalCornice.dispose();
+    rawPortalJamb.dispose();
+    rawWingWall.dispose();
+    rawEmbankmentRoof.dispose();
+
+    const portalConcreteMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x1e2533,
+        map: this.textures.concreteMap,
+        roughnessMap: this.textures.concreteRoughness,
+        normalMap: this.textures.concreteNormal,
+        normalScale: new THREE.Vector2(0.8, 0.8),
+        roughness: 0.86,
+        metalness: 0.14,
+      }),
+    );
+
+    const rawPortalLintelLed = new THREE.BoxGeometry(ROAD_WIDTH + 1.8, 0.26, 0.18);
+    const rawPortalJambChevron = new THREE.BoxGeometry(0.28, 3.8, 0.18);
+    const portalLedGeo = this.track(
+      mergeStaticGeometries([
+        bakeGeometry(rawPortalLintelLed, 0, hCeil + 0.32, 1.88),
+        bakeGeometry(rawPortalLintelLed, 0, hCeil + 0.32, -1.88),
+        bakeGeometry(rawPortalJambChevron, -(wOut + 0.32), 2.5, 1.94),
+        bakeGeometry(rawPortalJambChevron, wOut + 0.32, 2.5, 1.94),
+        bakeGeometry(rawPortalJambChevron, -(wOut + 0.32), 2.5, -1.94),
+        bakeGeometry(rawPortalJambChevron, wOut + 0.32, 2.5, -1.94),
+      ]),
+    );
+    rawPortalLintelLed.dispose();
+    rawPortalJambChevron.dispose();
+
+    this.tunnelPortalLedMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xffc66b,
+        emissive: new THREE.Color(0xff9412),
+        emissiveIntensity: 3.4,
+        roughness: 0.18,
+      }),
+    );
+
+    for (const portalGroup of [this.tunnelEntryPortal, this.tunnelExitPortal]) {
+      portalGroup.add(
+        new THREE.Mesh(portalConcreteGeo, portalConcreteMat),
+        new THREE.Mesh(portalLedGeo, this.tunnelPortalLedMat),
+      );
+      portalGroup.visible = false;
+      this.group.add(portalGroup);
+    }
   }
 
   /**
@@ -2404,7 +2790,12 @@ export class HighwayEnvironment {
     this.lastGantrySignKey = '';
     this.lastGantryCheckBucket = -1;
     this.lastGantrySeedKey = -1;
-    this.lastMaterialStyle = null;
+    this.lastBridgeStyle = null;
+    this.lastSkylineStyle = null;
+    this.lastTunnelStyle = null;
+    this.lastNearGroundMode = null;
+    this.lastFarGroundMode = null;
+    this.lastGroundSunset = -1;
 
     // 1. Rebuild 360-degree distant horizon ridge with this map's unique mountain/skyline seed
     const oldHorizonGeo = this.horizonMesh.geometry;
@@ -2519,12 +2910,6 @@ export class HighwayEnvironment {
     for (let i = 0; i < SIGN_POST_COUNT; i++) {
       this.signZ[i] = layout.signZ[i] ?? 10 - i * 31;
     }
-    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
-      this.bridgeSpanZ[i] = layout.bridgeSpanZ[i] ?? -28 - i * BRIDGE_SPAN_SPACING;
-    }
-    for (let i = 0; i < SKY_ARCH_COUNT; i++) {
-      this.skyArchZ[i] = layout.skyArchZ[i] ?? -24 - i * SKY_ARCH_SPACING;
-    }
 
     this.distantBridgeOffsetX = layout.distantBridgeOffsetX;
     this.distantBridgeZ = layout.distantBridgeZ;
@@ -2539,11 +2924,21 @@ export class HighwayEnvironment {
   }
 
   /**
-   * Returns the atmospheric fog/background color hex appropriate for the active location
-   * (used by MidnightApexEngine to smoothly shift nocturnal atmosphere between districts).
+   * Returns the smoothly blended atmospheric fog/background color hex across the visible
+   * location border so nocturnal atmosphere glides continuously as you drive between districts.
    */
   public getTargetFogColorHex(): number {
-    return this.activeStyle.fogTintHex;
+    const win = this.biomeWin;
+    if (!win.hasSplit || win.transitionBlend <= 0.001) {
+      return win.near.style.fogTintHex;
+    }
+    if (win.transitionBlend >= 0.999) {
+      return win.far.style.fogTintHex;
+    }
+    _tempColor.setHex(win.near.style.fogTintHex);
+    _tempColor2.setHex(win.far.style.fogTintHex);
+    this._fogBlendedColor.copy(_tempColor).lerp(_tempColor2, win.transitionBlend);
+    return this._fogBlendedColor.getHex();
   }
 
   /**
@@ -2607,16 +3002,25 @@ export class HighwayEnvironment {
   }
 
   private updateSkylineInstances(elapsedTime: number): void {
-    const style = this.activeStyle;
-    const showOutdoor = !this.inTunnel;
+    const win = this.biomeWin;
+    const hideAllOutdoor = win.tunnel.deepInside;
 
-    // 1. Update roadside boulevard trees (strictly culled to zero on bridges, industrial ports, tunnels & skyways)
+    // 1. Update roadside boulevard trees per world distance (stop cleanly at bridge coasts & tunnel portals)
     let treeCount = 0;
-    if (showOutdoor && style.treeDensity > 0) {
+    if (!hideAllOutdoor) {
       for (let i = 0; i < this.treeMeta.length; i++) {
         const t = this.treeMeta[i];
-        if (t.slotNorm > style.treeDensity) continue;
-        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - t.z);
+        const worldDist = this.currentDistanceMeters - t.z;
+        const slice = getSliceAtWorldDistance(win, worldDist);
+        if (
+          slice.biome === 'tunnel' ||
+          slice.style.treeDensity <= 0 ||
+          t.slotNorm > slice.style.treeDensity ||
+          isWithinTunnelPortalClearance(win.tunnel, worldDist, 14)
+        ) {
+          continue;
+        }
+        const latOffset = getHighwayLateralOffset(worldDist);
         const c = Math.cos(t.rotY);
         const s = Math.sin(t.rotY);
         const x = t.x + latOffset;
@@ -2634,16 +3038,26 @@ export class HighwayEnvironment {
       this.treeFoliageInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    // 2. Update mid-rise urban storefront blocks OR flattened industrial warehouses
+    // 2. Update mid-rise urban storefront blocks OR flattened industrial warehouses per world distance
     let midCount = 0;
-    if (showOutdoor && style.midriseDensity > 0) {
-      const hMul = style.midriseIndustrial ? 0.56 : 1.0;
-      const wMul = style.midriseIndustrial ? 1.24 : 1.0;
-      const dMul = style.midriseIndustrial ? 1.15 : 1.0;
+    if (!hideAllOutdoor) {
       for (let i = 0; i < this.midriseMeta.length; i++) {
         const mb = this.midriseMeta[i];
-        if (mb.slotNorm > style.midriseDensity) continue;
-        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - mb.z);
+        const worldDist = this.currentDistanceMeters - mb.z;
+        const slice = getSliceAtWorldDistance(win, worldDist);
+        const st = slice.style;
+        if (
+          slice.biome === 'tunnel' ||
+          st.midriseDensity <= 0 ||
+          mb.slotNorm > st.midriseDensity ||
+          isWithinTunnelPortalClearance(win.tunnel, worldDist, 18)
+        ) {
+          continue;
+        }
+        const hMul = st.midriseIndustrial ? 0.56 : 1.0;
+        const wMul = st.midriseIndustrial ? 1.24 : 1.0;
+        const dMul = st.midriseIndustrial ? 1.15 : 1.0;
+        const latOffset = getHighwayLateralOffset(worldDist);
         const c = Math.cos(mb.rotY);
         const s = Math.sin(mb.rotY);
         const x = mb.x + latOffset;
@@ -2664,7 +3078,7 @@ export class HighwayEnvironment {
       this.midriseRoofsInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    // 3. Update multi-archetype background skyscrapers, textured billboards & beacons with location filtering
+    // 3. Update multi-archetype background skyscrapers, textured billboards & beacons per world distance
     let glassCount = 0;
     let ribbedCount = 0;
     let beaconCount = 0;
@@ -2674,33 +3088,44 @@ export class HighwayEnvironment {
     let bbQ2 = 0;
     let bbQ3 = 0;
 
-    const hasAsymmetry = Math.abs(style.sideAsymmetry) > 0.05;
-    const preferredCoastSide: -1 | 1 = style.sideAsymmetry >= 0 ? 1 : -1;
-    const oppositeKeepFactor = 1 - Math.abs(style.sideAsymmetry);
-
-    if (showOutdoor && style.skyscraperDensity > 0) {
+    if (!hideAllOutdoor) {
       for (let i = 0; i < this.skylineMeta.length; i++) {
         const m = this.skylineMeta[i];
-        if (m.slotNorm > style.skyscraperDensity) continue;
-
-        // On bridge coastlines, cull buildings on the open-bay water side so the ocean vista stays authentic
-        if (hasAsymmetry && m.side !== preferredCoastSide) {
-          if (m.slotNorm > style.skyscraperDensity * oppositeKeepFactor) continue;
+        const worldDist = this.currentDistanceMeters - m.z;
+        const slice = getSliceAtWorldDistance(win, worldDist);
+        const st = slice.style;
+        if (
+          slice.biome === 'tunnel' ||
+          st.skyscraperDensity <= 0 ||
+          m.slotNorm > st.skyscraperDensity ||
+          isWithinTunnelPortalClearance(win.tunnel, worldDist, 26)
+        ) {
+          continue;
         }
 
-        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - m.z);
-        const bldgX = m.x + m.side * style.skylineLateralPush + latOffset;
-        const scaledHeight = m.height * style.skylineHeightScale;
-        const baseY = style.skylineElevationY;
+        // On bridge coastlines, cull buildings on the open-bay water side so the ocean vista stays authentic
+        const hasAsymmetry = Math.abs(st.sideAsymmetry) > 0.05;
+        if (hasAsymmetry) {
+          const preferredCoastSide: -1 | 1 = st.sideAsymmetry >= 0 ? 1 : -1;
+          if (m.side !== preferredCoastSide) {
+            const oppositeKeepFactor = 1 - Math.abs(st.sideAsymmetry);
+            if (m.slotNorm > st.skyscraperDensity * oppositeKeepFactor) continue;
+          }
+        }
+
+        const latOffset = getHighwayLateralOffset(worldDist);
+        const bldgX = m.x + m.side * st.skylineLateralPush + latOffset;
+        const scaledHeight = m.height * st.skylineHeightScale;
+        const baseY = st.skylineElevationY;
 
         // Enforce glassTowerRatio strictly (e.g. 0 glass towers in industrial refinery ports)
         let useGlass = false;
-        if (style.glassTowerRatio <= 0.001) {
+        if (st.glassTowerRatio <= 0.001) {
           useGlass = false;
-        } else if (style.glassTowerRatio >= 0.99) {
+        } else if (st.glassTowerRatio >= 0.99) {
           useGlass = true;
         } else {
-          useGlass = m.archetype === 'glass' && m.slotNorm <= style.glassTowerRatio + 0.32;
+          useGlass = m.archetype === 'glass' && m.slotNorm <= st.glassTowerRatio + 0.32;
         }
 
         if (useGlass && glassCount < SKYLINE_COUNT) {
@@ -2725,12 +3150,12 @@ export class HighwayEnvironment {
         }
 
         if (
-          style.billboardDensity > 0 &&
+          st.billboardDensity > 0 &&
           m.hasBillboard &&
-          m.slotNorm <= style.billboardDensity &&
+          m.slotNorm <= st.billboardDensity &&
           bbCount < SKYLINE_COUNT
         ) {
-          const bbY = m.bbY * style.skylineHeightScale + (baseY + 6.0);
+          const bbY = m.bbY * st.skylineHeightScale + (baseY + 6.0);
           const bbCos = m.side === -1 ? 1 : -1;
           writeYRotScaleMat(this.billboardFramesInstanced, bbCount, bldgX + m.bbX, bbY, m.z, bbCos, 0, 1.0, m.bbH, m.bbW);
           bbCount++;
@@ -2789,16 +3214,29 @@ export class HighwayEnvironment {
       }
     }
 
-    // 4. Update waterfront industrial gantry cranes (industrial ports + optional distant bridge shoreline docks)
+    // 4. Update waterfront industrial gantry cranes per world distance
     let craneCount = 0;
-    if (showOutdoor && style.craneDensity > 0) {
-      const isBridgeCoast = style.groundMode === 'ocean';
+    if (!hideAllOutdoor) {
       for (let i = 0; i < this.craneMeta.length; i++) {
         const c = this.craneMeta[i];
-        if (c.slotNorm > style.craneDensity) continue;
-        if (isBridgeCoast && hasAsymmetry && c.side !== preferredCoastSide) continue;
-        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - c.z);
-        const lateralPush = isBridgeCoast ? c.side * (style.skylineLateralPush * 0.72) : 0;
+        const worldDist = this.currentDistanceMeters - c.z;
+        const slice = getSliceAtWorldDistance(win, worldDist);
+        const st = slice.style;
+        if (
+          slice.biome === 'tunnel' ||
+          st.craneDensity <= 0 ||
+          c.slotNorm > st.craneDensity ||
+          isWithinTunnelPortalClearance(win.tunnel, worldDist, 24)
+        ) {
+          continue;
+        }
+        const isBridgeCoast = st.groundMode === 'ocean';
+        if (isBridgeCoast && Math.abs(st.sideAsymmetry) > 0.05) {
+          const preferredCoastSide: -1 | 1 = st.sideAsymmetry >= 0 ? 1 : -1;
+          if (c.side !== preferredCoastSide) continue;
+        }
+        const latOffset = getHighwayLateralOffset(worldDist);
+        const lateralPush = isBridgeCoast ? c.side * (st.skylineLateralPush * 0.72) : 0;
         const rotY = (c.side === -1 ? Math.PI : 0) + c.yawOffset;
         writeYRotScaleMat(
           this.cranesInstanced,
@@ -2821,13 +3259,23 @@ export class HighwayEnvironment {
       this.cranesInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    // 5. Update petrochemical refinery storage silos & pulsing flare stacks (strictly industrial)
+    // 5. Update petrochemical refinery storage silos & pulsing flare stacks per world distance
     let siloCount = 0;
-    if (showOutdoor && style.siloDensity > 0) {
+    if (!hideAllOutdoor) {
       for (let i = 0; i < this.siloMeta.length; i++) {
         const s = this.siloMeta[i];
-        if (s.slotNorm > style.siloDensity) continue;
-        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - s.z);
+        const worldDist = this.currentDistanceMeters - s.z;
+        const slice = getSliceAtWorldDistance(win, worldDist);
+        const st = slice.style;
+        if (
+          slice.biome === 'tunnel' ||
+          st.siloDensity <= 0 ||
+          s.slotNorm > st.siloDensity ||
+          isWithinTunnelPortalClearance(win.tunnel, worldDist, 24)
+        ) {
+          continue;
+        }
+        const latOffset = getHighwayLateralOffset(worldDist);
         const cosY = Math.cos(s.rotY);
         const sinY = Math.sin(s.rotY);
         const x = s.x + latOffset;
@@ -2969,14 +3417,18 @@ export class HighwayEnvironment {
     this.currentDistanceMeters = distanceMeters;
     const dz = speedMs * dt;
 
-    // Resolve active procedural location & style FIRST so all geometry/materials stay 100% location-authentic
-    const procZone = getProceduralZoneAtDistance(this.currentDistanceMeters);
-    const zone = procZone ?? getZoneAtDistance(this.currentDistanceMeters);
-    const biome = zone.biome;
-    const style = procZone ? procZone.style : FALLBACK_BIOME_STYLES[biome];
-    this.activeStyle = style;
-    this.inTunnel = biome === 'tunnel';
-    this.roadUniforms.uInTunnel.value = this.inTunnel ? 1 : 0;
+    // Resolve the exact 1- or 2-zone spatial biome window across [VISIBLE_Z_FAR, VISIBLE_Z_NEAR]
+    // so upcoming locations physically appear 396m ahead and the player drives straight into them!
+    const win = resolveVisibleBiomeWindow(
+      this.currentDistanceMeters,
+      this.biomeWin,
+      VISIBLE_Z_NEAR,
+      VISIBLE_Z_FAR,
+    );
+    const playerStyle = win.player.style;
+    this.activeStyle = playerStyle;
+    this.inTunnel = win.player.biome === 'tunnel';
+    this.roadUniforms.uInTunnel.value = win.tunnel.presenceAtPlayer;
     this.syncGantrySignForDistance(this.currentDistanceMeters);
 
     // 1. Scroll wet puddle asphalt, concrete & steel textures seamlessly
@@ -3003,13 +3455,20 @@ export class HighwayEnvironment {
     this.textures.cityGroundMap.offset.y = -this.cityGroundScroll;
     this.textures.cityGroundRoughness.offset.y = -this.cityGroundScroll;
 
-    // 1b. Deform road asphalt, NJ concrete barriers, and W-beam guardrails along highway curve
-    // Uses precomputed Z-slice LUTs (~141 scalar samples/mesh instead of ~28,842 per-vertex calls; 0 GC!)
+    // 1b. Deform road asphalt, NJ concrete barriers, W-beam guardrails & visible bounded tunnel shell
     applyCurveSliceLut(this.roadGeo, this.roadCurveLut, this.currentDistanceMeters);
     applyCurveSliceLut(this.concreteMesh.geometry, this.concreteCurveLut, this.currentDistanceMeters);
     applyCurveSliceLut(this.railMesh.geometry, this.railCurveLut, this.currentDistanceMeters);
-    if (this.inTunnel) {
-      applyCurveSliceLut(this.tunnelShellMesh.geometry, this.tunnelCurveLut, this.currentDistanceMeters);
+
+    const tun = win.tunnel;
+    if (tun.visible) {
+      applyCurveSliceLutBounded(
+        this.tunnelShellMesh.geometry,
+        this.tunnelCurveLut,
+        this.currentDistanceMeters,
+        tun.visMinZ,
+        tun.visMaxZ,
+      );
     }
 
     // 2. Scroll cat's-eye studs, guardrail posts, barrier delineators & viaduct piers
@@ -3020,11 +3479,13 @@ export class HighwayEnvironment {
     this.updateGuardPostInstances();
 
     this.pierScroll = (this.pierScroll + dz) % PIER_SPACING;
-    if (!this.inTunnel && style.groundMode !== 'abyss') {
+    if (tun.deepInside) {
+      this.viaductPiersInstanced.visible = false;
+    } else {
       this.updatePierInstances();
     }
 
-    // 3. Recycle curved cantilevered streetlamps & 2 pooled dynamic overhead PointLights
+    // 3. Recycle curved cantilevered streetlamps & 2 pooled dynamic overhead PointLights (per-Z biome!)
     const lampSpan = LAMP_COUNT * LAMP_SPACING;
     for (let i = 0; i < this.lamps.length; i++) {
       const lamp = this.lamps[i];
@@ -3033,7 +3494,16 @@ export class HighwayEnvironment {
         lamp.z -= lampSpan;
       }
     }
-    if (!this.inTunnel) {
+    if (tun.deepInside) {
+      this.lampSteelInstanced.visible = false;
+      this.lampHousingInstanced.visible = false;
+      this.lampWarmLensInstanced.visible = false;
+      this.lampCoolLensInstanced.visible = false;
+      this.lampWarmConeInstanced.visible = false;
+      this.lampCoolConeInstanced.visible = false;
+      this.lampWarmPoolInstanced.visible = false;
+      this.lampCoolPoolInstanced.visible = false;
+    } else {
       this.updateLampInstances();
     }
 
@@ -3043,21 +3513,26 @@ export class HighwayEnvironment {
       if (lz > 14) lz -= lightSpan;
       this.overheadLightZ[k] = lz;
 
+      const worldDist = this.currentDistanceMeters - lz;
+      const lightSlice = getSliceAtWorldDistance(win, worldDist);
+      const lightInTunnel = lightSlice.biome === 'tunnel';
+      const lightStyle = lightSlice.style;
+
       const normZ = (lz + 46) / lightSpan;
       const fade = Math.max(0, Math.sin(Math.max(0, Math.min(1, normZ)) * Math.PI));
       const pl = this.overheadLampLights[k];
-      const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - lz);
-      pl.position.set(latOffset, this.inTunnel ? 7.8 : 9.4, lz);
-      if (this.inTunnel) {
-        pl.color.setHex(style.tunnelLightHex);
+      const latOffset = getHighwayLateralOffset(worldDist);
+      pl.position.set(latOffset, lightInTunnel ? 7.8 : 9.4, lz);
+      if (lightInTunnel) {
+        pl.color.setHex(lightStyle.tunnelLightHex);
         pl.intensity = 34.0 * fade;
-      } else if (style.lampColorMode === 'warm_sodium') {
+      } else if (lightStyle.lampColorMode === 'warm_sodium') {
         pl.color.setHex(0xffa63d);
         pl.intensity = 38.0 * fade;
-      } else if (style.lampColorMode === 'cyan_orbital') {
+      } else if (lightStyle.lampColorMode === 'cyan_orbital') {
         pl.color.setHex(k === 0 ? 0x38bdf8 : 0x9cd8ff);
         pl.intensity = 35.0 * fade;
-      } else if (style.lampColorMode === 'cool_led') {
+      } else if (lightStyle.lampColorMode === 'cool_led') {
         pl.color.setHex(0xb8ddff);
         pl.intensity = 34.0 * fade;
       } else {
@@ -3066,104 +3541,87 @@ export class HighwayEnvironment {
       }
     }
 
-    // 4. Recycle overhead space-frame gantries, cross-street overpasses, acoustic walls, signs & location landmarks
+    // 4. Recycle overhead space-frame gantries, cross-street overpasses, acoustic walls & roadside signs
     const gantrySpan = GANTRY_COUNT * GANTRY_SPACING;
     for (let i = 0; i < GANTRY_COUNT; i++) {
       let z = this.gantryZ[i] + dz;
       if (z > 28) z -= gantrySpan;
       this.gantryZ[i] = z;
     }
-    if (!this.inTunnel) {
-      this.updateGantryInstances();
-    }
-
     const overpassSpan = OVERPASS_COUNT * OVERPASS_SPACING;
     for (let i = 0; i < OVERPASS_COUNT; i++) {
       let z = this.overpassZ[i] + dz;
       if (z > 36) z -= overpassSpan;
       this.overpassZ[i] = z;
     }
-    if (!this.inTunnel && style.overpassEnabled) {
-      this.updateOverpassInstances();
-    }
-
     const acousticSpan = this.acousticWrapSpan;
     for (let i = 0; i < this.acousticMeta.length; i++) {
       let z = this.acousticMeta[i].z + dz;
       if (z > 34) z -= acousticSpan;
       this.acousticMeta[i].z = z;
     }
-    if (!this.inTunnel) {
-      this.updateAcousticInstances();
-    }
-
     const signSpan = SIGN_POST_COUNT * 31;
     for (let i = 0; i < SIGN_POST_COUNT; i++) {
       let z = this.signZ[i] + dz;
       if (z > 30) z -= signSpan;
       this.signZ[i] = z;
     }
-    if (!this.inTunnel) {
+
+    if (tun.deepInside) {
+      this.gantrySteelInstanced.visible = false;
+      this.gantryLedInstanced.visible = false;
+      this.gantryLaneLeftInstanced.visible = false;
+      this.gantryLaneRightInstanced.visible = false;
+      for (let i = 0; i < this.gantrySigns.length; i++) {
+        this.gantrySigns[i].visible = false;
+      }
+      this.overpassConcreteInstanced.visible = false;
+      this.overpassSteelInstanced.visible = false;
+      this.overpassLightInstanced.visible = false;
+      this.acousticFrameInstanced.visible = false;
+      this.acousticGlassInstanced.visible = false;
+      this.signPostInstanced.visible = false;
+      this.signBoardInstanced.visible = false;
+      this.signSosInstanced.visible = false;
+    } else {
+      this.updateGantryInstances();
+      this.updateOverpassInstances();
+      this.updateAcousticInstances();
       this.updateSignPostInstances();
     }
 
-    // Location-exclusive landmark 1: Suspension Bridge Pylon Spans & Catenary Cables
-    const bridgeSpanTotal = BRIDGE_SPAN_COUNT * BRIDGE_SPAN_SPACING;
-    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
-      let z = this.bridgeSpanZ[i] + dz;
-      if (z > BRIDGE_SPAN_SPACING * 0.65) z -= bridgeSpanTotal;
-      this.bridgeSpanZ[i] = z;
-    }
-    if (style.suspensionSpansEnabled && !this.inTunnel) {
-      this.updateBridgeSpanInstances();
-    }
+    // World-locked location-exclusive landmarks (Suspension Bridge Spans & Orbital Skyway Arches)
+    this.updateBridgeSpanInstances();
+    this.updateSkyArchInstances();
 
-    // Location-exclusive landmark 2: Orbital Skyway Aerodynamic Portal Arches
-    const skyArchTotal = SKY_ARCH_COUNT * SKY_ARCH_SPACING;
-    for (let i = 0; i < SKY_ARCH_COUNT; i++) {
-      let z = this.skyArchZ[i] + dz;
-      if (z > 30) z -= skyArchTotal;
-      this.skyArchZ[i] = z;
-    }
-    if (style.skyArchesEnabled && !this.inTunnel) {
-      this.updateSkyArchInstances();
-    }
-
-    // 5. Tunnel enclosure & outdoor lighting switches
-    const LIGHT_SPANS = 18;
-    const LIGHT_SPACING = Math.max(16, style.tunnelBaySpacing || 24);
-    const lightSpanTotal = LIGHT_SPANS * LIGHT_SPACING;
-
-    if (this.inTunnel) {
-      if (Math.abs(this.activeTunnelBaySpacing - LIGHT_SPACING) > 0.25) {
-        this.activeTunnelBaySpacing = LIGHT_SPACING;
-        for (let i = 0; i < LIGHT_SPANS; i++) {
-          this.tunnelLightZ[i] = 20 - i * LIGHT_SPACING;
-        }
+    // 5. Physical Tunnel Shell, Entry/Exit Architectural Portals & World-Locked Tunnel Bays
+    if (tun.visible && tun.style) {
+      if (this.lastTunnelStyle !== tun.style) {
+        this.lastTunnelStyle = tun.style;
+        this.tunnelWallMat.color.setHex(tun.style.tunnelWallHex);
+        this.tunnelStripMat.color.setHex(tun.style.tunnelLightHex);
+        this.tunnelStripMat.emissive.setHex(tun.style.tunnelLightHex);
+        this.tunnelPortalLedMat.color.setHex(tun.style.tunnelLightHex);
+        this.tunnelPortalLedMat.emissive.setHex(tun.style.tunnelLightHex);
       }
-      this.tunnelWallMat.color.setHex(style.tunnelWallHex);
-      this.tunnelStripMat.color.setHex(style.tunnelLightHex);
-      this.tunnelStripMat.emissive.setHex(style.tunnelLightHex);
 
       this.tunnelShellMesh.visible = true;
-      this.tunnelLightInstanced.visible = true;
-      this.tunnelRibInstanced.visible = true;
-      this.skyDomeMesh.visible = false;
-      this.horizonMesh.visible = false;
-      this.lampSteelInstanced.visible = false;
-      this.lampHousingInstanced.visible = false;
-      this.lampWarmLensInstanced.visible = false;
-      this.lampCoolLensInstanced.visible = false;
-      this.lampWarmConeInstanced.visible = false;
-      this.lampCoolConeInstanced.visible = false;
-      this.lampWarmPoolInstanced.visible = false;
-      this.lampCoolPoolInstanced.visible = false;
 
-      for (let i = 0; i < LIGHT_SPANS; i++) {
-        let z = this.tunnelLightZ[i] + dz;
-        if (z > 24) z -= lightSpanTotal;
-        this.tunnelLightZ[i] = z;
-
+      // World-locked structural ribs & overhead tunnel light bars strictly inside the tunnel bore
+      const baySpacing = Math.max(16, tun.style.tunnelBaySpacing || 24);
+      const bayCount = fillWorldLockedSpanZs(
+        tun.effectiveStartMeters,
+        tun.endMeters,
+        10,
+        10,
+        baySpacing,
+        this.currentDistanceMeters,
+        VISIBLE_Z_FAR,
+        32,
+        this.tunnelLightZ,
+      );
+      for (let i = 0; i < bayCount; i++) {
+        const z = this.tunnelLightZ[i];
         const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
         const rotY = -curve.curvature * 0.015;
         const c = Math.cos(rotY);
@@ -3171,191 +3629,213 @@ export class HighwayEnvironment {
         writeYRotScaleMat(this.tunnelLightInstanced, i, curve.lateralOffset, 0, z, c, s);
         writeYRotScaleMat(this.tunnelRibInstanced, i, curve.lateralOffset, 0, z, c, s);
       }
-      this.tunnelLightInstanced.instanceMatrix.needsUpdate = true;
-      this.tunnelRibInstanced.instanceMatrix.needsUpdate = true;
+      const hasBays = bayCount > 0;
+      this.tunnelLightInstanced.count = bayCount;
+      this.tunnelRibInstanced.count = bayCount;
+      this.tunnelLightInstanced.visible = hasBays;
+      this.tunnelRibInstanced.visible = hasBays;
+      if (hasBays) {
+        this.tunnelLightInstanced.instanceMatrix.needsUpdate = true;
+        this.tunnelRibInstanced.instanceMatrix.needsUpdate = true;
+      }
+
+      // Position Entry Portal Headwall at tunnelStartM (when player approaches/enters from outside)
+      const showEntry =
+        tun.hasEntryPortal && tun.portalEntryZ >= VISIBLE_Z_FAR - 10 && tun.portalEntryZ <= 42;
+      this.tunnelEntryPortal.visible = showEntry;
+      if (showEntry) {
+        const cEntry = sampleHighwayCurvature(tun.rawStartMeters, _curveScratch);
+        this.tunnelEntryPortal.position.set(cEntry.lateralOffset, 0, tun.portalEntryZ);
+        this.tunnelEntryPortal.rotation.set(0, -cEntry.curvature * 0.015, 0);
+      }
+
+      // Position Exit Portal Headwall at tunnelEndM (rotated PI so embankment covers tunnel roof)
+      const showExit = tun.portalExitZ >= VISIBLE_Z_FAR - 10 && tun.portalExitZ <= 42;
+      this.tunnelExitPortal.visible = showExit;
+      if (showExit) {
+        const cExit = sampleHighwayCurvature(tun.endMeters, _curveScratch);
+        this.tunnelExitPortal.position.set(cExit.lateralOffset, 0, tun.portalExitZ);
+        this.tunnelExitPortal.rotation.set(0, -cExit.curvature * 0.015 + Math.PI, 0);
+      }
     } else {
       this.tunnelShellMesh.visible = false;
       this.tunnelLightInstanced.visible = false;
       this.tunnelRibInstanced.visible = false;
-      this.skyDomeMesh.visible = true;
-      this.horizonMesh.visible = true;
-      this.lampSteelInstanced.visible = true;
-      this.lampHousingInstanced.visible = true;
-      this.lampWarmLensInstanced.visible = this.lampWarmLensInstanced.count > 0;
-      this.lampCoolLensInstanced.visible = this.lampCoolLensInstanced.count > 0;
-      this.lampWarmConeInstanced.visible = this.lampWarmConeInstanced.count > 0;
-      this.lampCoolConeInstanced.visible = this.lampCoolConeInstanced.count > 0;
-      this.lampWarmPoolInstanced.visible = this.lampWarmPoolInstanced.count > 0;
-      this.lampCoolPoolInstanced.visible = this.lampCoolPoolInstanced.count > 0;
+      this.tunnelEntryPortal.visible = false;
+      this.tunnelExitPortal.visible = false;
     }
 
-    // 6. Strict location-authentic infrastructure visibility & bespoke material palettes
-    const showOutdoor = !this.inTunnel;
-    const showOverpasses = showOutdoor && style.overpassEnabled;
-    const showAcoustic = showOutdoor && style.acousticWallCoverage > 0 && this.acousticFrameInstanced.count > 0;
-    const showBridgeSpans = showOutdoor && style.suspensionSpansEnabled;
-    const showSkyArches = showOutdoor && style.skyArchesEnabled;
+    // Keep open sky dome & horizon visible whenever the player can see outside (including through tunnel exit!)
+    const showSky = !tun.deepInside;
+    this.skyDomeMesh.visible = showSky;
+    this.horizonMesh.visible = showSky;
 
-    this.bridgeGroup.visible = showOutdoor && style.distantBridgeVisible;
-    this.gantrySteelInstanced.visible = showOutdoor;
-    this.gantryLedInstanced.visible = showOutdoor;
-    this.gantryLaneLeftInstanced.visible = showOutdoor;
-    this.gantryLaneRightInstanced.visible = showOutdoor;
-    for (let i = 0; i < this.gantrySigns.length; i++) {
-      this.gantrySigns[i].visible = showOutdoor;
-    }
-    this.overpassConcreteInstanced.visible = showOverpasses;
-    this.overpassSteelInstanced.visible = showOverpasses;
-    this.overpassLightInstanced.visible = showOverpasses;
-    this.acousticFrameInstanced.visible = showAcoustic;
-    this.acousticGlassInstanced.visible = showAcoustic;
-    this.signPostInstanced.visible = showOutdoor;
-    this.signBoardInstanced.visible = showOutdoor;
-    this.signSosInstanced.visible = showOutdoor;
-    this.viaductPiersInstanced.visible = showOutdoor && style.groundMode !== 'abyss';
-
-    this.bridgeTowerInstanced.visible = showBridgeSpans;
-    this.bridgeCableInstanced.visible = showBridgeSpans;
-    this.bridgeLightInstanced.visible = showBridgeSpans;
-    this.skyArchFrameInstanced.visible = showSkyArches;
-    this.skyArchGlowInstanced.visible = showSkyArches;
-
-    // Apply biome/district material palette only when biome, style, or sunset state changes
+    // 6. Dual-zone seamless ground planes (city streets <-> bay ocean <-> industrial <-> skyline abyss)
+    const gr = win.ground;
     if (
-      this.lastMaterialBiome !== biome ||
-      this.lastMaterialStyle !== style ||
-      this.lastMaterialSunset !== this.sunsetVal
+      this.lastNearGroundMode !== gr.nearMode ||
+      this.lastFarGroundMode !== gr.farMode ||
+      this.lastGroundSunset !== this.sunsetVal
     ) {
-      this.lastMaterialBiome = biome;
-      this.lastMaterialStyle = style;
-      this.lastMaterialSunset = this.sunsetVal;
-
-      if (style.lampColorMode === 'cyan_orbital') {
-        this.coolLensMat.color.setHex(0xd8f6ff);
-        this.coolLensMat.emissive.setHex(0x38bdf8);
-        this.coolConeMat.uniforms.uColor.value.setHex(0x28b8ff);
-        this.coolRoadPoolMat.color.setHex(0x28b8ff);
-      } else {
-        this.coolLensMat.color.setHex(0xf2f8ff);
-        this.coolLensMat.emissive.setHex(0xbce0ff);
-        this.coolConeMat.uniforms.uColor.value.setHex(0x96ceff);
-        this.coolRoadPoolMat.color.setHex(0x96ceff);
-      }
-
-      // Tint suspension bridge & orbital skyway materials to match this procedural district's colorway
-      this.bridgeTowerMat.color.setHex(style.bridgePaintHex);
-      this.bridgeTowerMat.emissive.setHex(style.bridgePaintHex);
-      this.bridgeCableMat.color.setHex(style.bridgeCableHex);
-      this.bridgeSpanLightMat.color.setHex(style.accentHex);
-      this.bridgeSpanLightMat.emissive.setHex(style.accentHex);
-      this.distantBridgeMeshMat.color.setHex(style.bridgePaintHex);
-      this.distantBridgeCableMat.color.setHex(style.bridgeCableHex);
-      this.skyArchGlowMat.color.setHex(style.skyArchGlowHex);
-      this.skyArchGlowMat.emissive.setHex(style.skyArchGlowHex);
-
-      // Location-authentic ground deck (Bay ocean mirror vs elevated skyline abyss vs port yard vs city streets)
-      if (style.groundMode === 'ocean') {
-        this.groundMesh.position.y = -5.4;
-        this.groundMat.color.setHex(0x081a2e);
-        this.groundMat.roughness = 0.14;
-        this.groundMat.metalness = 0.62;
-        this.groundMat.emissiveIntensity = 0.06;
-      } else if (style.groundMode === 'abyss') {
-        this.groundMesh.position.y = -34.0;
-        this.groundMat.color.setHex(0x16243d);
-        this.groundMat.roughness = 0.56;
-        this.groundMat.metalness = 0.24;
-        this.groundMat.emissiveIntensity = Math.max(0.18, 0.54 - this.sunsetVal * 0.18);
-      } else if (style.groundMode === 'industrial') {
-        this.groundMesh.position.y = -5.4;
-        this.groundMat.color.setHex(0x3a3e48);
-        this.groundMat.roughness = 0.62;
-        this.groundMat.metalness = 0.24;
-        this.groundMat.emissiveIntensity = 0.18;
-      } else {
-        this.groundMesh.position.y = -5.4;
-        this.groundMat.color.setHex(0xffffff);
-        this.groundMat.roughness = 0.72;
-        this.groundMat.metalness = 0.14;
-        this.groundMat.emissiveIntensity = Math.max(0.14, 0.42 - this.sunsetVal * 0.18);
-      }
-
-      // Location-authentic midrise storefronts vs dark industrial warehouses
-      if (style.midriseIndustrial) {
-        this.midriseMat.color.setHex(0x3c4250);
-        this.midriseMat.emissive.setHex(0xff9b4a);
-        this.midriseMat.emissiveIntensity = Math.max(0.12, 0.28 - this.sunsetVal * 0.10);
-      } else {
-        this.midriseMat.color.setHex(0xffffff);
-        this.midriseMat.emissive.setHex(0xffffff);
-        this.midriseMat.emissiveIntensity = Math.max(0.22, 0.56 - this.sunsetVal * 0.26);
-      }
-
-      // Location-authentic tower facades & window illumination
-      if (biome === 'industrial') {
-        this.ribbedTowerMat.color.setHex(0x12161f);
-        this.ribbedTowerMat.emissive.setHex(0xf97316);
-        this.ribbedTowerMat.emissiveIntensity = 0.56;
-        this.glassTowerMat.emissive.setHex(0xffc98a);
-      } else if (biome === 'skyline') {
-        this.ribbedTowerMat.color.setHex(0x081020);
-        this.ribbedTowerMat.emissive.setHex(style.skyArchGlowHex);
-        this.ribbedTowerMat.emissiveIntensity = 0.84;
-        this.glassTowerMat.emissive.setHex(style.skyArchGlowHex);
-      } else {
-        this.ribbedTowerMat.color.setHex(0x0b1220);
-        this.ribbedTowerMat.emissive.setHex(0xdbe8fa);
-        this.ribbedTowerMat.emissiveIntensity = 0.74;
-        this.glassTowerMat.emissive.setHex(0xffffff);
-      }
+      this.lastNearGroundMode = gr.nearMode;
+      this.lastFarGroundMode = gr.farMode;
+      this.lastGroundSunset = this.sunsetVal;
+      this.nearGroundY = applyGroundModeMaterial(this.groundMat, gr.nearMode, this.sunsetVal);
+      this.farGroundY = applyGroundModeMaterial(this.groundMatFar, gr.farMode, this.sunsetVal);
     }
 
-    // 7. Depth-layered parallax scrolling (trees 1.0x, midrises 0.92x, skyline/cranes/silos 0.62x)
+    if (tun.deepInside) {
+      this.groundMesh.visible = false;
+      this.groundMeshFar.visible = false;
+      this.coastBulkheadGroup.visible = false;
+    } else if (gr.hasSplit) {
+      this.groundMesh.visible = true;
+      this.groundMeshFar.visible = true;
+      updateGroundQuad(this.groundMesh.geometry, gr.splitZ, VISIBLE_Z_NEAR, this.nearGroundY);
+      updateGroundQuad(this.groundMeshFar.geometry, VISIBLE_Z_FAR, gr.splitZ, this.farGroundY);
+      this.coastBulkheadGroup.visible = gr.needsCoastBulkhead;
+      if (gr.needsCoastBulkhead) {
+        const coastLat = getHighwayLateralOffset(win.boundaryMeters);
+        this.coastBulkheadGroup.position.set(coastLat, 0, gr.splitZ);
+      }
+    } else {
+      this.groundMesh.visible = true;
+      this.groundMeshFar.visible = false;
+      this.coastBulkheadGroup.visible = false;
+      updateGroundQuad(this.groundMesh.geometry, VISIBLE_Z_FAR, VISIBLE_Z_NEAR, this.nearGroundY);
+    }
+
+    // 6b. Location-exclusive palettes (apply immediately when biome enters 440m sight window!)
+    if (win.bridge.style && this.lastBridgeStyle !== win.bridge.style) {
+      this.lastBridgeStyle = win.bridge.style;
+      const bs = win.bridge.style;
+      this.bridgeTowerMat.color.setHex(bs.bridgePaintHex);
+      this.bridgeTowerMat.emissive.setHex(bs.bridgePaintHex);
+      this.bridgeCableMat.color.setHex(bs.bridgeCableHex);
+      this.bridgeSpanLightMat.color.setHex(bs.accentHex);
+      this.bridgeSpanLightMat.emissive.setHex(bs.accentHex);
+      this.distantBridgeMeshMat.color.setHex(bs.bridgePaintHex);
+      this.distantBridgeCableMat.color.setHex(bs.bridgeCableHex);
+    }
+    if (win.skyline.style && this.lastSkylineStyle !== win.skyline.style) {
+      this.lastSkylineStyle = win.skyline.style;
+      const ss = win.skyline.style;
+      this.skyArchGlowMat.color.setHex(ss.skyArchGlowHex);
+      this.skyArchGlowMat.emissive.setHex(ss.skyArchGlowHex);
+    }
+
+    // 6c. Smoothly blended shared district lighting/facade palette across border (zero color snap!)
+    const blendT = win.hasSplit ? win.transitionBlend : 0;
+    const nearBiome = win.near.biome;
+    const farBiome = win.far.biome;
+    const nearStyle = win.near.style;
+    const farStyle = win.far.style;
+
+    // Cool LED / Cyan Orbital streetlamp tint
+    const nearOrbital = nearStyle.lampColorMode === 'cyan_orbital' ? 1 : 0;
+    const farOrbital = farStyle.lampColorMode === 'cyan_orbital' ? 1 : 0;
+    const orbitalMix = nearOrbital + (farOrbital - nearOrbital) * blendT;
+    _tempColor.setHex(0xf2f8ff).lerp(_tempColor2.setHex(0xd8f6ff), orbitalMix);
+    this.coolLensMat.color.copy(_tempColor);
+    _tempColor.setHex(0xbce0ff).lerp(_tempColor2.setHex(0x38bdf8), orbitalMix);
+    this.coolLensMat.emissive.copy(_tempColor);
+    _tempColor.setHex(0x96ceff).lerp(_tempColor2.setHex(0x28b8ff), orbitalMix);
+    (this.coolConeMat.uniforms.uColor.value as THREE.Color).copy(_tempColor);
+    this.coolRoadPoolMat.color.copy(_tempColor);
+
+    // Mid-rise storefronts vs industrial warehouses smooth material blend
+    const nearIndMid = nearStyle.midriseIndustrial ? 1 : 0;
+    const farIndMid = farStyle.midriseIndustrial ? 1 : 0;
+    const midIndMix = nearIndMid + (farIndMid - nearIndMid) * blendT;
+    _tempColor.setHex(0xffffff).lerp(_tempColor2.setHex(0x3c4250), midIndMix);
+    this.midriseMat.color.copy(_tempColor);
+    _tempColor.setHex(0xffffff).lerp(_tempColor2.setHex(0xff9b4a), midIndMix);
+    this.midriseMat.emissive.copy(_tempColor);
+    const cityMidEm = Math.max(0.22, 0.56 - this.sunsetVal * 0.26);
+    const indMidEm = Math.max(0.12, 0.28 - this.sunsetVal * 0.10);
+    this.midriseMat.emissiveIntensity = cityMidEm + (indMidEm - cityMidEm) * midIndMix;
+
+    // Skyscraper facade palette smooth blend (metropolis/bridge vs industrial vs skyline)
+    const getTowerPalette = (b: HighwayBiome, st: ProceduralBiomeStyle) => {
+      if (b === 'industrial') {
+        return { ribCol: 0x12161f, ribEm: 0xf97316, ribInt: 0.56, glassEm: 0xffc98a };
+      }
+      if (b === 'skyline') {
+        return { ribCol: 0x081020, ribEm: st.skyArchGlowHex, ribInt: 0.84, glassEm: st.skyArchGlowHex };
+      }
+      return { ribCol: 0x0b1220, ribEm: 0xdbe8fa, ribInt: 0.74, glassEm: 0xffffff };
+    };
+    const pNear = getTowerPalette(nearBiome, nearStyle);
+    const pFar = getTowerPalette(farBiome, farStyle);
+    _tempColor.setHex(pNear.ribCol).lerp(_tempColor2.setHex(pFar.ribCol), blendT);
+    this.ribbedTowerMat.color.copy(_tempColor);
+    _tempColor.setHex(pNear.ribEm).lerp(_tempColor2.setHex(pFar.ribEm), blendT);
+    this.ribbedTowerMat.emissive.copy(_tempColor);
+    this.ribbedTowerMat.emissiveIntensity = pNear.ribInt + (pFar.ribInt - pNear.ribInt) * blendT;
+    _tempColor.setHex(pNear.glassEm).lerp(_tempColor2.setHex(pFar.glassEm), blendT);
+    this.glassTowerMat.emissive.copy(_tempColor);
+
+    // 7. World-locked 1:1 perspective scrolling for all roadside & skyline layers
+    // Keeps every tree, storefront, tower, crane & refinery locked to its exact road kilometer (0 popping!)
     for (let i = 0; i < this.treeMeta.length; i++) {
       let z = this.treeMeta[i].z + dz;
       if (z > 36) z -= TREE_SPAN;
       this.treeMeta[i].z = z;
     }
-    const midDz = dz * 0.92;
     for (let i = 0; i < this.midriseMeta.length; i++) {
-      let z = this.midriseMeta[i].z + midDz;
+      let z = this.midriseMeta[i].z + dz;
       if (z > 44) z -= MIDRISE_SPAN;
       this.midriseMeta[i].z = z;
     }
-    const cityDz = dz * 0.62;
     for (let i = 0; i < this.skylineMeta.length; i++) {
-      let z = this.skylineMeta[i].z + cityDz;
+      let z = this.skylineMeta[i].z + dz;
       if (z > 55) z -= SKYLINE_SPAN;
       this.skylineMeta[i].z = z;
     }
-    if (style.craneDensity > 0) {
-      for (let i = 0; i < this.craneMeta.length; i++) {
-        let z = this.craneMeta[i].z + cityDz;
-        if (z > 55) z -= SKYLINE_SPAN;
-        this.craneMeta[i].z = z;
-      }
+    for (let i = 0; i < this.craneMeta.length; i++) {
+      let z = this.craneMeta[i].z + dz;
+      if (z > 55) z -= SKYLINE_SPAN;
+      this.craneMeta[i].z = z;
     }
-    if (style.siloDensity > 0) {
-      for (let i = 0; i < this.siloMeta.length; i++) {
-        let z = this.siloMeta[i].z + cityDz;
-        if (z > 55) z -= SKYLINE_SPAN;
-        this.siloMeta[i].z = z;
-      }
+    for (let i = 0; i < this.siloMeta.length; i++) {
+      let z = this.siloMeta[i].z + dz;
+      if (z > 55) z -= SKYLINE_SPAN;
+      this.siloMeta[i].z = z;
     }
     this.updateSkylineInstances(elapsedTime);
 
-    if (this.bridgeGroup.visible) {
-      const bridgeLat = getHighwayLateralOffset(this.currentDistanceMeters - this.distantBridgeZ);
-      this.bridgeGroup.position.set(
-        this.distantBridgeOffsetX + bridgeLat,
+    // Distant cable-stayed bay bridge landmark anchored to world coordinates inside bay/harbor zones
+    const distantBridgeSlice =
+      !tun.deepInside && win.near.style.distantBridgeVisible && win.near.biome !== 'tunnel'
+        ? win.near
+        : !tun.deepInside && win.far.style.distantBridgeVisible && win.far.biome !== 'tunnel'
+          ? win.far
+          : null;
+    if (distantBridgeSlice) {
+      const spanInterval = 950;
+      const firstAnchor = distantBridgeSlice.startMeters + 340;
+      const k = Math.max(
         0,
-        this.distantBridgeZ,
+        Math.floor((this.currentDistanceMeters - firstAnchor + 65) / spanInterval),
       );
+      const anchorDist = firstAnchor + k * spanInterval;
+      const bz = this.currentDistanceMeters - anchorDist;
+      const inZone = anchorDist <= distantBridgeSlice.endMeters - 120;
+      const inView = bz >= -405 && bz <= 55;
+      this.bridgeGroup.visible = inZone && inView;
+      if (this.bridgeGroup.visible) {
+        const bridgeLat = getHighwayLateralOffset(anchorDist);
+        this.bridgeGroup.position.set(this.distantBridgeOffsetX + bridgeLat, 0, bz);
+      }
+    } else {
+      this.bridgeGroup.visible = false;
     }
 
-    // Smoothly shift nocturnal atmospheric horizon glow toward the active district's palette
-    _tempColor.setHex(style.skyGlowTintHex);
-    const glowBlend = dt > 0 ? Math.min(1, dt * 2.8) : 1;
+    // Smoothly shift nocturnal atmospheric horizon glow across the border
+    _tempColor.setHex(nearStyle.skyGlowTintHex);
+    _tempColor3.setHex(farStyle.skyGlowTintHex);
+    _tempColor.lerp(_tempColor3, blendT);
+    const glowBlend = dt > 0 ? Math.min(1, dt * 3.5) : 1;
     (this.skyDomeMat.uniforms.uBiomeGlow.value as THREE.Color).lerp(_tempColor, glowBlend);
 
     this.skyDomeMat.uniforms.uOverdrive.value = overdriveIntensity;
@@ -3477,6 +3957,20 @@ export class HighwayEnvironment {
 
   public isTunnelBiome(): boolean {
     return this.inTunnel;
+  }
+
+  /** Smooth 0..1 tunnel enclosure presence at the player's vehicle across portal entry/exit ramps. */
+  public getTunnelPresence(): number {
+    return this.biomeWin.tunnel.presenceAtPlayer;
+  }
+
+  /** Returns the screen-space Z interval [minZ, maxZ] occupied by the visible tunnel bore for rain clipping. */
+  public getVisibleTunnelClipZ(): { active: boolean; minZ: number; maxZ: number } {
+    const t = this.biomeWin.tunnel;
+    this._tunnelClipResult.active = t.visible;
+    this._tunnelClipResult.minZ = t.visible ? t.visMinZ : 1e6;
+    this._tunnelClipResult.maxZ = t.visible ? t.visMaxZ : -1e6;
+    return this._tunnelClipResult;
   }
 
   public dispose(): void {
