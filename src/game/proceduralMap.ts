@@ -1133,6 +1133,11 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 const BASE_CURVE_FREQ = 0.003;
 
+export interface CurvatureSample {
+  curvature: number;
+  lateralOffset: number;
+}
+
 /**
  * Evaluates smoothly interpolated curve amplitude across procedural zone boundaries
  * using a 250m smoothstep transition window for strict C2 continuity.
@@ -1141,16 +1146,96 @@ export function getInterpolatedAmplitudeForMap(
   map: ProceduralMapBlueprint,
   distanceMeters: number,
 ): number {
-  ensureZonesUpToDistance(map, distanceMeters + 300);
-  const z = Math.max(0, distanceMeters);
-  let amp = map.zones[0].curveAmplitude;
-  for (let i = 0; i < map.zones.length - 1; i++) {
-    const boundary = map.zones[i].endKm * 1000;
+  const zones = map.zones;
+  const lastZone = zones[zones.length - 1];
+  const z = distanceMeters > 0 ? distanceMeters : 0;
+  if (!lastZone || z + 300 >= lastZone.endKm * 1000) {
+    ensureZonesUpToDistance(map, z + 300);
+  }
+  let amp = zones[0].curveAmplitude;
+  const lastIdx = zones.length - 1;
+  for (let i = 0; i < lastIdx; i++) {
+    const boundary = zones[i].endKm * 1000;
     if (z < boundary - 125) break;
-    const t = smoothstep(boundary - 125, boundary + 125, z);
-    amp = amp * (1 - t) + map.zones[i + 1].curveAmplitude * t;
+    if (z >= boundary + 125) {
+      amp = zones[i + 1].curveAmplitude;
+    } else {
+      const t = smoothstep(boundary - 125, boundary + 125, z);
+      amp = amp * (1 - t) + zones[i + 1].curveAmplitude * t;
+    }
   }
   return amp * map.curveParams.amplitudeScale;
+}
+
+/**
+ * Zero-allocation scalar lateral offset evaluator for high-frequency vertex deformation
+ * and position-only instanced mesh queries (skips derivative trigonometry entirely).
+ */
+export function getLateralOffsetForMap(
+  map: ProceduralMapBlueprint,
+  distanceMeters: number,
+): number {
+  const z = distanceMeters > 0 ? distanceMeters : 0;
+  if (z === 0) return 0;
+  const cp = map.curveParams;
+  const rawAmp = getInterpolatedAmplitudeForMap(map, z);
+  const a = rawAmp * cp.polarity;
+
+  const baseWave =
+    Math.sin(z * (BASE_CURVE_FREQ * cp.freqScale1) + cp.phase1) * a +
+    Math.sin(z * (BASE_CURVE_FREQ * cp.freqScale2) + cp.phase2) * (a * cp.weight2) +
+    Math.cos(z * (BASE_CURVE_FREQ * cp.freqScale3) + cp.phase3) * (a * cp.weight3);
+
+  return z < 75 ? baseWave * smoothstep(0, 75, z) : baseWave;
+}
+
+/**
+ * Zero-allocation C2-continuous seeded highway curvature & lateral offset evaluator.
+ * Writes directly into `out` to eliminate heap pressure inside 60Hz render/physics loops.
+ */
+export function sampleCurvatureForMap(
+  map: ProceduralMapBlueprint,
+  distanceMeters: number,
+  out: CurvatureSample,
+): CurvatureSample {
+  const z = distanceMeters > 0 ? distanceMeters : 0;
+  if (z === 0) {
+    out.lateralOffset = 0;
+    out.curvature = 0;
+    return out;
+  }
+  const cp = map.curveParams;
+  const f1 = BASE_CURVE_FREQ * cp.freqScale1;
+  const f2 = BASE_CURVE_FREQ * cp.freqScale2;
+  const f3 = BASE_CURVE_FREQ * cp.freqScale3;
+  const rawAmp = getInterpolatedAmplitudeForMap(map, z);
+
+  // Gentle opening envelope at the start apron so distance=0 starts straight under the title showcase
+  // and curves gracefully ahead down the highway
+  const launchEnvelope = z < 75 ? smoothstep(0, 75, z) : 1;
+  const dLaunchEnvelope =
+    z > 0 && z < 75 ? (6 * (z / 75) * (1 - z / 75)) / 75 : 0;
+
+  const a = rawAmp * cp.polarity;
+  const p1 = z * f1 + cp.phase1;
+  const p2 = z * f2 + cp.phase2;
+  const p3 = z * f3 + cp.phase3;
+  const a2 = a * cp.weight2;
+  const a3 = a * cp.weight3;
+
+  const baseWave =
+    Math.sin(p1) * a +
+    Math.sin(p2) * a2 +
+    Math.cos(p3) * a3;
+
+  const dBaseWave =
+    Math.cos(p1) * (a * f1) +
+    Math.cos(p2) * (a2 * f2) -
+    Math.sin(p3) * (a3 * f3);
+
+  out.lateralOffset = baseWave * launchEnvelope;
+  out.curvature = (dBaseWave * launchEnvelope + baseWave * dLaunchEnvelope) * 15;
+  return out;
 }
 
 /**
@@ -1161,43 +1246,8 @@ export function getInterpolatedAmplitudeForMap(
 export function getCurvatureForMap(
   map: ProceduralMapBlueprint,
   distanceMeters: number,
-): {
-  curvature: number;
-  lateralOffset: number;
-} {
-  const z = Math.max(0, distanceMeters);
-  const cp = map.curveParams;
-  const f1 = BASE_CURVE_FREQ * cp.freqScale1;
-  const f2 = BASE_CURVE_FREQ * cp.freqScale2;
-  const f3 = BASE_CURVE_FREQ * cp.freqScale3;
-  const rawAmp = getInterpolatedAmplitudeForMap(map, z);
-
-  // Gentle opening envelope at the start apron so distance=0 starts straight under the title showcase
-  // and curves gracefully ahead down the highway
-  const launchEnvelope = smoothstep(0, 75, z);
-  const dLaunchEnvelope =
-    z > 0 && z < 75 ? (6 * (z / 75) * (1 - z / 75)) / 75 : 0;
-
-  const a = rawAmp * cp.polarity;
-
-  const baseWave =
-    Math.sin(z * f1 + cp.phase1) * a +
-    Math.sin(z * f2 + cp.phase2) * (a * cp.weight2) +
-    Math.cos(z * f3 + cp.phase3) * (a * cp.weight3);
-
-  const dBaseWave =
-    Math.cos(z * f1 + cp.phase1) * (a * f1) +
-    Math.cos(z * f2 + cp.phase2) * (a * cp.weight2 * f2) -
-    Math.sin(z * f3 + cp.phase3) * (a * cp.weight3 * f3);
-
-  const lateralOffset = baseWave * launchEnvelope;
-  const dOffset = dBaseWave * launchEnvelope + baseWave * dLaunchEnvelope;
-  const curvature = dOffset * 15;
-
-  return {
-    curvature,
-    lateralOffset,
-  };
+): CurvatureSample {
+  return sampleCurvatureForMap(map, distanceMeters, { curvature: 0, lateralOffset: 0 });
 }
 
 /**

@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  getHighwayCurvature,
+  getHighwayLateralOffset,
   getNextZoneAfterDistance,
   getProceduralZoneAtDistance,
   getZoneAtDistance,
+  sampleHighwayCurvature,
+  type CurvatureSample,
   type HighwayBiome,
 } from './generator';
 import {
@@ -76,6 +78,141 @@ const _tempQuat = new THREE.Quaternion();
 const _tempScale = new THREE.Vector3();
 const _tempEuler = new THREE.Euler();
 const _tempColor = new THREE.Color();
+const _tempColor2 = new THREE.Color();
+const _curveScratch: CurvatureSample = { curvature: 0, lateralOffset: 0 };
+
+/**
+ * Precomputed unique-Z slice lookup table for longitudinal highway geometry deformation.
+ * Reduces per-frame curvature evaluations from ~30,000 vertices to ~141 unique Z slices (~99% CPU win, 0 GC).
+ */
+interface CurveSliceLut {
+  basePositions: Float32Array;
+  uniqueWorldZ: Float32Array;
+  vertexSliceIdx: Uint16Array;
+  sliceOffsets: Float32Array;
+}
+
+function buildCurveSliceLut(geo: THREE.BufferGeometry, zShift = 0): CurveSliceLut {
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  const basePositions = new Float32Array(posAttr.array as Float32Array);
+  const vertexCount = posAttr.count;
+  const vertexSliceIdx = new Uint16Array(vertexCount);
+  const zKeyToSlice = new Map<number, number>();
+  const uniqueZs: number[] = [];
+
+  for (let v = 0; v < vertexCount; v++) {
+    const worldZ = basePositions[v * 3 + 2] + zShift;
+    const key = Math.round(worldZ * 1000);
+    let slice = zKeyToSlice.get(key);
+    if (slice === undefined) {
+      slice = uniqueZs.length;
+      zKeyToSlice.set(key, slice);
+      uniqueZs.push(worldZ);
+    }
+    vertexSliceIdx[v] = slice;
+  }
+
+  return {
+    basePositions,
+    uniqueWorldZ: new Float32Array(uniqueZs),
+    vertexSliceIdx,
+    sliceOffsets: new Float32Array(uniqueZs.length),
+  };
+}
+
+function applyCurveSliceLut(
+  geo: THREE.BufferGeometry,
+  lut: CurveSliceLut,
+  currentDistanceMeters: number,
+): void {
+  const uniqueWorldZ = lut.uniqueWorldZ;
+  const sliceOffsets = lut.sliceOffsets;
+  const sliceCount = uniqueWorldZ.length;
+  for (let s = 0; s < sliceCount; s++) {
+    sliceOffsets[s] = getHighwayLateralOffset(currentDistanceMeters - uniqueWorldZ[s]);
+  }
+
+  const posAttr = geo.attributes.position as THREE.BufferAttribute;
+  const arr = posAttr.array as Float32Array;
+  const base = lut.basePositions;
+  const vMap = lut.vertexSliceIdx;
+  const count = posAttr.count;
+  for (let v = 0; v < count; v++) {
+    const idx = v * 3;
+    arr[idx] = base[idx] + sliceOffsets[vMap[v]];
+  }
+  posAttr.needsUpdate = true;
+}
+
+/** Writes a column-major Y-rotation + scale + translation 4x4 matrix directly into an InstancedMesh buffer. */
+function writeYRotScaleMat(
+  mesh: THREE.InstancedMesh,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  cosY: number,
+  sinY: number,
+  sx = 1,
+  sy = 1,
+  sz = 1,
+): void {
+  const a = mesh.instanceMatrix.array as Float32Array;
+  const o = index * 16;
+  a[o] = cosY * sx;
+  a[o + 1] = 0;
+  a[o + 2] = -sinY * sx;
+  a[o + 3] = 0;
+  a[o + 4] = 0;
+  a[o + 5] = sy;
+  a[o + 6] = 0;
+  a[o + 7] = 0;
+  a[o + 8] = sinY * sz;
+  a[o + 9] = 0;
+  a[o + 10] = cosY * sz;
+  a[o + 11] = 0;
+  a[o + 12] = x;
+  a[o + 13] = y;
+  a[o + 14] = z;
+  a[o + 15] = 1;
+}
+
+/** Writes a column-major axis-aligned scale + translation 4x4 matrix directly into an InstancedMesh buffer. */
+function writeNoRotScaleMat(
+  mesh: THREE.InstancedMesh,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  sx: number,
+  sy: number,
+  sz: number,
+): void {
+  const a = mesh.instanceMatrix.array as Float32Array;
+  const o = index * 16;
+  a[o] = sx;
+  a[o + 1] = 0;
+  a[o + 2] = 0;
+  a[o + 3] = 0;
+  a[o + 4] = 0;
+  a[o + 5] = sy;
+  a[o + 6] = 0;
+  a[o + 7] = 0;
+  a[o + 8] = 0;
+  a[o + 9] = 0;
+  a[o + 10] = sz;
+  a[o + 11] = 0;
+  a[o + 12] = x;
+  a[o + 13] = y;
+  a[o + 14] = z;
+  a[o + 15] = 1;
+}
+
+function setDynamicInstanced(mesh: THREE.InstancedMesh): void {
+  mesh.frustumCulled = false;
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+}
 
 function bakeGeometry(
   geo: THREE.BufferGeometry,
@@ -249,6 +386,11 @@ export class HighwayEnvironment {
   private activeMap: ProceduralMapBlueprint | null = null;
   private activeStyle: ProceduralBiomeStyle = FALLBACK_BIOME_STYLES.metropolis;
   private lastGantrySignKey = '';
+  private lastGantryCheckBucket = -1;
+  private lastGantrySeedKey = -1;
+  private lastMaterialBiome: HighwayBiome | null = null;
+  private lastMaterialStyle: ProceduralBiomeStyle | null = null;
+  private lastMaterialSunset = -1;
   private sunsetVal = 0;
   private trafficMode: TrafficMode = 'one_way';
 
@@ -373,14 +515,14 @@ export class HighwayEnvironment {
     uRainIntensity: { value: 1 },
   };
   private roadGeo: THREE.PlaneGeometry;
-  private roadBasePositions!: Float32Array;
+  private roadCurveLut!: CurveSliceLut;
 
   private concreteMat: THREE.MeshStandardMaterial;
   private concreteMesh!: THREE.Mesh;
-  private concreteBasePositions!: Float32Array;
+  private concreteCurveLut!: CurveSliceLut;
 
   private railMesh!: THREE.Mesh;
-  private railBasePositions!: Float32Array;
+  private railCurveLut!: CurveSliceLut;
 
   // 3D Highway Speed Trap Radar Portal Gate (twin stanchions, laser scan beam & camera flash strobe)
   private speedTrapGroup = new THREE.Group();
@@ -390,7 +532,7 @@ export class HighwayEnvironment {
 
   // Biome Tunnel continuous shell enclosure, structural ribs & scrolling lights
   private tunnelShellMesh!: THREE.Mesh;
-  private tunnelShellBasePositions!: Float32Array;
+  private tunnelCurveLut!: CurveSliceLut;
   private tunnelWallMat!: THREE.MeshStandardMaterial;
   private tunnelStripMat!: THREE.MeshStandardMaterial;
   private tunnelLightInstanced!: THREE.InstancedMesh;
@@ -512,7 +654,7 @@ export class HighwayEnvironment {
     const roadGeo = this.track(new THREE.PlaneGeometry(ROAD_WIDTH + 2.4, ROAD_LENGTH, 1, 140));
     roadGeo.rotateX(-Math.PI / 2);
     this.roadGeo = roadGeo;
-    this.roadBasePositions = new Float32Array(roadGeo.attributes.position.array);
+    this.roadCurveLut = buildCurveSliceLut(roadGeo, -ROAD_LENGTH / 2 + 44);
 
     this.roadMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -701,8 +843,8 @@ export class HighwayEnvironment {
     leftRailGeo.dispose();
     rightRailGeo.dispose();
 
-    this.concreteBasePositions = new Float32Array(mergedConcreteGeo.attributes.position.array);
-    this.railBasePositions = new Float32Array(mergedRailGeo.attributes.position.array);
+    this.concreteCurveLut = buildCurveSliceLut(mergedConcreteGeo, 0);
+    this.railCurveLut = buildCurveSliceLut(mergedRailGeo, 0);
 
     this.concreteMesh = new THREE.Mesh(mergedConcreteGeo, concreteMat);
     this.concreteMesh.receiveShadow = true;
@@ -714,7 +856,7 @@ export class HighwayEnvironment {
     // 3b. Instanced Galvanized I-Beam Guardrail Support Posts + Retro-Reflective Barrier Delineators
     const postGeo = this.track(new THREE.BoxGeometry(0.11, 0.86, 0.11));
     this.guardPostsInstanced = new THREE.InstancedMesh(postGeo, steelMat, GUARDPOST_ROWS * 2);
-    this.guardPostsInstanced.frustumCulled = false;
+    setDynamicInstanced(this.guardPostsInstanced);
     this.group.add(this.guardPostsInstanced);
 
     const delineatorGeo = this.track(new THREE.BoxGeometry(0.05, 0.16, 0.08));
@@ -727,7 +869,7 @@ export class HighwayEnvironment {
       }),
     );
     this.delineatorsInstanced = new THREE.InstancedMesh(delineatorGeo, delineatorMat, GUARDPOST_ROWS * 2);
-    this.delineatorsInstanced.frustumCulled = false;
+    setDynamicInstanced(this.delineatorsInstanced);
     const redDelin = new THREE.Color(0xff3838);
     const amberDelin = new THREE.Color(0xffb428);
     for (let i = 0; i < GUARDPOST_ROWS * 2; i++) {
@@ -751,7 +893,7 @@ export class HighwayEnvironment {
     );
     const totalStuds = STUD_ROWS * STUD_XS.length;
     this.studsInstanced = new THREE.InstancedMesh(studGeo, studMat, totalStuds);
-    this.studsInstanced.frustumCulled = false;
+    setDynamicInstanced(this.studsInstanced);
 
     const whiteCol = new THREE.Color(0xd8eeff);
     const amberCol = new THREE.Color(0xffad38);
@@ -790,6 +932,13 @@ export class HighwayEnvironment {
 
     // 9. Continuous Ribbed Tunnel Enclosure & Ceiling Jet Ventilation Fans
     this.buildContinuousTunnelEnclosure();
+
+    // Mark every per-frame scrolled InstancedMesh with DynamicDrawUsage for optimal WebGL VBO streaming
+    for (const child of this.group.children) {
+      if (child instanceof THREE.InstancedMesh) {
+        child.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      }
+    }
   }
 
   private track<T extends { dispose: () => void }>(item: T): T {
@@ -976,7 +1125,7 @@ export class HighwayEnvironment {
       this.lampCoolPoolInstanced,
     ];
     for (const im of allLampInstanced) {
-      im.frustumCulled = false;
+      setDynamicInstanced(im);
       this.group.add(im);
     }
 
@@ -1005,8 +1154,10 @@ export class HighwayEnvironment {
 
     for (let i = 0; i < LAMP_COUNT; i++) {
       const lamp = this.lamps[i];
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - lamp.z));
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - lamp.z, _curveScratch);
       const curveRotY = -curve.curvature * 0.015;
+      const cos0 = Math.cos(curveRotY);
+      const sin0 = Math.sin(curveRotY);
       const useWarm =
         mode === 'warm_sodium'
           ? true
@@ -1015,24 +1166,23 @@ export class HighwayEnvironment {
             : lamp.isWarm;
 
       for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
-        this._dummy.position.set(curve.lateralOffset, 0, lamp.z);
-        this._dummy.rotation.set(0, (sideIdx === 0 ? 0 : Math.PI) + curveRotY, 0);
-        this._dummy.scale.set(1, 1, 1);
-        this._dummy.updateMatrix();
+        // Adding Math.PI negates cos and sin cleanly (zero second trig call!)
+        const c = sideIdx === 0 ? cos0 : -cos0;
+        const s = sideIdx === 0 ? sin0 : -sin0;
 
-        this.lampSteelInstanced.setMatrixAt(allIdx, this._dummy.matrix);
-        this.lampHousingInstanced.setMatrixAt(allIdx, this._dummy.matrix);
+        writeYRotScaleMat(this.lampSteelInstanced, allIdx, curve.lateralOffset, 0, lamp.z, c, s);
+        writeYRotScaleMat(this.lampHousingInstanced, allIdx, curve.lateralOffset, 0, lamp.z, c, s);
         allIdx++;
 
         if (useWarm) {
-          this.lampWarmLensInstanced.setMatrixAt(warmIdx, this._dummy.matrix);
-          this.lampWarmConeInstanced.setMatrixAt(warmIdx, this._dummy.matrix);
-          this.lampWarmPoolInstanced.setMatrixAt(warmIdx, this._dummy.matrix);
+          writeYRotScaleMat(this.lampWarmLensInstanced, warmIdx, curve.lateralOffset, 0, lamp.z, c, s);
+          writeYRotScaleMat(this.lampWarmConeInstanced, warmIdx, curve.lateralOffset, 0, lamp.z, c, s);
+          writeYRotScaleMat(this.lampWarmPoolInstanced, warmIdx, curve.lateralOffset, 0, lamp.z, c, s);
           warmIdx++;
         } else {
-          this.lampCoolLensInstanced.setMatrixAt(coolIdx, this._dummy.matrix);
-          this.lampCoolConeInstanced.setMatrixAt(coolIdx, this._dummy.matrix);
-          this.lampCoolPoolInstanced.setMatrixAt(coolIdx, this._dummy.matrix);
+          writeYRotScaleMat(this.lampCoolLensInstanced, coolIdx, curve.lateralOffset, 0, lamp.z, c, s);
+          writeYRotScaleMat(this.lampCoolConeInstanced, coolIdx, curve.lateralOffset, 0, lamp.z, c, s);
+          writeYRotScaleMat(this.lampCoolPoolInstanced, coolIdx, curve.lateralOffset, 0, lamp.z, c, s);
           coolIdx++;
         }
       }
@@ -1047,12 +1197,16 @@ export class HighwayEnvironment {
 
     this.lampSteelInstanced.instanceMatrix.needsUpdate = true;
     this.lampHousingInstanced.instanceMatrix.needsUpdate = true;
-    this.lampWarmLensInstanced.instanceMatrix.needsUpdate = true;
-    this.lampCoolLensInstanced.instanceMatrix.needsUpdate = true;
-    this.lampWarmConeInstanced.instanceMatrix.needsUpdate = true;
-    this.lampCoolConeInstanced.instanceMatrix.needsUpdate = true;
-    this.lampWarmPoolInstanced.instanceMatrix.needsUpdate = true;
-    this.lampCoolPoolInstanced.instanceMatrix.needsUpdate = true;
+    if (warmIdx > 0) {
+      this.lampWarmLensInstanced.instanceMatrix.needsUpdate = true;
+      this.lampWarmConeInstanced.instanceMatrix.needsUpdate = true;
+      this.lampWarmPoolInstanced.instanceMatrix.needsUpdate = true;
+    }
+    if (coolIdx > 0) {
+      this.lampCoolLensInstanced.instanceMatrix.needsUpdate = true;
+      this.lampCoolConeInstanced.instanceMatrix.needsUpdate = true;
+      this.lampCoolPoolInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /**
@@ -1220,17 +1374,16 @@ export class HighwayEnvironment {
   private updateGantryInstances(): void {
     for (let i = 0; i < GANTRY_COUNT; i++) {
       const z = this.gantryZ[i];
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.position.set(curve.lateralOffset, 0, z);
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-      this._dummy.scale.set(1, 1, 1);
-      this._dummy.updateMatrix();
-      this.gantrySteelInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.gantryLedInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.gantryLaneLeftInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.gantryLaneRightInstanced.setMatrixAt(i, this._dummy.matrix);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      writeYRotScaleMat(this.gantrySteelInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantryLedInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantryLaneLeftInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.gantryLaneRightInstanced, i, curve.lateralOffset, 0, z, c, s);
       this.gantrySigns[i].position.set(curve.lateralOffset, 7.82, z + 0.50);
-      this.gantrySigns[i].rotation.y = -curve.curvature * 0.015;
+      this.gantrySigns[i].rotation.y = rotY;
     }
     this.gantrySteelInstanced.instanceMatrix.needsUpdate = true;
     this.gantryLedInstanced.instanceMatrix.needsUpdate = true;
@@ -1391,14 +1544,13 @@ export class HighwayEnvironment {
   private updateOverpassInstances(): void {
     for (let i = 0; i < OVERPASS_COUNT; i++) {
       const z = this.overpassZ[i];
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.position.set(curve.lateralOffset, 0, z);
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-      this._dummy.scale.set(1, 1, 1);
-      this._dummy.updateMatrix();
-      this.overpassConcreteInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.overpassSteelInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.overpassLightInstanced.setMatrixAt(i, this._dummy.matrix);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      writeYRotScaleMat(this.overpassConcreteInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.overpassSteelInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.overpassLightInstanced, i, curve.lateralOffset, 0, z, c, s);
     }
     this.overpassConcreteInstanced.instanceMatrix.needsUpdate = true;
     this.overpassSteelInstanced.instanceMatrix.needsUpdate = true;
@@ -1409,22 +1561,26 @@ export class HighwayEnvironment {
     const wallXOffset = ROAD_HALF_WIDTH + 0.84;
     const coverage = this.activeStyle.acousticWallCoverage;
     let activeIdx = 0;
-    for (let i = 0; i < this.acousticMeta.length; i++) {
-      const m = this.acousticMeta[i];
-      if (m.clusterNorm > coverage) continue;
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - m.z));
-      this._dummy.position.set(curve.lateralOffset + m.side * wallXOffset, 1.04, m.z);
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-      this._dummy.scale.set(1, 1, 1);
-      this._dummy.updateMatrix();
-      this.acousticFrameInstanced.setMatrixAt(activeIdx, this._dummy.matrix);
-      this.acousticGlassInstanced.setMatrixAt(activeIdx, this._dummy.matrix);
-      activeIdx++;
+    if (coverage > 0) {
+      for (let i = 0; i < this.acousticMeta.length; i++) {
+        const m = this.acousticMeta[i];
+        if (m.clusterNorm > coverage) continue;
+        const curve = sampleHighwayCurvature(this.currentDistanceMeters - m.z, _curveScratch);
+        const rotY = -curve.curvature * 0.015;
+        const c = Math.cos(rotY);
+        const s = Math.sin(rotY);
+        const x = curve.lateralOffset + m.side * wallXOffset;
+        writeYRotScaleMat(this.acousticFrameInstanced, activeIdx, x, 1.04, m.z, c, s);
+        writeYRotScaleMat(this.acousticGlassInstanced, activeIdx, x, 1.04, m.z, c, s);
+        activeIdx++;
+      }
     }
     this.acousticFrameInstanced.count = activeIdx;
     this.acousticGlassInstanced.count = activeIdx;
-    this.acousticFrameInstanced.instanceMatrix.needsUpdate = true;
-    this.acousticGlassInstanced.instanceMatrix.needsUpdate = true;
+    if (activeIdx > 0) {
+      this.acousticFrameInstanced.instanceMatrix.needsUpdate = true;
+      this.acousticGlassInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateSignPostInstances(): void {
@@ -1432,14 +1588,14 @@ export class HighwayEnvironment {
     for (let i = 0; i < SIGN_POST_COUNT; i++) {
       const z = this.signZ[i];
       const side = i % 2 === 0 ? -1 : 1;
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.position.set(curve.lateralOffset + side * signXOffset, 0.22, z);
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-      this._dummy.scale.set(1, 1, 1);
-      this._dummy.updateMatrix();
-      this.signPostInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.signBoardInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.signSosInstanced.setMatrixAt(i, this._dummy.matrix);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      const x = curve.lateralOffset + side * signXOffset;
+      writeYRotScaleMat(this.signPostInstanced, i, x, 0.22, z, c, s);
+      writeYRotScaleMat(this.signBoardInstanced, i, x, 0.22, z, c, s);
+      writeYRotScaleMat(this.signSosInstanced, i, x, 0.22, z, c, s);
     }
     this.signPostInstanced.instanceMatrix.needsUpdate = true;
     this.signBoardInstanced.instanceMatrix.needsUpdate = true;
@@ -1449,19 +1605,14 @@ export class HighwayEnvironment {
   private updatePierInstances(): void {
     const pierX = ROAD_HALF_WIDTH + 0.85;
     let idx = 0;
-    this._dummy.scale.set(1, 1, 1);
     for (let r = 0; r < PIER_ROWS; r++) {
       const z = 32 - r * PIER_SPACING + this.pierScroll;
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-
-      this._dummy.position.set(-pierX + curve.lateralOffset, -1.0, z);
-      this._dummy.updateMatrix();
-      this.viaductPiersInstanced.setMatrixAt(idx++, this._dummy.matrix);
-
-      this._dummy.position.set(pierX + curve.lateralOffset, -1.0, z);
-      this._dummy.updateMatrix();
-      this.viaductPiersInstanced.setMatrixAt(idx++, this._dummy.matrix);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      writeYRotScaleMat(this.viaductPiersInstanced, idx++, -pierX + curve.lateralOffset, -1.0, z, c, s);
+      writeYRotScaleMat(this.viaductPiersInstanced, idx++, pierX + curve.lateralOffset, -1.0, z, c, s);
     }
     this.viaductPiersInstanced.instanceMatrix.needsUpdate = true;
   }
@@ -1629,14 +1780,13 @@ export class HighwayEnvironment {
   private updateBridgeSpanInstances(): void {
     for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
       const z = this.bridgeSpanZ[i];
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.position.set(curve.lateralOffset, 0, z);
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-      this._dummy.scale.set(1, 1, 1);
-      this._dummy.updateMatrix();
-      this.bridgeTowerInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.bridgeCableInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.bridgeLightInstanced.setMatrixAt(i, this._dummy.matrix);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      writeYRotScaleMat(this.bridgeTowerInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.bridgeCableInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.bridgeLightInstanced, i, curve.lateralOffset, 0, z, c, s);
     }
     this.bridgeTowerInstanced.instanceMatrix.needsUpdate = true;
     this.bridgeCableInstanced.instanceMatrix.needsUpdate = true;
@@ -1646,13 +1796,12 @@ export class HighwayEnvironment {
   private updateSkyArchInstances(): void {
     for (let i = 0; i < SKY_ARCH_COUNT; i++) {
       const z = this.skyArchZ[i];
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.position.set(curve.lateralOffset, 0, z);
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-      this._dummy.scale.set(1, 1, 1);
-      this._dummy.updateMatrix();
-      this.skyArchFrameInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.skyArchGlowInstanced.setMatrixAt(i, this._dummy.matrix);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      writeYRotScaleMat(this.skyArchFrameInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.skyArchGlowInstanced, i, curve.lateralOffset, 0, z, c, s);
     }
     this.skyArchFrameInstanced.instanceMatrix.needsUpdate = true;
     this.skyArchGlowInstanced.instanceMatrix.needsUpdate = true;
@@ -2108,14 +2257,9 @@ export class HighwayEnvironment {
       }),
     );
     this.coinMeshInstanced = new THREE.InstancedMesh(coinGeo, coinMat, 72);
-    this.coinMeshInstanced.frustumCulled = false;
-    for (let i = 0; i < 72; i++) {
-      this._dummy.position.set(0, -100, 0);
-      this._dummy.scale.set(0.001, 0.001, 0.001);
-      this._dummy.updateMatrix();
-      this.coinMeshInstanced.setMatrixAt(i, this._dummy.matrix);
-    }
-    this.coinMeshInstanced.instanceMatrix.needsUpdate = true;
+    setDynamicInstanced(this.coinMeshInstanced);
+    this.coinMeshInstanced.count = 0;
+    this.coinMeshInstanced.visible = false;
     this.group.add(this.coinMeshInstanced);
   }
 
@@ -2171,7 +2315,7 @@ export class HighwayEnvironment {
     this.tunnelWallMat = tunnelMat;
 
     this.tunnelShellMesh = new THREE.Mesh(mergedTunnelGeo, tunnelMat);
-    this.tunnelShellBasePositions = new Float32Array(mergedTunnelGeo.attributes.position.array);
+    this.tunnelCurveLut = buildCurveSliceLut(mergedTunnelGeo, 0);
     this.tunnelShellMesh.visible = false;
     this.group.add(this.tunnelShellMesh);
 
@@ -2258,6 +2402,9 @@ export class HighwayEnvironment {
   public applyProceduralMap(map: ProceduralMapBlueprint): void {
     this.activeMap = map;
     this.lastGantrySignKey = '';
+    this.lastGantryCheckBucket = -1;
+    this.lastGantrySeedKey = -1;
+    this.lastMaterialStyle = null;
 
     // 1. Rebuild 360-degree distant horizon ridge with this map's unique mountain/skyline seed
     const oldHorizonGeo = this.horizonMesh.geometry;
@@ -2404,10 +2551,17 @@ export class HighwayEnvironment {
    * procedural highway zone changes so highway signage always fits the exact route.
    */
   private syncGantrySignForDistance(distanceMeters: number): void {
+    const seedKey = this.activeMap ? this.activeMap.seed : 0;
+    const distBucket = Math.floor(distanceMeters / 25);
+    if (distBucket === this.lastGantryCheckBucket && seedKey === this.lastGantrySeedKey) {
+      return;
+    }
+    this.lastGantryCheckBucket = distBucket;
+    this.lastGantrySeedKey = seedKey;
+
     const procZone = getProceduralZoneAtDistance(distanceMeters);
     const zone = procZone ?? getZoneAtDistance(distanceMeters);
     const next = getNextZoneAfterDistance(distanceMeters);
-    const seedKey = this.activeMap ? this.activeMap.seed : 0;
     const roundedKm = (Math.round(next.distanceRemainingKm * 2) / 2).toFixed(1);
     const key = `${seedKey}|${zone.name}|${next.zone.name}|${roundedKm}`;
     if (key === this.lastGantrySignKey) return;
@@ -2432,23 +2586,24 @@ export class HighwayEnvironment {
   }
 
   public updateCoins(coins: CoinEntity[], elapsedTime: number): void {
-    const count = Math.min(coins.length, 72);
-    for (let i = 0; i < 72; i++) {
-      if (i < count && !coins[i].collected) {
-        const c = coins[i];
-        const bob = Math.sin(elapsedTime * 6.0 + c.id * 1.5) * 0.08;
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - c.z));
-        this._dummy.position.set(c.x + curve.lateralOffset, 0.55 + bob, c.z);
-        this._dummy.rotation.set(0, elapsedTime * 4.2 + c.id * 0.8, 0.12);
-        this._dummy.scale.set(1, 1, 1);
-      } else {
-        this._dummy.position.set(0, -100, 0);
-        this._dummy.scale.set(0.001, 0.001, 0.001);
-      }
+    const len = Math.min(coins.length, 72);
+    let activeCount = 0;
+    for (let i = 0; i < len; i++) {
+      const c = coins[i];
+      if (c.collected) continue;
+      const bob = Math.sin(elapsedTime * 6.0 + c.id * 1.5) * 0.08;
+      const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - c.z);
+      this._dummy.position.set(c.x + latOffset, 0.55 + bob, c.z);
+      this._dummy.rotation.set(0, elapsedTime * 4.2 + c.id * 0.8, 0.12);
+      this._dummy.scale.set(1, 1, 1);
       this._dummy.updateMatrix();
-      this.coinMeshInstanced.setMatrixAt(i, this._dummy.matrix);
+      this.coinMeshInstanced.setMatrixAt(activeCount++, this._dummy.matrix);
     }
-    this.coinMeshInstanced.instanceMatrix.needsUpdate = true;
+    this.coinMeshInstanced.count = activeCount;
+    this.coinMeshInstanced.visible = activeCount > 0;
+    if (activeCount > 0) {
+      this.coinMeshInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private updateSkylineInstances(elapsedTime: number): void {
@@ -2461,13 +2616,12 @@ export class HighwayEnvironment {
       for (let i = 0; i < this.treeMeta.length; i++) {
         const t = this.treeMeta[i];
         if (t.slotNorm > style.treeDensity) continue;
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - t.z));
-        this._dummy.position.set(t.x + curve.lateralOffset, -5.2, t.z);
-        this._dummy.rotation.set(0, t.rotY, 0);
-        this._dummy.scale.set(t.scale, t.scale, t.scale);
-        this._dummy.updateMatrix();
-        this.treeTrunksInstanced.setMatrixAt(treeCount, this._dummy.matrix);
-        this.treeFoliageInstanced.setMatrixAt(treeCount, this._dummy.matrix);
+        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - t.z);
+        const c = Math.cos(t.rotY);
+        const s = Math.sin(t.rotY);
+        const x = t.x + latOffset;
+        writeYRotScaleMat(this.treeTrunksInstanced, treeCount, x, -5.2, t.z, c, s, t.scale, t.scale, t.scale);
+        writeYRotScaleMat(this.treeFoliageInstanced, treeCount, x, -5.2, t.z, c, s, t.scale, t.scale, t.scale);
         treeCount++;
       }
     }
@@ -2489,13 +2643,15 @@ export class HighwayEnvironment {
       for (let i = 0; i < this.midriseMeta.length; i++) {
         const mb = this.midriseMeta[i];
         if (mb.slotNorm > style.midriseDensity) continue;
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - mb.z));
-        this._dummy.position.set(mb.x + curve.lateralOffset, -5.4, mb.z);
-        this._dummy.rotation.set(0, mb.rotY, 0);
-        this._dummy.scale.set(mb.width * wMul, mb.height * hMul, mb.depth * dMul);
-        this._dummy.updateMatrix();
-        this.midriseFacadesInstanced.setMatrixAt(midCount, this._dummy.matrix);
-        this.midriseRoofsInstanced.setMatrixAt(midCount, this._dummy.matrix);
+        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - mb.z);
+        const c = Math.cos(mb.rotY);
+        const s = Math.sin(mb.rotY);
+        const x = mb.x + latOffset;
+        const sx = mb.width * wMul;
+        const sy = mb.height * hMul;
+        const sz = mb.depth * dMul;
+        writeYRotScaleMat(this.midriseFacadesInstanced, midCount, x, -5.4, mb.z, c, s, sx, sy, sz);
+        writeYRotScaleMat(this.midriseRoofsInstanced, midCount, x, -5.4, mb.z, c, s, sx, sy, sz);
         midCount++;
       }
     }
@@ -2513,7 +2669,10 @@ export class HighwayEnvironment {
     let ribbedCount = 0;
     let beaconCount = 0;
     let bbCount = 0;
-    const bbQuadCounts = [0, 0, 0, 0];
+    let bbQ0 = 0;
+    let bbQ1 = 0;
+    let bbQ2 = 0;
+    let bbQ3 = 0;
 
     const hasAsymmetry = Math.abs(style.sideAsymmetry) > 0.05;
     const preferredCoastSide: -1 | 1 = style.sideAsymmetry >= 0 ? 1 : -1;
@@ -2529,15 +2688,10 @@ export class HighwayEnvironment {
           if (m.slotNorm > style.skyscraperDensity * oppositeKeepFactor) continue;
         }
 
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - m.z));
-        const bldgX = m.x + m.side * style.skylineLateralPush + curve.lateralOffset;
+        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - m.z);
+        const bldgX = m.x + m.side * style.skylineLateralPush + latOffset;
         const scaledHeight = m.height * style.skylineHeightScale;
         const baseY = style.skylineElevationY;
-
-        this._dummy.position.set(bldgX, baseY, m.z);
-        this._dummy.rotation.set(0, 0, 0);
-        this._dummy.scale.set(m.width, scaledHeight, m.depth);
-        this._dummy.updateMatrix();
 
         // Enforce glassTowerRatio strictly (e.g. 0 glass towers in industrial refinery ports)
         let useGlass = false;
@@ -2550,22 +2704,18 @@ export class HighwayEnvironment {
         }
 
         if (useGlass && glassCount < SKYLINE_COUNT) {
-          this.glassTowersInstanced.setMatrixAt(glassCount, this._dummy.matrix);
-          this.glassTowerDetailsInstanced.setMatrixAt(glassCount, this._dummy.matrix);
+          writeNoRotScaleMat(this.glassTowersInstanced, glassCount, bldgX, baseY, m.z, m.width, scaledHeight, m.depth);
+          writeNoRotScaleMat(this.glassTowerDetailsInstanced, glassCount, bldgX, baseY, m.z, m.width, scaledHeight, m.depth);
           glassCount++;
         } else if (ribbedCount < SKYLINE_COUNT) {
-          this.ribbedTowersInstanced.setMatrixAt(ribbedCount, this._dummy.matrix);
-          this.ribbedTowerDetailsInstanced.setMatrixAt(ribbedCount, this._dummy.matrix);
+          writeNoRotScaleMat(this.ribbedTowersInstanced, ribbedCount, bldgX, baseY, m.z, m.width, scaledHeight, m.depth);
+          writeNoRotScaleMat(this.ribbedTowerDetailsInstanced, ribbedCount, bldgX, baseY, m.z, m.width, scaledHeight, m.depth);
           ribbedCount++;
         }
 
         if (m.hasBeacon && beaconCount < SKYLINE_COUNT) {
           const beaconY = (useGlass ? scaledHeight * 1.22 : scaledHeight * 1.05) + baseY;
-          this._dummy.position.set(bldgX, beaconY, m.z);
-          this._dummy.rotation.set(0, 0, 0);
-          this._dummy.scale.set(1, 1, 1);
-          this._dummy.updateMatrix();
-          this.skylineBeacons.setMatrixAt(beaconCount, this._dummy.matrix);
+          writeNoRotScaleMat(this.skylineBeacons, beaconCount, bldgX, beaconY, m.z, 1, 1, 1);
 
           const s = 0.5 + 0.5 * Math.sin(elapsedTime * 2.4 + m.beaconPhase);
           const pulse = 0.25 + 0.75 * s * s * s;
@@ -2581,17 +2731,17 @@ export class HighwayEnvironment {
           bbCount < SKYLINE_COUNT
         ) {
           const bbY = m.bbY * style.skylineHeightScale + (baseY + 6.0);
-          this._dummy.position.set(bldgX + m.bbX, bbY, m.z);
-          this._dummy.rotation.set(0, m.side === -1 ? 0 : Math.PI, 0);
-          this._dummy.scale.set(1.0, m.bbH, m.bbW);
-          this._dummy.updateMatrix();
-          this.billboardFramesInstanced.setMatrixAt(bbCount, this._dummy.matrix);
+          const bbCos = m.side === -1 ? 1 : -1;
+          writeYRotScaleMat(this.billboardFramesInstanced, bbCount, bldgX + m.bbX, bbY, m.z, bbCos, 0, 1.0, m.bbH, m.bbW);
           bbCount++;
-          const q = m.bbQuad % 4;
-          const qIdx = bbQuadCounts[q];
+          const q = m.bbQuad & 3;
+          const qIdx = q === 0 ? bbQ0 : q === 1 ? bbQ1 : q === 2 ? bbQ2 : bbQ3;
           if (qIdx < SKYLINE_COUNT) {
-            this.billboardFaceMeshes[q].setMatrixAt(qIdx, this._dummy.matrix);
-            bbQuadCounts[q] = qIdx + 1;
+            writeYRotScaleMat(this.billboardFaceMeshes[q], qIdx, bldgX + m.bbX, bbY, m.z, bbCos, 0, 1.0, m.bbH, m.bbW);
+            if (q === 0) bbQ0++;
+            else if (q === 1) bbQ1++;
+            else if (q === 2) bbQ2++;
+            else bbQ3++;
           }
         }
       }
@@ -2622,9 +2772,10 @@ export class HighwayEnvironment {
     }
     for (let q = 0; q < this.billboardFaceMeshes.length; q++) {
       const fm = this.billboardFaceMeshes[q];
-      fm.count = bbQuadCounts[q];
-      fm.visible = bbQuadCounts[q] > 0;
-      if (bbQuadCounts[q] > 0) {
+      const qCount = q === 0 ? bbQ0 : q === 1 ? bbQ1 : q === 2 ? bbQ2 : bbQ3;
+      fm.count = qCount;
+      fm.visible = qCount > 0;
+      if (qCount > 0) {
         fm.instanceMatrix.needsUpdate = true;
       }
     }
@@ -2646,13 +2797,21 @@ export class HighwayEnvironment {
         const c = this.craneMeta[i];
         if (c.slotNorm > style.craneDensity) continue;
         if (isBridgeCoast && hasAsymmetry && c.side !== preferredCoastSide) continue;
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - c.z));
+        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - c.z);
         const lateralPush = isBridgeCoast ? c.side * (style.skylineLateralPush * 0.72) : 0;
-        this._dummy.position.set(c.x + lateralPush + curve.lateralOffset, -5.4, c.z);
-        this._dummy.rotation.set(0, (c.side === -1 ? Math.PI : 0) + c.yawOffset, 0);
-        this._dummy.scale.set(c.scale, c.scale, c.scale);
-        this._dummy.updateMatrix();
-        this.cranesInstanced.setMatrixAt(craneCount, this._dummy.matrix);
+        const rotY = (c.side === -1 ? Math.PI : 0) + c.yawOffset;
+        writeYRotScaleMat(
+          this.cranesInstanced,
+          craneCount,
+          c.x + lateralPush + latOffset,
+          -5.4,
+          c.z,
+          Math.cos(rotY),
+          Math.sin(rotY),
+          c.scale,
+          c.scale,
+          c.scale,
+        );
         craneCount++;
       }
     }
@@ -2668,14 +2827,13 @@ export class HighwayEnvironment {
       for (let i = 0; i < this.siloMeta.length; i++) {
         const s = this.siloMeta[i];
         if (s.slotNorm > style.siloDensity) continue;
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - s.z));
-        this._dummy.position.set(s.x + curve.lateralOffset, -5.4, s.z);
-        this._dummy.rotation.set(0, s.rotY, 0);
-        this._dummy.scale.set(s.scale, s.scale, s.scale);
-        this._dummy.updateMatrix();
-        this.siloTankInstanced.setMatrixAt(siloCount, this._dummy.matrix);
-        this.siloStackInstanced.setMatrixAt(siloCount, this._dummy.matrix);
-        this.siloBeaconInstanced.setMatrixAt(siloCount, this._dummy.matrix);
+        const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - s.z);
+        const cosY = Math.cos(s.rotY);
+        const sinY = Math.sin(s.rotY);
+        const x = s.x + latOffset;
+        writeYRotScaleMat(this.siloTankInstanced, siloCount, x, -5.4, s.z, cosY, sinY, s.scale, s.scale, s.scale);
+        writeYRotScaleMat(this.siloStackInstanced, siloCount, x, -5.4, s.z, cosY, sinY, s.scale, s.scale, s.scale);
+        writeYRotScaleMat(this.siloBeaconInstanced, siloCount, x, -5.4, s.z, cosY, sinY, s.scale, s.scale, s.scale);
 
         const flare = 0.55 + 0.45 * Math.sin(elapsedTime * 5.2 + s.beaconPhase);
         _tempColor.setRGB(1.8 * flare, 0.56 * flare, 0.12 * flare);
@@ -2700,46 +2858,41 @@ export class HighwayEnvironment {
   }
 
   private updateGuardPostInstances(): void {
-    this._dummy.scale.set(1, 1, 1);
     const xPos = ROAD_HALF_WIDTH + 0.16;
+    const delinX = ROAD_HALF_WIDTH + 0.04;
     let idx = 0;
     for (let r = 0; r < GUARDPOST_ROWS; r++) {
       const z = 36 - r * GUARDPOST_SPACING + this.postScroll;
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      const lat = curve.lateralOffset;
 
       // Left post + amber delineator reflector
-      this._dummy.position.set(-xPos + curve.lateralOffset, 0.42, z);
-      this._dummy.updateMatrix();
-      this.guardPostsInstanced.setMatrixAt(idx, this._dummy.matrix);
-      this._dummy.position.set(-(ROAD_HALF_WIDTH + 0.04) + curve.lateralOffset, 0.88, z);
-      this._dummy.updateMatrix();
-      this.delineatorsInstanced.setMatrixAt(idx++, this._dummy.matrix);
+      writeYRotScaleMat(this.guardPostsInstanced, idx, -xPos + lat, 0.42, z, c, s);
+      writeYRotScaleMat(this.delineatorsInstanced, idx++, -delinX + lat, 0.88, z, c, s);
 
       // Right post + red delineator reflector
-      this._dummy.position.set(xPos + curve.lateralOffset, 0.42, z);
-      this._dummy.updateMatrix();
-      this.guardPostsInstanced.setMatrixAt(idx, this._dummy.matrix);
-      this._dummy.position.set(ROAD_HALF_WIDTH + 0.04 + curve.lateralOffset, 0.88, z);
-      this._dummy.updateMatrix();
-      this.delineatorsInstanced.setMatrixAt(idx++, this._dummy.matrix);
+      writeYRotScaleMat(this.guardPostsInstanced, idx, xPos + lat, 0.42, z, c, s);
+      writeYRotScaleMat(this.delineatorsInstanced, idx++, delinX + lat, 0.88, z, c, s);
     }
     this.guardPostsInstanced.instanceMatrix.needsUpdate = true;
     this.delineatorsInstanced.instanceMatrix.needsUpdate = true;
   }
 
   private updateStudInstances(): void {
-    this._dummy.scale.set(1, 1, 1);
     let idx = 0;
     for (let r = 0; r < STUD_ROWS; r++) {
       const z = 32 - r * STUD_SPACING + this.studScroll;
-      const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-      this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
+      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const rotY = -curve.curvature * 0.015;
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      const lat = curve.lateralOffset;
 
-      for (let c = 0; c < STUD_XS.length; c++) {
-        this._dummy.position.set(STUD_XS[c] + curve.lateralOffset, 0.016, z);
-        this._dummy.updateMatrix();
-        this.studsInstanced.setMatrixAt(idx++, this._dummy.matrix);
+      for (let col = 0; col < STUD_XS.length; col++) {
+        writeYRotScaleMat(this.studsInstanced, idx++, STUD_XS[col] + lat, 0.016, z, c, s);
       }
     }
     this.studsInstanced.instanceMatrix.needsUpdate = true;
@@ -2776,13 +2929,13 @@ export class HighwayEnvironment {
     this.roadMat.needsUpdate = true;
 
     // Tint center cat's-eye road studs amber in two-way mode so the dividing line pops at 300+ km/h
-    const whiteCol = new THREE.Color(0xd8eeff);
-    const amberCol = new THREE.Color(0xffad38);
+    _tempColor.setHex(0xd8eeff);
+    _tempColor2.setHex(0xffad38);
     let sIdx = 0;
     for (let r = 0; r < STUD_ROWS; r++) {
       for (let col = 0; col < STUD_XS.length; col++) {
         const isAmber = col === 0 || col === 4 || (mode === 'two_way' && col === 2);
-        this.studsInstanced.setColorAt(sIdx++, isAmber ? amberCol : whiteCol);
+        this.studsInstanced.setColorAt(sIdx++, isAmber ? _tempColor2 : _tempColor);
       }
     }
     if (this.studsInstanced.instanceColor) {
@@ -2851,50 +3004,12 @@ export class HighwayEnvironment {
     this.textures.cityGroundRoughness.offset.y = -this.cityGroundScroll;
 
     // 1b. Deform road asphalt, NJ concrete barriers, and W-beam guardrails along highway curve
-    const roadPos = this.roadGeo.attributes.position;
-    const roadArr = roadPos.array as Float32Array;
-    const roadBase = this.roadBasePositions;
-    const roadDeckZ = -ROAD_LENGTH / 2 + 44;
-    const roadVertexCount = roadPos.count;
-
-    for (let v = 0; v < roadVertexCount; v++) {
-      const idx = v * 3;
-      const worldZ = roadDeckZ + roadBase[idx + 2];
-      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - worldZ));
-      roadArr[idx] = roadBase[idx] + c.lateralOffset;
-    }
-    roadPos.needsUpdate = true;
-
-    const concPos = this.concreteMesh.geometry.attributes.position;
-    const concArr = concPos.array as Float32Array;
-    const concBase = this.concreteBasePositions;
-    for (let v = 0; v < concPos.count; v++) {
-      const idx = v * 3;
-      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - concBase[idx + 2]));
-      concArr[idx] = concBase[idx] + c.lateralOffset;
-    }
-    concPos.needsUpdate = true;
-
-    const railPos = this.railMesh.geometry.attributes.position;
-    const railArr = railPos.array as Float32Array;
-    const railBase = this.railBasePositions;
-    for (let v = 0; v < railPos.count; v++) {
-      const idx = v * 3;
-      const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - railBase[idx + 2]));
-      railArr[idx] = railBase[idx] + c.lateralOffset;
-    }
-    railPos.needsUpdate = true;
-
+    // Uses precomputed Z-slice LUTs (~141 scalar samples/mesh instead of ~28,842 per-vertex calls; 0 GC!)
+    applyCurveSliceLut(this.roadGeo, this.roadCurveLut, this.currentDistanceMeters);
+    applyCurveSliceLut(this.concreteMesh.geometry, this.concreteCurveLut, this.currentDistanceMeters);
+    applyCurveSliceLut(this.railMesh.geometry, this.railCurveLut, this.currentDistanceMeters);
     if (this.inTunnel) {
-      const tunPos = this.tunnelShellMesh.geometry.attributes.position;
-      const tunArr = tunPos.array as Float32Array;
-      const tunBase = this.tunnelShellBasePositions;
-      for (let v = 0; v < tunPos.count; v++) {
-        const idx = v * 3;
-        const c = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - tunBase[idx + 2]));
-        tunArr[idx] = tunBase[idx] + c.lateralOffset;
-      }
-      tunPos.needsUpdate = true;
+      applyCurveSliceLut(this.tunnelShellMesh.geometry, this.tunnelCurveLut, this.currentDistanceMeters);
     }
 
     // 2. Scroll cat's-eye studs, guardrail posts, barrier delineators & viaduct piers
@@ -2905,7 +3020,9 @@ export class HighwayEnvironment {
     this.updateGuardPostInstances();
 
     this.pierScroll = (this.pierScroll + dz) % PIER_SPACING;
-    this.updatePierInstances();
+    if (!this.inTunnel && style.groundMode !== 'abyss') {
+      this.updatePierInstances();
+    }
 
     // 3. Recycle curved cantilevered streetlamps & 2 pooled dynamic overhead PointLights
     const lampSpan = LAMP_COUNT * LAMP_SPACING;
@@ -2916,19 +3033,9 @@ export class HighwayEnvironment {
         lamp.z -= lampSpan;
       }
     }
-    // Style cool lamp channel for cyan orbital skyways vs crisp daylight-white LEDs
-    if (style.lampColorMode === 'cyan_orbital') {
-      this.coolLensMat.color.setHex(0xd8f6ff);
-      this.coolLensMat.emissive.setHex(0x38bdf8);
-      this.coolConeMat.uniforms.uColor.value.setHex(0x28b8ff);
-      this.coolRoadPoolMat.color.setHex(0x28b8ff);
-    } else {
-      this.coolLensMat.color.setHex(0xf2f8ff);
-      this.coolLensMat.emissive.setHex(0xbce0ff);
-      this.coolConeMat.uniforms.uColor.value.setHex(0x96ceff);
-      this.coolRoadPoolMat.color.setHex(0x96ceff);
+    if (!this.inTunnel) {
+      this.updateLampInstances();
     }
-    this.updateLampInstances();
 
     const lightSpan = 60;
     for (let k = 0; k < 2; k++) {
@@ -2939,8 +3046,8 @@ export class HighwayEnvironment {
       const normZ = (lz + 46) / lightSpan;
       const fade = Math.max(0, Math.sin(Math.max(0, Math.min(1, normZ)) * Math.PI));
       const pl = this.overheadLampLights[k];
-      const lightCurve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - lz));
-      pl.position.set(lightCurve.lateralOffset, this.inTunnel ? 7.8 : 9.4, lz);
+      const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - lz);
+      pl.position.set(latOffset, this.inTunnel ? 7.8 : 9.4, lz);
       if (this.inTunnel) {
         pl.color.setHex(style.tunnelLightHex);
         pl.intensity = 34.0 * fade;
@@ -2966,7 +3073,9 @@ export class HighwayEnvironment {
       if (z > 28) z -= gantrySpan;
       this.gantryZ[i] = z;
     }
-    this.updateGantryInstances();
+    if (!this.inTunnel) {
+      this.updateGantryInstances();
+    }
 
     const overpassSpan = OVERPASS_COUNT * OVERPASS_SPACING;
     for (let i = 0; i < OVERPASS_COUNT; i++) {
@@ -2974,7 +3083,9 @@ export class HighwayEnvironment {
       if (z > 36) z -= overpassSpan;
       this.overpassZ[i] = z;
     }
-    this.updateOverpassInstances();
+    if (!this.inTunnel && style.overpassEnabled) {
+      this.updateOverpassInstances();
+    }
 
     const acousticSpan = this.acousticWrapSpan;
     for (let i = 0; i < this.acousticMeta.length; i++) {
@@ -2982,7 +3093,9 @@ export class HighwayEnvironment {
       if (z > 34) z -= acousticSpan;
       this.acousticMeta[i].z = z;
     }
-    this.updateAcousticInstances();
+    if (!this.inTunnel) {
+      this.updateAcousticInstances();
+    }
 
     const signSpan = SIGN_POST_COUNT * 31;
     for (let i = 0; i < SIGN_POST_COUNT; i++) {
@@ -2990,7 +3103,9 @@ export class HighwayEnvironment {
       if (z > 30) z -= signSpan;
       this.signZ[i] = z;
     }
-    this.updateSignPostInstances();
+    if (!this.inTunnel) {
+      this.updateSignPostInstances();
+    }
 
     // Location-exclusive landmark 1: Suspension Bridge Pylon Spans & Catenary Cables
     const bridgeSpanTotal = BRIDGE_SPAN_COUNT * BRIDGE_SPAN_SPACING;
@@ -3049,13 +3164,12 @@ export class HighwayEnvironment {
         if (z > 24) z -= lightSpanTotal;
         this.tunnelLightZ[i] = z;
 
-        const curve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - z));
-        this._dummy.position.set(curve.lateralOffset, 0, z);
-        this._dummy.rotation.set(0, -curve.curvature * 0.015, 0);
-        this._dummy.scale.set(1, 1, 1);
-        this._dummy.updateMatrix();
-        this.tunnelLightInstanced.setMatrixAt(i, this._dummy.matrix);
-        this.tunnelRibInstanced.setMatrixAt(i, this._dummy.matrix);
+        const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+        const rotY = -curve.curvature * 0.015;
+        const c = Math.cos(rotY);
+        const s = Math.sin(rotY);
+        writeYRotScaleMat(this.tunnelLightInstanced, i, curve.lateralOffset, 0, z, c, s);
+        writeYRotScaleMat(this.tunnelRibInstanced, i, curve.lateralOffset, 0, z, c, s);
       }
       this.tunnelLightInstanced.instanceMatrix.needsUpdate = true;
       this.tunnelRibInstanced.instanceMatrix.needsUpdate = true;
@@ -3106,71 +3220,94 @@ export class HighwayEnvironment {
     this.skyArchFrameInstanced.visible = showSkyArches;
     this.skyArchGlowInstanced.visible = showSkyArches;
 
-    // Tint suspension bridge & orbital skyway materials to match this procedural district's colorway
-    this.bridgeTowerMat.color.setHex(style.bridgePaintHex);
-    this.bridgeTowerMat.emissive.setHex(style.bridgePaintHex);
-    this.bridgeCableMat.color.setHex(style.bridgeCableHex);
-    this.bridgeSpanLightMat.color.setHex(style.accentHex);
-    this.bridgeSpanLightMat.emissive.setHex(style.accentHex);
-    this.distantBridgeMeshMat.color.setHex(style.bridgePaintHex);
-    this.distantBridgeCableMat.color.setHex(style.bridgeCableHex);
-    this.skyArchGlowMat.color.setHex(style.skyArchGlowHex);
-    this.skyArchGlowMat.emissive.setHex(style.skyArchGlowHex);
+    // Apply biome/district material palette only when biome, style, or sunset state changes
+    if (
+      this.lastMaterialBiome !== biome ||
+      this.lastMaterialStyle !== style ||
+      this.lastMaterialSunset !== this.sunsetVal
+    ) {
+      this.lastMaterialBiome = biome;
+      this.lastMaterialStyle = style;
+      this.lastMaterialSunset = this.sunsetVal;
 
-    // Location-authentic ground deck (Bay ocean mirror vs elevated skyline abyss vs port yard vs city streets)
-    if (style.groundMode === 'ocean') {
-      this.groundMesh.position.y = -5.4;
-      this.groundMat.color.setHex(0x081a2e);
-      this.groundMat.roughness = 0.14;
-      this.groundMat.metalness = 0.62;
-      this.groundMat.emissiveIntensity = 0.06;
-    } else if (style.groundMode === 'abyss') {
-      this.groundMesh.position.y = -34.0;
-      this.groundMat.color.setHex(0x16243d);
-      this.groundMat.roughness = 0.56;
-      this.groundMat.metalness = 0.24;
-      this.groundMat.emissiveIntensity = Math.max(0.18, 0.54 - this.sunsetVal * 0.18);
-    } else if (style.groundMode === 'industrial') {
-      this.groundMesh.position.y = -5.4;
-      this.groundMat.color.setHex(0x3a3e48);
-      this.groundMat.roughness = 0.62;
-      this.groundMat.metalness = 0.24;
-      this.groundMat.emissiveIntensity = 0.18;
-    } else {
-      this.groundMesh.position.y = -5.4;
-      this.groundMat.color.setHex(0xffffff);
-      this.groundMat.roughness = 0.72;
-      this.groundMat.metalness = 0.14;
-      this.groundMat.emissiveIntensity = Math.max(0.14, 0.42 - this.sunsetVal * 0.18);
-    }
+      if (style.lampColorMode === 'cyan_orbital') {
+        this.coolLensMat.color.setHex(0xd8f6ff);
+        this.coolLensMat.emissive.setHex(0x38bdf8);
+        this.coolConeMat.uniforms.uColor.value.setHex(0x28b8ff);
+        this.coolRoadPoolMat.color.setHex(0x28b8ff);
+      } else {
+        this.coolLensMat.color.setHex(0xf2f8ff);
+        this.coolLensMat.emissive.setHex(0xbce0ff);
+        this.coolConeMat.uniforms.uColor.value.setHex(0x96ceff);
+        this.coolRoadPoolMat.color.setHex(0x96ceff);
+      }
 
-    // Location-authentic midrise storefronts vs dark industrial warehouses
-    if (style.midriseIndustrial) {
-      this.midriseMat.color.setHex(0x3c4250);
-      this.midriseMat.emissive.setHex(0xff9b4a);
-      this.midriseMat.emissiveIntensity = Math.max(0.12, 0.28 - this.sunsetVal * 0.10);
-    } else {
-      this.midriseMat.color.setHex(0xffffff);
-      this.midriseMat.emissive.setHex(0xffffff);
-      this.midriseMat.emissiveIntensity = Math.max(0.22, 0.56 - this.sunsetVal * 0.26);
-    }
+      // Tint suspension bridge & orbital skyway materials to match this procedural district's colorway
+      this.bridgeTowerMat.color.setHex(style.bridgePaintHex);
+      this.bridgeTowerMat.emissive.setHex(style.bridgePaintHex);
+      this.bridgeCableMat.color.setHex(style.bridgeCableHex);
+      this.bridgeSpanLightMat.color.setHex(style.accentHex);
+      this.bridgeSpanLightMat.emissive.setHex(style.accentHex);
+      this.distantBridgeMeshMat.color.setHex(style.bridgePaintHex);
+      this.distantBridgeCableMat.color.setHex(style.bridgeCableHex);
+      this.skyArchGlowMat.color.setHex(style.skyArchGlowHex);
+      this.skyArchGlowMat.emissive.setHex(style.skyArchGlowHex);
 
-    // Location-authentic tower facades & window illumination
-    if (biome === 'industrial') {
-      this.ribbedTowerMat.color.setHex(0x12161f);
-      this.ribbedTowerMat.emissive.setHex(0xf97316);
-      this.ribbedTowerMat.emissiveIntensity = 0.56;
-      this.glassTowerMat.emissive.setHex(0xffc98a);
-    } else if (biome === 'skyline') {
-      this.ribbedTowerMat.color.setHex(0x081020);
-      this.ribbedTowerMat.emissive.setHex(style.skyArchGlowHex);
-      this.ribbedTowerMat.emissiveIntensity = 0.84;
-      this.glassTowerMat.emissive.setHex(style.skyArchGlowHex);
-    } else {
-      this.ribbedTowerMat.color.setHex(0x0b1220);
-      this.ribbedTowerMat.emissive.setHex(0xdbe8fa);
-      this.ribbedTowerMat.emissiveIntensity = 0.74;
-      this.glassTowerMat.emissive.setHex(0xffffff);
+      // Location-authentic ground deck (Bay ocean mirror vs elevated skyline abyss vs port yard vs city streets)
+      if (style.groundMode === 'ocean') {
+        this.groundMesh.position.y = -5.4;
+        this.groundMat.color.setHex(0x081a2e);
+        this.groundMat.roughness = 0.14;
+        this.groundMat.metalness = 0.62;
+        this.groundMat.emissiveIntensity = 0.06;
+      } else if (style.groundMode === 'abyss') {
+        this.groundMesh.position.y = -34.0;
+        this.groundMat.color.setHex(0x16243d);
+        this.groundMat.roughness = 0.56;
+        this.groundMat.metalness = 0.24;
+        this.groundMat.emissiveIntensity = Math.max(0.18, 0.54 - this.sunsetVal * 0.18);
+      } else if (style.groundMode === 'industrial') {
+        this.groundMesh.position.y = -5.4;
+        this.groundMat.color.setHex(0x3a3e48);
+        this.groundMat.roughness = 0.62;
+        this.groundMat.metalness = 0.24;
+        this.groundMat.emissiveIntensity = 0.18;
+      } else {
+        this.groundMesh.position.y = -5.4;
+        this.groundMat.color.setHex(0xffffff);
+        this.groundMat.roughness = 0.72;
+        this.groundMat.metalness = 0.14;
+        this.groundMat.emissiveIntensity = Math.max(0.14, 0.42 - this.sunsetVal * 0.18);
+      }
+
+      // Location-authentic midrise storefronts vs dark industrial warehouses
+      if (style.midriseIndustrial) {
+        this.midriseMat.color.setHex(0x3c4250);
+        this.midriseMat.emissive.setHex(0xff9b4a);
+        this.midriseMat.emissiveIntensity = Math.max(0.12, 0.28 - this.sunsetVal * 0.10);
+      } else {
+        this.midriseMat.color.setHex(0xffffff);
+        this.midriseMat.emissive.setHex(0xffffff);
+        this.midriseMat.emissiveIntensity = Math.max(0.22, 0.56 - this.sunsetVal * 0.26);
+      }
+
+      // Location-authentic tower facades & window illumination
+      if (biome === 'industrial') {
+        this.ribbedTowerMat.color.setHex(0x12161f);
+        this.ribbedTowerMat.emissive.setHex(0xf97316);
+        this.ribbedTowerMat.emissiveIntensity = 0.56;
+        this.glassTowerMat.emissive.setHex(0xffc98a);
+      } else if (biome === 'skyline') {
+        this.ribbedTowerMat.color.setHex(0x081020);
+        this.ribbedTowerMat.emissive.setHex(style.skyArchGlowHex);
+        this.ribbedTowerMat.emissiveIntensity = 0.84;
+        this.glassTowerMat.emissive.setHex(style.skyArchGlowHex);
+      } else {
+        this.ribbedTowerMat.color.setHex(0x0b1220);
+        this.ribbedTowerMat.emissive.setHex(0xdbe8fa);
+        this.ribbedTowerMat.emissiveIntensity = 0.74;
+        this.glassTowerMat.emissive.setHex(0xffffff);
+      }
     }
 
     // 7. Depth-layered parallax scrolling (trees 1.0x, midrises 0.92x, skyline/cranes/silos 0.62x)
@@ -3207,12 +3344,14 @@ export class HighwayEnvironment {
     }
     this.updateSkylineInstances(elapsedTime);
 
-    const bridgeCurve = getHighwayCurvature(Math.max(0, this.currentDistanceMeters - this.distantBridgeZ));
-    this.bridgeGroup.position.set(
-      this.distantBridgeOffsetX + bridgeCurve.lateralOffset,
-      0,
-      this.distantBridgeZ,
-    );
+    if (this.bridgeGroup.visible) {
+      const bridgeLat = getHighwayLateralOffset(this.currentDistanceMeters - this.distantBridgeZ);
+      this.bridgeGroup.position.set(
+        this.distantBridgeOffsetX + bridgeLat,
+        0,
+        this.distantBridgeZ,
+      );
+    }
 
     // Smoothly shift nocturnal atmospheric horizon glow toward the active district's palette
     _tempColor.setHex(style.skyGlowTintHex);
@@ -3317,7 +3456,7 @@ export class HighwayEnvironment {
       return;
     }
 
-    const curve = getHighwayCurvature(Math.max(0, gateDistanceMeters));
+    const curve = sampleHighwayCurvature(gateDistanceMeters, _curveScratch);
     this.speedTrapGroup.visible = true;
     this.speedTrapGroup.position.set(curve.lateralOffset, 0, z);
     this.speedTrapGroup.rotation.set(0, -curve.curvature * 0.015, 0);

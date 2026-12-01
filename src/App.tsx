@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GameHud, type HudDomRefs } from './components/GameHud';
-import { LeaderboardModal } from './components/LeaderboardModal';
 import { GameOverModal, PauseModal } from './components/Modals';
-import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { MidnightApexEngine, type LiveTelemetryFrame } from './game/engine';
+
+const LeaderboardModal = lazy(() =>
+  import('./components/LeaderboardModal').then((m) => ({ default: m.LeaderboardModal })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
 import {
   loadBestRecords,
   loadLeaderboard,
@@ -107,87 +112,163 @@ export default function App() {
   const threatLeftEl = useRef<HTMLDivElement | null>(null);
   const threatRightEl = useRef<HTMLDivElement | null>(null);
 
-  const hudDomRefs: HudDomRefs = {
-    scoreEl,
-    multiplierEl,
-    comboBarEl,
-    speedEl,
-    gearEl,
-    nitrousBarEl,
-    nitrousPctEl,
-    slipstreamBarEl,
-    rpmLedsRef,
-    radarCanvasRef,
-    fpsEl,
-    distanceEl,
-    coinsEl,
-    rivalGapEl,
-    rivalMeterBarEl,
-    pbBadgeEl,
-    threatLeftEl,
-    threatRightEl,
-  };
+  const hudDomRefs = useMemo<HudDomRefs>(
+    () => ({
+      scoreEl,
+      multiplierEl,
+      comboBarEl,
+      speedEl,
+      gearEl,
+      nitrousBarEl,
+      nitrousPctEl,
+      slipstreamBarEl,
+      rpmLedsRef,
+      radarCanvasRef,
+      fpsEl,
+      distanceEl,
+      coinsEl,
+      rivalGapEl,
+      rivalMeterBarEl,
+      pbBadgeEl,
+      threatLeftEl,
+      threatRightEl,
+    }),
+    [],
+  );
+
+  // Cached 60Hz DOM telemetry state + radar 2D context/gradient to skip redundant DOM/layout writes
+  const telemetryCacheRef = useRef({
+    scoreInt: -1,
+    beatingBest: null as boolean | null,
+    multiplier: -1,
+    comboScale: -1,
+    speedInt: -1,
+    gear: -1,
+    nitrousScale: -1,
+    nitrousInt: -1,
+    slipScale: -1,
+    distCenti: -1,
+    runCoins: -1,
+    rivalText: '',
+    rivalPctTenths: -1,
+    litRpmCount: -1,
+    leftThreatPct: -1,
+    rightThreatPct: -1,
+    radarCanvas: null as HTMLCanvasElement | null,
+    radarCtx: null as CanvasRenderingContext2D | null,
+    radarEscapeGrad: null as CanvasGradient | null,
+    radarEscapeGradH: -1,
+  });
 
   const applyLiveTelemetry = useCallback((frame: LiveTelemetryFrame) => {
+    const cache = telemetryCacheRef.current;
+
     if (scoreEl.current) {
-      scoreEl.current.textContent = Math.round(frame.score).toLocaleString();
+      const scoreInt = Math.round(frame.score);
+      if (scoreInt !== cache.scoreInt) {
+        cache.scoreInt = scoreInt;
+        scoreEl.current.textContent = scoreInt.toLocaleString();
+      }
     }
     if (pbBadgeEl.current) {
       const beatingBest = bestScoreRef.current > 0 && frame.score > bestScoreRef.current;
-      pbBadgeEl.current.style.opacity = beatingBest ? '1' : '0';
+      if (beatingBest !== cache.beatingBest) {
+        cache.beatingBest = beatingBest;
+        pbBadgeEl.current.style.opacity = beatingBest ? '1' : '0';
+      }
     }
-    if (multiplierEl.current) {
+    if (multiplierEl.current && frame.multiplier !== cache.multiplier) {
+      cache.multiplier = frame.multiplier;
       multiplierEl.current.textContent = `×${frame.multiplier}`;
     }
     if (comboBarEl.current) {
-      comboBarEl.current.style.transform = `scaleX(${Math.max(0, Math.min(1, frame.comboProgress))})`;
+      const comboScale = Math.round(Math.max(0, Math.min(1, frame.comboProgress)) * 200);
+      if (comboScale !== cache.comboScale) {
+        cache.comboScale = comboScale;
+        comboBarEl.current.style.transform = `scaleX(${comboScale / 200})`;
+      }
     }
     if (speedEl.current) {
-      speedEl.current.textContent = String(Math.round(frame.speedKmh));
+      const speedInt = Math.round(frame.speedKmh);
+      if (speedInt !== cache.speedInt) {
+        cache.speedInt = speedInt;
+        speedEl.current.textContent = String(speedInt);
+      }
     }
-    if (gearEl.current) {
+    if (gearEl.current && frame.gear !== cache.gear) {
+      cache.gear = frame.gear;
       gearEl.current.textContent = String(frame.gear);
     }
     if (nitrousBarEl.current) {
-      nitrousBarEl.current.style.transform = `scaleX(${Math.max(0, Math.min(1, frame.nitrous / 100))})`;
+      const nitrousScale = Math.round(Math.max(0, Math.min(1, frame.nitrous / 100)) * 200);
+      if (nitrousScale !== cache.nitrousScale) {
+        cache.nitrousScale = nitrousScale;
+        nitrousBarEl.current.style.transform = `scaleX(${nitrousScale / 200})`;
+      }
     }
     if (nitrousPctEl.current) {
-      nitrousPctEl.current.textContent = `${Math.round(frame.nitrous)}%`;
+      const nitrousInt = Math.round(frame.nitrous);
+      if (nitrousInt !== cache.nitrousInt) {
+        cache.nitrousInt = nitrousInt;
+        nitrousPctEl.current.textContent = `${nitrousInt}%`;
+      }
     }
     if (slipstreamBarEl.current) {
       const slipVal = frame.slingshotActive ? 1 : Math.max(0, Math.min(1, frame.slipstream));
-      slipstreamBarEl.current.style.transform = `scaleX(${slipVal})`;
+      const slipScale = Math.round(slipVal * 200);
+      if (slipScale !== cache.slipScale) {
+        cache.slipScale = slipScale;
+        slipstreamBarEl.current.style.transform = `scaleX(${slipScale / 200})`;
+      }
     }
     if (distanceEl.current) {
-      distanceEl.current.textContent = `${frame.distanceKm.toFixed(2)} km`;
+      const distCenti = Math.round(frame.distanceKm * 100);
+      if (distCenti !== cache.distCenti) {
+        cache.distCenti = distCenti;
+        distanceEl.current.textContent = `${(distCenti / 100).toFixed(2)} km`;
+      }
     }
-    if (coinsEl.current && frame.runCoins !== undefined) {
+    if (coinsEl.current && frame.runCoins !== undefined && frame.runCoins !== cache.runCoins) {
+      cache.runCoins = frame.runCoins;
       coinsEl.current.textContent = String(frame.runCoins);
     }
     if (frame.rivalActive) {
       if (rivalGapEl.current) {
-        if (frame.rivalPhase === 'approaching') {
-          rivalGapEl.current.textContent = 'INCOMING';
-        } else {
-          const roundedGap = Math.round(frame.rivalGapMeters);
-          rivalGapEl.current.textContent = `${roundedGap >= 0 ? '+' : ''}${roundedGap}m`;
+        const nextText =
+          frame.rivalPhase === 'approaching'
+            ? 'INCOMING'
+            : `${Math.round(frame.rivalGapMeters) >= 0 ? '+' : ''}${Math.round(frame.rivalGapMeters)}m`;
+        if (nextText !== cache.rivalText) {
+          cache.rivalText = nextText;
+          rivalGapEl.current.textContent = nextText;
         }
       }
       if (rivalMeterBarEl.current && frame.rivalPhase === 'racing') {
-        const pct = Math.max(0, Math.min(100, ((frame.rivalGapMeters + 150) / 300) * 100));
-        rivalMeterBarEl.current.style.width = `${pct.toFixed(1)}%`;
+        const pctTenths = Math.round(
+          Math.max(0, Math.min(100, ((frame.rivalGapMeters + 150) / 300) * 100)) * 10,
+        );
+        if (pctTenths !== cache.rivalPctTenths) {
+          cache.rivalPctTenths = pctTenths;
+          rivalMeterBarEl.current.style.width = `${(pctTenths / 10).toFixed(1)}%`;
+        }
       }
+    } else if (cache.rivalText !== '' || cache.rivalPctTenths !== -1) {
+      cache.rivalText = '';
+      cache.rivalPctTenths = -1;
     }
     if (rpmLedsRef.current) {
       const litCount = Math.round(frame.rpm * 10);
-      const children = rpmLedsRef.current.children;
-      for (let i = 0; i < children.length; i++) {
-        const el = children[i] as HTMLElement;
-        if (i < litCount) {
-          el.style.backgroundColor =
-            i >= 8 ? '#e11d38' : i >= 6 ? '#f59e0b' : '#38bdf8';
-        } else {
-          el.style.backgroundColor = 'rgba(255,255,255,0.1)';
+      if (litCount !== cache.litRpmCount) {
+        cache.litRpmCount = litCount;
+        const children = rpmLedsRef.current.children;
+        for (let i = 0; i < children.length; i++) {
+          const el = children[i] as HTMLElement;
+          if (i < litCount) {
+            el.style.backgroundColor =
+              i >= 8 ? '#e11d38' : i >= 6 ? '#f59e0b' : '#38bdf8';
+          } else {
+            el.style.backgroundColor = 'rgba(255,255,255,0.1)';
+          }
         }
       }
     }
@@ -195,14 +276,20 @@ export default function App() {
     // Draw crisp 4-Lane Proximity Radar directly on canvas at 60Hz (zero React overhead)
     const radar = radarCanvasRef.current;
     if (radar) {
-      const ctx = radar.getContext('2d');
+      if (cache.radarCanvas !== radar) {
+        cache.radarCanvas = radar;
+        cache.radarCtx = radar.getContext('2d');
+        cache.radarEscapeGrad = null;
+        cache.radarEscapeGradH = -1;
+      }
+      const ctx = cache.radarCtx;
       if (ctx) {
         const w = radar.width;
         const h = radar.height;
-        ctx.clearRect(0, 0, w, h);
+        const nowMs = performance.now();
 
-        // Dark asphalt radar field
-        ctx.fillStyle = 'rgba(6, 10, 18, 0.92)';
+        // Dark asphalt radar field (opaque fill replaces redundant clearRect)
+        ctx.fillStyle = 'rgba(6, 10, 18, 0.94)';
         ctx.fillRect(0, 0, w, h);
 
         const isTwoWay = frame.trafficMode === 'two_way';
@@ -218,11 +305,15 @@ export default function App() {
         if (frame.recommendedLane >= 0 && frame.recommendedLane < 4) {
           const laneW = w / 4;
           const laneX = frame.recommendedLane * laneW;
-          const grad = ctx.createLinearGradient(0, 0, 0, h);
-          grad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
-          grad.addColorStop(0.75, 'rgba(16, 185, 129, 0.08)');
-          grad.addColorStop(1, 'rgba(16, 185, 129, 0.02)');
-          ctx.fillStyle = grad;
+          if (!cache.radarEscapeGrad || cache.radarEscapeGradH !== h) {
+            const grad = ctx.createLinearGradient(0, 0, 0, h);
+            grad.addColorStop(0, 'rgba(16, 185, 129, 0.22)');
+            grad.addColorStop(0.75, 'rgba(16, 185, 129, 0.08)');
+            grad.addColorStop(1, 'rgba(16, 185, 129, 0.02)');
+            cache.radarEscapeGrad = grad;
+            cache.radarEscapeGradH = h;
+          }
+          ctx.fillStyle = cache.radarEscapeGrad;
           ctx.fillRect(laneX + 1, 2, laneW - 2, h - 4);
 
           const cx = laneX + laneW * 0.5;
@@ -239,14 +330,14 @@ export default function App() {
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
+        ctx.beginPath();
         for (let lane = 1; lane < 4; lane++) {
           if (isTwoWay && lane === 2) continue;
           const lx = (w * lane) / 4;
-          ctx.beginPath();
           ctx.moveTo(lx, 2);
           ctx.lineTo(lx, h - 2);
-          ctx.stroke();
         }
+        ctx.stroke();
         ctx.setLineDash([]);
 
         if (isTwoWay) {
@@ -266,14 +357,14 @@ export default function App() {
 
         // Coordinate mapping: z in [-175, +16] -> y in [4, h-4]; player at z=0 -> y ≈ h - 16
         const playerY = h - 16;
-        const mapZToY = (z: number) => playerY + (z / 175) * (playerY - 6);
-        const mapXToPx = (nx: number) => ((nx + 1) * 0.5) * (w - 10) + 5;
+        const zScale = (playerY - 6) / 175;
+        const xSpan = (w - 10) * 0.5;
 
-        const blinkFlash = (Math.floor(performance.now() / 160) & 1) === 0;
+        const blinkFlash = (Math.floor(nowMs / 160) & 1) === 0;
         for (let i = 0; i < frame.radarBlipCount; i++) {
           const b = frame.radarBlips[i];
-          const bx = mapXToPx(b.x);
-          const by = mapZToY(b.z);
+          const bx = (b.x + 1) * xSpan + 5;
+          const by = playerY + b.z * zScale;
           if (by < 2 || by > h - 2) continue;
 
           if (b.type === 'coin') {
@@ -285,7 +376,7 @@ export default function App() {
           }
 
           if (b.type === 'rival') {
-            const pulse = 0.65 + 0.35 * Math.sin(performance.now() * 0.012);
+            const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.012);
             ctx.save();
             ctx.strokeStyle = frame.rivalAccentHex || '#a855f7';
             ctx.lineWidth = 1.5;
@@ -355,7 +446,7 @@ export default function App() {
         }
 
         // Player hypercar chevron at bottom
-        const px = mapXToPx(frame.playerNormX);
+        const px = (frame.playerNormX + 1) * xSpan + 5;
         ctx.fillStyle = frame.braking
           ? '#f43f5e'
           : frame.slingshotActive
@@ -393,8 +484,16 @@ export default function App() {
           }
         }
       }
-      threatLeftEl.current.style.opacity = leftIntensity > 0.12 ? leftIntensity.toFixed(2) : '0';
-      threatRightEl.current.style.opacity = rightIntensity > 0.12 ? rightIntensity.toFixed(2) : '0';
+      const leftPct = leftIntensity > 0.12 ? Math.round(leftIntensity * 100) : 0;
+      const rightPct = rightIntensity > 0.12 ? Math.round(rightIntensity * 100) : 0;
+      if (leftPct !== cache.leftThreatPct) {
+        cache.leftThreatPct = leftPct;
+        threatLeftEl.current.style.opacity = leftPct > 0 ? (leftPct / 100).toFixed(2) : '0';
+      }
+      if (rightPct !== cache.rightThreatPct) {
+        cache.rightThreatPct = rightPct;
+        threatRightEl.current.style.opacity = rightPct > 0 ? (rightPct / 100).toFixed(2) : '0';
+      }
     }
 
     if (frame.fpsUpdated && fpsEl.current) {
@@ -502,13 +601,30 @@ export default function App() {
     engineRef.current?.setMusicEnabled(!hud.musicEnabled);
   }, [hud.musicEnabled]);
 
-  // Clear peripheral edge threat glare whenever not actively driving (e.g., Pause / Rival Dossier)
+  // Reset cached DOM telemetry values whenever HUD DOM nodes mount/remount or Focus HUD toggles
   useEffect(() => {
+    const cache = telemetryCacheRef.current;
+    cache.scoreInt = -1;
+    cache.beatingBest = null;
+    cache.multiplier = -1;
+    cache.comboScale = -1;
+    cache.speedInt = -1;
+    cache.gear = -1;
+    cache.nitrousScale = -1;
+    cache.nitrousInt = -1;
+    cache.slipScale = -1;
+    cache.distCenti = -1;
+    cache.runCoins = -1;
+    cache.rivalText = '';
+    cache.rivalPctTenths = -1;
+    cache.litRpmCount = -1;
+    cache.leftThreatPct = -1;
+    cache.rightThreatPct = -1;
     if (hud.gameState !== 'playing') {
       if (threatLeftEl.current) threatLeftEl.current.style.opacity = '0';
       if (threatRightEl.current) threatRightEl.current.style.opacity = '0';
     }
-  }, [hud.gameState]);
+  }, [hud.gameState, focusHud]);
 
   // Driver keyboard hotkeys for Focus HUD (H) and Quick Music Toggle (N)
   useEffect(() => {
@@ -643,37 +759,41 @@ export default function App() {
         />
       )}
 
-      {/* Top-Level Leaderboard Modal */}
+      {/* Top-Level Leaderboard Modal (lazy-loaded on demand) */}
       {showLeaderboard && (
-        <LeaderboardModal
-          entries={loadLeaderboard()}
-          onClose={() => setShowLeaderboard(false)}
-        />
+        <Suspense fallback={null}>
+          <LeaderboardModal
+            entries={loadLeaderboard()}
+            onClose={() => setShowLeaderboard(false)}
+          />
+        </Suspense>
       )}
 
-      {/* Top-Level Settings Modal */}
+      {/* Top-Level Settings Modal (lazy-loaded on demand) */}
       {showSettings && (
-        <SettingsModal
-          quality={hud.quality}
-          timeOfDay={hud.timeOfDay}
-          trafficMode={hud.trafficMode}
-          carColor={hud.carColor}
-          cameraMode={hud.cameraMode}
-          muted={hud.muted}
-          musicEnabled={hud.musicEnabled}
-          musicVolume={hud.musicVolume}
-          showFps={hud.showFps}
-          onSetQuality={handleSetQuality}
-          onSetTimeOfDay={handleSetTimeOfDay}
-          onSetTrafficMode={handleSetTrafficMode}
-          onSetCarColor={handleSetCarColor}
-          onSetCameraMode={handleSetCameraMode}
-          onToggleMute={handleToggleMute}
-          onSetMusicEnabled={handleSetMusicEnabled}
-          onSetMusicVolume={handleSetMusicVolume}
-          onToggleFps={handleToggleFps}
-          onClose={() => setShowSettings(false)}
-        />
+        <Suspense fallback={null}>
+          <SettingsModal
+            quality={hud.quality}
+            timeOfDay={hud.timeOfDay}
+            trafficMode={hud.trafficMode}
+            carColor={hud.carColor}
+            cameraMode={hud.cameraMode}
+            muted={hud.muted}
+            musicEnabled={hud.musicEnabled}
+            musicVolume={hud.musicVolume}
+            showFps={hud.showFps}
+            onSetQuality={handleSetQuality}
+            onSetTimeOfDay={handleSetTimeOfDay}
+            onSetTrafficMode={handleSetTrafficMode}
+            onSetCarColor={handleSetCarColor}
+            onSetCameraMode={handleSetCameraMode}
+            onToggleMute={handleToggleMute}
+            onSetMusicEnabled={handleSetMusicEnabled}
+            onSetMusicVolume={handleSetMusicVolume}
+            onToggleFps={handleToggleFps}
+            onClose={() => setShowSettings(false)}
+          />
+        </Suspense>
       )}
     </main>
   );

@@ -24,6 +24,7 @@ const CinematicRainLensShader = {
     uLightning: { value: 0 },
     uAspect: { value: 1.77 },
     uExposure: { value: 1.24 },
+    uStreakTaps: { value: 3.0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -42,6 +43,7 @@ const CinematicRainLensShader = {
     uniform float uLightning;
     uniform float uAspect;
     uniform float uExposure;
+    uniform float uStreakTaps;
     varying vec2 vUv;
 
     float hash12(vec2 p) {
@@ -104,8 +106,9 @@ const CinematicRainLensShader = {
       }
 
       // 2. Optical Lens Wetness with tiny peripheral speed-reactive droplet refraction
+      // Skip evaluating both multi-octave droplet hash/trig layers in center viewport where edgeMask == 0!
       vec3 dropData = vec3(0.0);
-      if (uRainStrength > 0.01) {
+      if (uRainStrength > 0.01 && dist > 0.28) {
         float edgeMask = smoothstep(0.28, 0.68, dist);
         float windSlant = (uv.x - 0.5) * uSpeedNorm * 1.8;
         dropData += lensDropLayer(uv, 12.0, 0.52 + uSpeedNorm * 0.8, uTime, windSlant) * vec3(0.026, 0.026, 1.0);
@@ -129,28 +132,29 @@ const CinematicRainLensShader = {
         col = texture2D(tDiffuse, refractedUv).rgb;
       }
 
-      // 4. Crisp Radial Chromatic Aberration (razor-clean baseline; intensifies during Nitrous / Apex Overdrive)
+      // 4. Crisp Radial Chromatic Aberration (reuses already-computed dist to skip extra sqrt)
       float caAmount = (0.0003 + uSpeedNorm * 0.0006 + uNitrous * 0.0042 + uOverdrive * 0.0024) * smoothstep(0.22, 0.85, dist);
       if (caAmount > 0.0001) {
-        vec2 caDir = normalize(centered + vec2(0.0001)) * caAmount;
+        vec2 caDir = (centered / max(dist, 0.0001)) * caAmount;
         float rChannel = texture2D(tDiffuse, clamp(refractedUv + caDir, 0.001, 0.999)).r;
         float bChannel = texture2D(tDiffuse, clamp(refractedUv - caDir, 0.001, 0.999)).b;
         col.r = mix(col.r, rChannel, 0.65);
         col.b = mix(col.b, bChannel, 0.65);
       }
 
-      // 5. Restrained Anamorphic Horizontal Optical Streak from pure peak light cores only
+      // 5. Restrained Anamorphic Horizontal Optical Streak from pure peak light cores only (quality-scaled taps)
       vec3 streak = vec3(0.0);
-      float streakSpread = 0.007 + uSpeedNorm * 0.008 + uNitrous * 0.014;
-      for (int s = 1; s <= 4; s++) {
+      float streakSpread = 0.008 + uSpeedNorm * 0.009 + uNitrous * 0.015;
+      for (int s = 1; s <= 3; s++) {
+        if (float(s) > uStreakTaps) break;
         float off = float(s) * streakSpread;
         vec3 tR = texture2D(tDiffuse, clamp(refractedUv + vec2(off, 0.0), 0.001, 0.999)).rgb;
         vec3 tL = texture2D(tDiffuse, clamp(refractedUv - vec2(off, 0.0), 0.001, 0.999)).rgb;
         float lumaR = max(0.0, dot(tR, vec3(0.299, 0.587, 0.114)) - 0.94);
         float lumaL = max(0.0, dot(tL, vec3(0.299, 0.587, 0.114)) - 0.94);
-        streak += (tR * lumaR + tL * lumaL) * (1.0 / (float(s) * 1.5 + 0.5));
+        streak += (tR * lumaR + tL * lumaL) * (1.0 / (float(s) * 1.45 + 0.45));
       }
-      col += streak * vec3(0.25, 0.65, 1.35) * 0.09;
+      col += streak * vec3(0.25, 0.65, 1.35) * 0.105;
 
       // Delicate refractive rim highlight on edge lens droplets
       col += vec3(0.14, 0.20, 0.30) * clamp(dropData.z, 0.0, 0.10);
@@ -245,6 +249,8 @@ export class WeatherAndEffects {
 
   private sprayDirty = false;
   private sparkDirty = false;
+  private activeSprayCount = 0;
+  private activeSparkCount = 0;
   private readonly _dummy = new THREE.Object3D();
   private readonly _color = new THREE.Color();
   private disposables: Array<{ dispose: () => void }> = [];
@@ -334,6 +340,7 @@ export class WeatherAndEffects {
 
     this.rainMesh = new THREE.InstancedMesh(rainGeo, this.rainMat, RAIN_COUNT);
     this.rainMesh.frustumCulled = false;
+    this.rainMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.group.add(this.rainMesh);
 
     // 2. Dense low-lying volumetric wet tire spray mist
@@ -349,6 +356,7 @@ export class WeatherAndEffects {
     );
     this.sprayMesh = new THREE.InstancedMesh(sprayGeo, sprayMat, SPRAY_CAPACITY);
     this.sprayMesh.frustumCulled = false;
+    this.sprayMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
     const defaultMist = new THREE.Color(0xaec6e2);
     for (let i = 0; i < SPRAY_CAPACITY; i++) {
@@ -388,6 +396,7 @@ export class WeatherAndEffects {
     );
     this.sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARK_CAPACITY);
     this.sparkMesh.frustumCulled = false;
+    this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
     const warmSpark = new THREE.Color(0xffb44c);
     for (let i = 0; i < SPARK_CAPACITY; i++) {
@@ -473,6 +482,7 @@ export class WeatherAndEffects {
       const idx = this.sprayCursor;
       const p = this.sprayPool[idx];
       this.sprayCursor = (this.sprayCursor + 1) % SPRAY_CAPACITY;
+      if (!p.active) this.activeSprayCount++;
       p.active = true;
       p.x = x + (Math.random() - 0.5) * 0.46;
       p.y = 0.2 + Math.random() * 0.24;
@@ -495,6 +505,7 @@ export class WeatherAndEffects {
     if (this.sprayMesh.instanceColor) {
       this.sprayMesh.instanceColor.needsUpdate = true;
     }
+    this.sprayMesh.visible = true;
     this.sprayDirty = true;
   }
 
@@ -511,6 +522,7 @@ export class WeatherAndEffects {
       const p = this.sparkPool[idx];
       this.sparkCursor = (this.sparkCursor + 1) % SPARK_CAPACITY;
 
+      if (!p.active) this.activeSparkCount++;
       p.active = true;
       p.x = x + (Math.random() - 0.5) * 0.45;
       p.y = y + Math.random() * 0.45;
@@ -532,6 +544,7 @@ export class WeatherAndEffects {
     if (this.sparkMesh.instanceColor) {
       this.sparkMesh.instanceColor.needsUpdate = true;
     }
+    this.sparkMesh.visible = true;
     this.sparkDirty = true;
   }
 
@@ -570,104 +583,169 @@ export class WeatherAndEffects {
     this.rainMesh.count = activeRain;
 
     if (activeRain > 0) {
+      // Precompute shared Euler(rainTilt, 0, 0.04, 'XYZ') rotation basis ONCE per frame!
+      // Eliminates 1,050 per-frame Euler -> Quaternion -> Matrix4.compose trig conversions.
+      const cx = Math.cos(rainTilt);
+      const sx = Math.sin(rainTilt);
+      const cz = Math.cos(0.04);
+      const sz = Math.sin(0.04);
+      const r00 = cz;
+      const r10 = cx * sz;
+      const r20 = sx * sz;
+      const r01 = -sz;
+      const r11 = cx * cz;
+      const r21 = sx * cz;
+      const r12 = -sx;
+      const r22 = cx;
+
+      const rainArr = this.rainMesh.instanceMatrix.array as Float32Array;
+      const data = this.rainData;
+      const fallMult = 1 + overdriveIntensity * 0.3;
+
       for (let i = 0; i < activeRain; i++) {
         const o = i * 6;
-        let rx = this.rainData[o];
-        let ry = this.rainData[o + 1];
-        let rz = this.rainData[o + 2];
-        const fall = this.rainData[o + 3] * (1 + overdriveIntensity * 0.3);
-        const lenMult = this.rainData[o + 4];
-
-        ry -= fall * dt;
-        rz += zMove;
+        let rx = data[o];
+        let ry = data[o + 1] - data[o + 3] * fallMult * dt;
+        let rz = data[o + 2] + zMove;
 
         if (ry < 0 || rz > 6) {
           rx = playerX + (Math.random() - 0.5) * 30;
           ry = 13 + Math.random() * 6;
           rz = -2 - Math.random() * 94;
         }
-        this.rainData[o] = rx;
-        this.rainData[o + 1] = ry;
-        this.rainData[o + 2] = rz;
+        data[o] = rx;
+        data[o + 1] = ry;
+        data[o + 2] = rz;
 
-        this._dummy.position.set(rx, ry, rz);
-        this._dummy.rotation.set(rainTilt, 0, 0.04);
-        this._dummy.scale.set(1, baseLen * lenMult, 1);
-        this._dummy.updateMatrix();
-        this.rainMesh.setMatrixAt(i, this._dummy.matrix);
+        const sy = baseLen * data[o + 4];
+        const m = i * 16;
+        rainArr[m] = r00;
+        rainArr[m + 1] = r10;
+        rainArr[m + 2] = r20;
+        rainArr[m + 3] = 0;
+        rainArr[m + 4] = r01 * sy;
+        rainArr[m + 5] = r11 * sy;
+        rainArr[m + 6] = r21 * sy;
+        rainArr[m + 7] = 0;
+        rainArr[m + 8] = 0;
+        rainArr[m + 9] = r12;
+        rainArr[m + 10] = r22;
+        rainArr[m + 11] = 0;
+        rainArr[m + 12] = rx;
+        rainArr[m + 13] = ry;
+        rainArr[m + 14] = rz;
+        rainArr[m + 15] = 1;
       }
       this.rainMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 2. Update dense low-lying wet tire spray mist (skip GPU upload when pool is idle)
-    let sprayMoved = this.sprayDirty;
-    for (let i = 0; i < SPRAY_CAPACITY; i++) {
-      const p = this.sprayPool[i];
-      if (!p.active) continue;
-      sprayMoved = true;
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        this._dummy.position.set(0, -100, 0);
-        this._dummy.scale.set(0.001, 0.001, 0.001);
-        this._dummy.updateMatrix();
-        this.sprayMesh.setMatrixAt(i, this._dummy.matrix);
-        continue;
+    // 2. Update dense low-lying wet tire spray mist (O(1) short-circuit when idle + direct matrix writes)
+    if (this.activeSprayCount > 0 || this.sprayDirty) {
+      const sprayArr = this.sprayMesh.instanceMatrix.array as Float32Array;
+      let sprayMoved = this.sprayDirty;
+      for (let i = 0; i < SPRAY_CAPACITY; i++) {
+        const p = this.sprayPool[i];
+        if (!p.active) continue;
+        sprayMoved = true;
+        p.age += dt;
+        const m = i * 16;
+        if (p.age >= p.life) {
+          p.active = false;
+          this.activeSprayCount = Math.max(0, this.activeSprayCount - 1);
+          sprayArr[m] = 0.001;
+          sprayArr[m + 1] = 0;
+          sprayArr[m + 2] = 0;
+          sprayArr[m + 3] = 0;
+          sprayArr[m + 4] = 0;
+          sprayArr[m + 5] = 0.001;
+          sprayArr[m + 6] = 0;
+          sprayArr[m + 7] = 0;
+          sprayArr[m + 8] = 0;
+          sprayArr[m + 9] = 0;
+          sprayArr[m + 10] = 0.001;
+          sprayArr[m + 11] = 0;
+          sprayArr[m + 12] = 0;
+          sprayArr[m + 13] = -100;
+          sprayArr[m + 14] = 0;
+          sprayArr[m + 15] = 1;
+          continue;
+        }
+        const t = p.age / p.life;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt * (1 - t);
+        p.z += p.vz * dt;
+        const size = p.scale * (0.75 + t * 2.2) * (1 - t * 0.35);
+        const sx = size * 1.25;
+        const sy = size * 0.78;
+        const rotZ = t * 1.1;
+        const cz = Math.cos(rotZ);
+        const sz = Math.sin(rotZ);
+        sprayArr[m] = cz * sx;
+        sprayArr[m + 1] = sz * sx;
+        sprayArr[m + 2] = 0;
+        sprayArr[m + 3] = 0;
+        sprayArr[m + 4] = -sz * sy;
+        sprayArr[m + 5] = cz * sy;
+        sprayArr[m + 6] = 0;
+        sprayArr[m + 7] = 0;
+        sprayArr[m + 8] = 0;
+        sprayArr[m + 9] = 0;
+        sprayArr[m + 10] = 1;
+        sprayArr[m + 11] = 0;
+        sprayArr[m + 12] = p.x;
+        sprayArr[m + 13] = p.y;
+        sprayArr[m + 14] = p.z;
+        sprayArr[m + 15] = 1;
       }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt * (1 - p.age / p.life);
-      p.z += p.vz * dt;
-      const t = p.age / p.life;
-      const size = p.scale * (0.75 + t * 2.2) * (1 - t * 0.35);
-      this._dummy.position.set(p.x, p.y, p.z);
-      this._dummy.rotation.set(0, 0, t * 1.1);
-      this._dummy.scale.set(size * 1.25, size * 0.78, 1);
-      this._dummy.updateMatrix();
-      this.sprayMesh.setMatrixAt(i, this._dummy.matrix);
-    }
-    if (sprayMoved) {
-      this.sprayMesh.instanceMatrix.needsUpdate = true;
-      this.sprayDirty = false;
+      if (sprayMoved) {
+        this.sprayMesh.instanceMatrix.needsUpdate = true;
+        this.sprayDirty = false;
+      }
+      this.sprayMesh.visible = this.activeSprayCount > 0;
     }
 
-    // 3. Update incandescent sparks & collision glass shards (skip GPU upload when idle)
-    let sparkMoved = this.sparkDirty;
-    for (let i = 0; i < SPARK_CAPACITY; i++) {
-      const p = this.sparkPool[i];
-      if (!p.active) continue;
-      sparkMoved = true;
-      p.age += dt;
-      if (p.age >= p.life) {
-        p.active = false;
-        this._dummy.position.set(0, -100, 0);
-        this._dummy.scale.set(0.001, 0.001, 0.001);
+    // 3. Update incandescent sparks & collision glass shards (O(1) short-circuit when idle)
+    if (this.activeSparkCount > 0 || this.sparkDirty) {
+      let sparkMoved = this.sparkDirty;
+      for (let i = 0; i < SPARK_CAPACITY; i++) {
+        const p = this.sparkPool[i];
+        if (!p.active) continue;
+        sparkMoved = true;
+        p.age += dt;
+        if (p.age >= p.life) {
+          p.active = false;
+          this.activeSparkCount = Math.max(0, this.activeSparkCount - 1);
+          this._dummy.position.set(0, -100, 0);
+          this._dummy.scale.set(0.001, 0.001, 0.001);
+          this._dummy.updateMatrix();
+          this.sparkMesh.setMatrixAt(i, this._dummy.matrix);
+          continue;
+        }
+        p.vy -= 18 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        if (p.y < 0.05) {
+          p.y = 0.05;
+          p.vy = Math.abs(p.vy) * 0.45;
+        }
+
+        const fade = 1 - p.age / p.life;
+        this._dummy.position.set(p.x, p.y, p.z);
+        this._dummy.rotation.set(p.vy * 0.05, p.vx * 0.05, p.isGlass ? p.age * 10 : 0);
+        if (p.isGlass) {
+          this._dummy.scale.set(2.0 * fade, 2.0 * fade, 0.35 * fade);
+        } else {
+          this._dummy.scale.set(1 * fade, 1 * fade, (1.15 + speedMs * 0.022) * fade);
+        }
         this._dummy.updateMatrix();
         this.sparkMesh.setMatrixAt(i, this._dummy.matrix);
-        continue;
       }
-      p.vy -= 18 * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      if (p.y < 0.05) {
-        p.y = 0.05;
-        p.vy = Math.abs(p.vy) * 0.45;
+      if (sparkMoved) {
+        this.sparkMesh.instanceMatrix.needsUpdate = true;
+        this.sparkDirty = false;
       }
-
-      const fade = 1 - p.age / p.life;
-      this._dummy.position.set(p.x, p.y, p.z);
-      this._dummy.rotation.set(p.vy * 0.05, p.vx * 0.05, p.isGlass ? p.age * 10 : 0);
-      if (p.isGlass) {
-        this._dummy.scale.set(2.0 * fade, 2.0 * fade, 0.35 * fade);
-      } else {
-        this._dummy.scale.set(1 * fade, 1 * fade, (1.15 + speedMs * 0.022) * fade);
-      }
-      this._dummy.updateMatrix();
-      this.sparkMesh.setMatrixAt(i, this._dummy.matrix);
-    }
-    if (sparkMoved) {
-      this.sparkMesh.instanceMatrix.needsUpdate = true;
-      this.sparkDirty = false;
+      this.sparkMesh.visible = this.activeSparkCount > 0;
     }
 
     // 4. Update calibrated Post-Processing uniforms (GPU)
@@ -692,6 +770,7 @@ export class WeatherAndEffects {
           ? 0.25 + overdriveIntensity * 0.06
           : 0.12;
       this.lensPass.uniforms.uLightning.value = isSunset ? 0 : lightningIntensity;
+      this.lensPass.uniforms.uStreakTaps.value = quality === 'ultra' ? 3.0 : 2.0;
     }
   }
 

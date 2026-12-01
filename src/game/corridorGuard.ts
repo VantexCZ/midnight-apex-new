@@ -13,6 +13,7 @@ const SLICE_COUNT = Math.ceil((GRID_MAX_Z - GRID_MIN_Z) / SLICE_STEP_M) + 1; // 
 const _blockedMask = new Uint8Array(SLICE_COUNT);
 const _reachMask = new Uint8Array(SLICE_COUNT);
 const _laneClearAhead = new Float32Array(LANE_COUNT);
+const _extraCandidate = { lane: 0, targetLane: 0, z: 0, halfLength: 0 };
 
 export interface CorridorCheckResult {
   passable: boolean;
@@ -117,27 +118,41 @@ export function evaluateCorridorPassability(
     // 1. Continue straight in any lane that was reachable at s-1 and is open at s
     let nextReach = prevReach & openNow;
 
-    // 2. Lateral weave transitions between adjacent lanes (requires shared open overlap window)
+    // 2. Lateral weave transitions between adjacent lanes (unrolled, zero array allocations)
+    const winStart = s - bridgeSlices + 1 > startSlice ? s - bridgeSlices + 1 : startSlice;
     for (let from = 0; from < LANE_COUNT; from++) {
       if ((prevReach & (1 << from)) === 0) continue;
+      const fromBit = 1 << from;
 
-      for (const dir of [-1, 1]) {
-        const to = from + dir;
-        if (to < 0 || to >= LANE_COUNT) continue;
-        if ((nextReach & (1 << to)) !== 0) continue;
-
-        const bothBits = (1 << from) | (1 << to);
-        // Check that both `from` and `to` are open over [s - bridgeSlices + 1 .. s]
-        let bridgeOpen = true;
-        const winStart = Math.max(startSlice, s - bridgeSlices + 1);
-        for (let k = winStart; k <= s; k++) {
-          if ((_blockedMask[k] & bothBits) !== 0) {
-            bridgeOpen = false;
-            break;
+      if (from > 0) {
+        const to = from - 1;
+        const toBit = 1 << to;
+        if ((nextReach & toBit) === 0) {
+          const bothBits = fromBit | toBit;
+          let bridgeOpen = true;
+          for (let k = winStart; k <= s; k++) {
+            if ((_blockedMask[k] & bothBits) !== 0) {
+              bridgeOpen = false;
+              break;
+            }
           }
+          if (bridgeOpen) nextReach |= toBit;
         }
-        if (bridgeOpen) {
-          nextReach |= 1 << to;
+      }
+
+      if (from < LANE_COUNT - 1) {
+        const to = from + 1;
+        const toBit = 1 << to;
+        if ((nextReach & toBit) === 0) {
+          const bothBits = fromBit | toBit;
+          let bridgeOpen = true;
+          for (let k = winStart; k <= s; k++) {
+            if ((_blockedMask[k] & bothBits) !== 0) {
+              bridgeOpen = false;
+              break;
+            }
+          }
+          if (bridgeOpen) nextReach |= toBit;
         }
       }
     }
@@ -225,11 +240,15 @@ export function wouldPreservePassableCorridor(
     }
   }
 
-  // 3. Full corridor reachability check (catches staggered diagonal walls!)
+  // 3. Full corridor reachability check (catches staggered diagonal walls; zero candidate allocation!)
+  _extraCandidate.lane = candidateLane;
+  _extraCandidate.targetLane = candidateLane;
+  _extraCandidate.z = candidateZ;
+  _extraCandidate.halfLength = candidateHalfLength;
   const check = evaluateCorridorPassability(
     traffic,
     playerSpeedMs,
-    { lane: candidateLane, targetLane: candidateLane, z: candidateZ, halfLength: candidateHalfLength },
+    _extraCandidate,
     ignoreCarId,
   );
   return check.passable;

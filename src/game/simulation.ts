@@ -3,7 +3,9 @@ import {
   enforceTrafficCorridorSafety,
   wouldPreservePassableCorridor,
 } from './corridorGuard';
-import { getHighwayCurvature, getZoneAtDistance } from './generator';
+import { getZoneAtDistance, sampleHighwayCurvature, type CurvatureSample } from './generator';
+
+const _simCurveScratch: CurvatureSample = { curvature: 0, lateralOffset: 0 };
 import {
   advanceMissionProgress,
   generateMission,
@@ -1471,7 +1473,7 @@ export class RaceSimulation {
       this.player.vx = damp(this.player.vx, 0, 12.5, simDt);
     }
 
-    const curveInfo = getHighwayCurvature(this.distanceMeters);
+    const curveInfo = sampleHighwayCurvature(this.distanceMeters, _simCurveScratch);
     // Apply steering velocity + subtle lateral centrifugal curve drift BEFORE guardrail contact check
     const curveDriftDx = -curveInfo.curvature * 0.016 * (this.player.speedMs / 60) * simDt;
     this.player.x += this.player.vx * simDt + curveDriftDx;

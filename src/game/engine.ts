@@ -3,10 +3,12 @@ import { SoundEngine } from './audio';
 import { WeatherAndEffects } from './effects';
 import { HighwayEnvironment } from './environment';
 import {
-  getHighwayCurvature,
+  getHighwayLateralOffset,
   getProceduralZoneAtDistance,
   getZoneAtDistance,
+  sampleHighwayCurvature,
   setActiveProceduralMap,
+  type CurvatureSample,
   type HighwayBiome,
 } from './generator';
 import {
@@ -232,6 +234,25 @@ export class MidnightApexEngine {
 
   // Pre-allocated reusable objects for zero GC inside requestAnimationFrame
   private readonly _activeTrafficIds = new Set<number>();
+  private readonly _curveScratch: CurvatureSample = { curvature: 0, lateralOffset: 0 };
+  private readonly _audioState = {
+    playing: false,
+    paused: false,
+    speedKmh: 0,
+    rpm: 0,
+    gear: 1,
+    nitrousActive: false,
+    braking: false,
+    slipstream: 0,
+    slingshotActive: false,
+    carId: 'apex_gtr' as CarId,
+    overdrive: false,
+    scrapeIntensity: 0,
+    inTunnel: false,
+    isSunset: false,
+    inOncomingLane: false,
+    rivalActive: false,
+  };
   private readonly _camPos = new THREE.Vector3(0, 2.5, 6.2);
   private readonly _camLook = new THREE.Vector3(0, 1.0, -18);
   private readonly _desiredCamPos = new THREE.Vector3();
@@ -473,8 +494,7 @@ export class MidnightApexEngine {
 
     // Snap camera to initial framing and render Frame 0 synchronously so first paint is never black
     const p = this.sim.player;
-    const initCurve = getHighwayCurvature(this.sim.distanceMeters);
-    const pWorldX0 = p.x + initCurve.lateralOffset;
+    const pWorldX0 = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
     if (this.sim.state === 'title') {
       this._camPos.set(pWorldX0 - 2.45, 1.56, 5.85);
       this._camLook.set(pWorldX0 - 1.15, 0.72, -6.5);
@@ -1508,16 +1528,16 @@ export class MidnightApexEngine {
       this.sound.playBackfirePop();
     }
     if (events.scrapeIntensity > 0 && events.scrapeSide !== 0) {
-      const pCurve = getHighwayCurvature(this.sim.distanceMeters);
-      const sparkX = this.sim.player.x + pCurve.lateralOffset + events.scrapeSide * 0.96;
+      const pLat = getHighwayLateralOffset(this.sim.distanceMeters);
+      const sparkX = this.sim.player.x + pLat + events.scrapeSide * 0.96;
       this.effects.emitSparks(sparkX, 0.52, 0.2, 4, -events.scrapeSide, false);
     }
 
     for (const nm of events.nearMisses) {
       this.sound.playNearMiss(nm.side, nm.tier, nm.overdriveJustActivated);
       if (nm.brushSparks) {
-        const nmCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - nm.worldZ));
-        this.effects.emitSparks(nm.worldX + nmCurve.lateralOffset, 0.65, nm.worldZ, 12, -nm.side, false);
+        const nmLat = getHighwayLateralOffset(this.sim.distanceMeters - nm.worldZ);
+        this.effects.emitSparks(nm.worldX + nmLat, 0.65, nm.worldZ, 12, -nm.side, false);
       }
       const isHeadOn = Boolean(nm.oncoming) && !nm.overdriveJustActivated;
       this.triggerCallout(
@@ -1549,11 +1569,9 @@ export class MidnightApexEngine {
 
     if (events.crashTriggered && events.crashPoint) {
       this.sound.playCrash();
-      const crashCurve = getHighwayCurvature(
-        Math.max(0, this.sim.distanceMeters - events.crashPoint.z),
-      );
+      const crashLat = getHighwayLateralOffset(this.sim.distanceMeters - events.crashPoint.z);
       this.effects.emitSparks(
-        events.crashPoint.x + crashCurve.lateralOffset,
+        events.crashPoint.x + crashLat,
         0.85,
         events.crashPoint.z,
         54,
@@ -1602,11 +1620,9 @@ export class MidnightApexEngine {
 
     if (events.shieldAbsorbed && events.crashPoint) {
       this.sound.playShieldAbsorb();
-      const shieldCurve = getHighwayCurvature(
-        Math.max(0, this.sim.distanceMeters - events.crashPoint.z),
-      );
+      const shieldLat = getHighwayLateralOffset(this.sim.distanceMeters - events.crashPoint.z);
       this.effects.emitSparks(
-        events.crashPoint.x + shieldCurve.lateralOffset,
+        events.crashPoint.x + shieldLat,
         0.85,
         events.crashPoint.z,
         32,
@@ -1820,8 +1836,7 @@ export class MidnightApexEngine {
     // 3. Emit dense low-lying wet tire spray mist aligned to road curvature (wet Midnight Storm tarmac only)
     if (isMoving) {
       const p = this.sim.player;
-      const pCurve = getHighwayCurvature(this.sim.distanceMeters);
-      const pWorldX = p.x + pCurve.lateralOffset;
+      const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
 
       if (!isSunset && !inTunnel) {
         this.sprayTimer += dt;
@@ -1831,8 +1846,7 @@ export class MidnightApexEngine {
           this.effects.emitTireSpray(pWorldX + 0.88, 2.05, p.speedMs, 2, true);
           for (const car of this.sim.traffic) {
             if (car.z > -75 && car.z < 12) {
-              const cCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - car.z));
-              const cx = car.x + cCurve.lateralOffset;
+              const cx = car.x + getHighwayLateralOffset(this.sim.distanceMeters - car.z);
               // Oncoming cars face +Z (rotated PI), so their rear wheels sit at car.z - car.halfLength with neutral mist spray
               const isOncoming = car.direction === -1;
               const rearZ = isOncoming ? car.z - car.halfLength : car.z + car.halfLength;
@@ -1842,8 +1856,7 @@ export class MidnightApexEngine {
           }
           const rival = this.sim.activeRival;
           if (rival && rival.z > -75 && rival.z < 24) {
-            const rCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - rival.z));
-            const rx = rival.x + rCurve.lateralOffset;
+            const rx = rival.x + getHighwayLateralOffset(this.sim.distanceMeters - rival.z);
             this.effects.emitTireSpray(rx - rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
             this.effects.emitTireSpray(rx + rival.halfWidth * 0.82, rival.z + rival.halfLength, rival.speedMs, 2, true);
           }
@@ -1866,25 +1879,25 @@ export class MidnightApexEngine {
     // 4. Update Camera Rig (Title showcase orbit vs Chase/Hood/Bumper + FOV warp + trauma shake)
     this.updateCamera(dt);
 
-    // 5. Update continuous procedural spatial audio + adaptive soundtrack
-    this.sound.updateContinuous({
-      playing: this.sim.state === 'playing' && !this.sim.crashing,
-      paused: this.sim.state === 'paused',
-      speedKmh: this.sim.player.speedKmh,
-      rpm: this.sim.player.rpm,
-      gear: this.sim.player.gear,
-      nitrousActive: this.sim.player.nitrousActive,
-      braking: this.sim.player.braking,
-      slipstream: this.sim.player.slipstream,
-      slingshotActive: this.sim.player.slingshotTimer > 0,
-      carId: this.sim.selectedCar,
-      overdrive: this.sim.apexOverdrive,
-      scrapeIntensity: events.scrapeIntensity,
-      inTunnel,
-      isSunset,
-      inOncomingLane: this.sim.inOncomingLane,
-      rivalActive: this.sim.activeRival !== null,
-    });
+    // 5. Update continuous procedural spatial audio + adaptive soundtrack (zero-alloc reused struct)
+    const audio = this._audioState;
+    audio.playing = this.sim.state === 'playing' && !this.sim.crashing;
+    audio.paused = this.sim.state === 'paused';
+    audio.speedKmh = this.sim.player.speedKmh;
+    audio.rpm = this.sim.player.rpm;
+    audio.gear = this.sim.player.gear;
+    audio.nitrousActive = this.sim.player.nitrousActive;
+    audio.braking = this.sim.player.braking;
+    audio.slipstream = this.sim.player.slipstream;
+    audio.slingshotActive = this.sim.player.slingshotTimer > 0;
+    audio.carId = this.sim.selectedCar;
+    audio.overdrive = this.sim.apexOverdrive;
+    audio.scrapeIntensity = events.scrapeIntensity;
+    audio.inTunnel = inTunnel;
+    audio.isSunset = isSunset;
+    audio.inOncomingLane = this.sim.inOncomingLane;
+    audio.rivalActive = this.sim.activeRival !== null;
+    this.sound.updateContinuous(audio);
 
     // 6. Push fast DOM-ref telemetry (reused object, zero GC!) & throttled React HUD snapshot
     if (this.sim.state === 'playing' || (this.showFps && fpsUpdated)) {
@@ -1908,8 +1921,7 @@ export class MidnightApexEngine {
 
   private syncPlayerVisuals(simDt: number): void {
     const p = this.sim.player;
-    const curve = getHighwayCurvature(this.sim.distanceMeters);
-    const pWorldX = p.x + curve.lateralOffset;
+    const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
     this.playerRig.group.position.set(pWorldX, 0, p.z);
     this.playerRig.group.rotation.y = p.yaw;
 
@@ -2027,7 +2039,7 @@ export class MidnightApexEngine {
         this.trafficMeshes.set(car.id, rig);
       }
 
-      const curve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - car.z));
+      const curve = sampleHighwayCurvature(this.sim.distanceMeters - car.z, this._curveScratch);
       const isOncoming = car.direction === -1;
       rig.group.position.set(car.x + curve.lateralOffset, 0, car.z);
       rig.group.rotation.y = (isOncoming ? Math.PI : 0) + car.yaw - curve.curvature * 0.015;
@@ -2073,7 +2085,7 @@ export class MidnightApexEngine {
     }
 
     this.rivalRig.group.visible = true;
-    const curve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - rival.z));
+    const curve = sampleHighwayCurvature(this.sim.distanceMeters - rival.z, this._curveScratch);
     this.rivalRig.group.position.set(rival.x + curve.lateralOffset, 0, rival.z);
     this.rivalRig.group.rotation.y = rival.yaw - curve.curvature * 0.015;
     this.rivalRig.bodyGroup.rotation.z = rival.roll;
@@ -2106,8 +2118,7 @@ export class MidnightApexEngine {
     if (this.sim.state === 'title') {
       // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center,
       // tracking road curvature seamlessly so the car never drifts out of frame during title cruise!
-      const titleCurve = getHighwayCurvature(this.sim.distanceMeters);
-      const pWorldX = p.x + titleCurve.lateralOffset;
+      const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
       const sway = Math.sin(this.elapsedTime * 0.36);
       this.titleOrbitYaw = damp(this.titleOrbitYaw, this.titleOrbitTargetYaw, 8, dt);
       const baseDx = -2.45 + sway * 0.38;
@@ -2136,10 +2147,8 @@ export class MidnightApexEngine {
       // Dramatic Rival Dossier freeze-frame: tighten FOV & angle slightly left so the glowing Rival Supercar
       // sits unmistakably framed on the right half of the viewport beside the left-aligned Dossier card!
       const r = this.sim.activeRival;
-      const pCurve = getHighwayCurvature(this.sim.distanceMeters);
-      const rCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - r.z));
-      const pWorldX = p.x + pCurve.lateralOffset;
-      const rWorldX = r.x + rCurve.lateralOffset;
+      const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
+      const rWorldX = r.x + getHighwayLateralOffset(this.sim.distanceMeters - r.z);
       const sway = Math.sin(this.elapsedTime * 0.85) * 0.24;
 
       this._desiredCamPos.set(
@@ -2154,10 +2163,8 @@ export class MidnightApexEngine {
       this.camRoll = damp(this.camRoll, -0.025, 6, dt);
     } else {
       // Active driving cameras: Tight Chase, Rain-Streaked Hood, or Low Bumper
-      const curve = getHighwayCurvature(this.sim.distanceMeters);
-      const lookCurve = getHighwayCurvature(this.sim.distanceMeters + 35);
-      const pWorldX = p.x + curve.lateralOffset;
-      const lookWorldX = p.x + lookCurve.lateralOffset;
+      const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
+      const lookWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters + 35);
 
       let targetFov =
         60 +

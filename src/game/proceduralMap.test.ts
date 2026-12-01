@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   getHighwayCurvature,
+  getHighwayLateralOffset,
   getNextZoneAfterDistance,
   getProceduralZoneAtDistance,
   getZoneAtDistance,
+  sampleHighwayCurvature,
   setActiveProceduralMap,
   type HighwayBiome,
 } from './generator';
@@ -13,8 +15,10 @@ import {
   ensureZonesUpToDistance,
   generateProceduralMap,
   getCurvatureForMap,
+  getLateralOffsetForMap,
   getZoneAtDistanceForMap,
   parseMapSeed,
+  sampleCurvatureForMap,
   validateLocationAuthenticity,
 } from './proceduralMap';
 
@@ -165,4 +169,50 @@ test('parseMapSeed accepts numeric strings and alphanumeric route codes consiste
   assert.notEqual(a, c);
   assert.equal(parseMapSeed(null), null);
   assert.equal(parseMapSeed('   '), null);
+});
+
+test('zero-allocation sampleCurvature and lateralOffset helpers match getCurvature exactly', () => {
+  const distances = [
+    -120, -10, 0, 12.5, 37.5, 74.9, 75, 180, 1250, 2900, 3000, 3100,
+    5875, 6000, 6125, 9500, 14950, 15050, 24500,
+  ];
+  const scratch = { curvature: 0, lateralOffset: 0 };
+
+  // Classic static fallback
+  setActiveProceduralMap(null);
+  for (const d of distances) {
+    const ref = getHighwayCurvature(d);
+    const sampled = sampleHighwayCurvature(d, scratch);
+    const latOnly = getHighwayLateralOffset(d);
+    assert.equal(sampled, scratch, 'sampleHighwayCurvature must reuse the caller scratch object');
+    assert.equal(sampled.curvature, ref.curvature, `Classic curvature mismatch at ${d}m`);
+    assert.equal(sampled.lateralOffset, ref.lateralOffset, `Classic lateralOffset mismatch at ${d}m`);
+    assert.equal(latOnly, ref.lateralOffset, `Classic lateral-only helper mismatch at ${d}m`);
+  }
+
+  // Active procedural map (including zone boundary smoothstep windows and auto-extended far zones)
+  const map = generateProceduralMap(51505150);
+  try {
+    setActiveProceduralMap(map);
+    const boundaryDistances = map.zones
+      .slice(0, 5)
+      .flatMap((z) => [z.endKm * 1000 - 130, z.endKm * 1000 - 60, z.endKm * 1000, z.endKm * 1000 + 60, z.endKm * 1000 + 130]);
+    for (const d of [...distances, ...boundaryDistances, 42000]) {
+      const refMap = getCurvatureForMap(map, d);
+      const sampledMap = sampleCurvatureForMap(map, d, scratch);
+      const latMap = getLateralOffsetForMap(map, d);
+      assert.equal(sampledMap.curvature, refMap.curvature, `Map curvature mismatch at ${d}m`);
+      assert.equal(sampledMap.lateralOffset, refMap.lateralOffset, `Map lateralOffset mismatch at ${d}m`);
+      assert.equal(latMap, refMap.lateralOffset, `Map lateral-only mismatch at ${d}m`);
+
+      const refFacade = getHighwayCurvature(d);
+      const sampledFacade = sampleHighwayCurvature(d, scratch);
+      const latFacade = getHighwayLateralOffset(d);
+      assert.equal(sampledFacade.curvature, refFacade.curvature, `Facade curvature mismatch at ${d}m`);
+      assert.equal(sampledFacade.lateralOffset, refFacade.lateralOffset, `Facade lateralOffset mismatch at ${d}m`);
+      assert.equal(latFacade, refFacade.lateralOffset, `Facade lateral-only mismatch at ${d}m`);
+    }
+  } finally {
+    setActiveProceduralMap(null);
+  }
 });

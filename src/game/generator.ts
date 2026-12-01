@@ -64,13 +64,17 @@ export const HIGHWAY_ZONES: HighwayZone[] = [
 ];
 
 import {
-  getCurvatureForMap,
   getInterpolatedAmplitudeForMap,
+  getLateralOffsetForMap,
   getNextZoneAfterDistanceForMap,
   getZoneAtDistanceForMap,
+  sampleCurvatureForMap,
+  type CurvatureSample,
   type ProceduralMapBlueprint,
   type ProceduralZoneSegment,
 } from './proceduralMap';
+
+export type { CurvatureSample };
 
 let activeProceduralMap: ProceduralMapBlueprint | null = null;
 
@@ -164,13 +168,19 @@ export function getInterpolatedCurveAmplitude(distanceMeters: number): number {
   if (activeProceduralMap) {
     return getInterpolatedAmplitudeForMap(activeProceduralMap, distanceMeters);
   }
-  const z = Math.max(0, distanceMeters);
+  const z = distanceMeters > 0 ? distanceMeters : 0;
   let amp = HIGHWAY_ZONES[0].curveAmplitude;
-  for (let i = 0; i < HIGHWAY_ZONES.length - 1; i++) {
+  const lastIdx = HIGHWAY_ZONES.length - 1;
+  for (let i = 0; i < lastIdx; i++) {
     const boundary = HIGHWAY_ZONES[i].endKm * 1000;
-    // 250m smooth transition window centered on boundary: [boundary - 125, boundary + 125]
-    const t = smoothstep(boundary - 125, boundary + 125, z);
-    amp = amp * (1 - t) + HIGHWAY_ZONES[i + 1].curveAmplitude * t;
+    if (z < boundary - 125) break;
+    if (z >= boundary + 125) {
+      amp = HIGHWAY_ZONES[i + 1].curveAmplitude;
+    } else {
+      // 250m smooth transition window centered on boundary: [boundary - 125, boundary + 125]
+      const t = smoothstep(boundary - 125, boundary + 125, z);
+      amp = amp * (1 - t) + HIGHWAY_ZONES[i + 1].curveAmplitude * t;
+    }
   }
   return amp;
 }
@@ -181,37 +191,59 @@ const HARMONIC_FREQ_2 = BASE_CURVE_FREQ * 2.3;
 const HARMONIC_FREQ_3 = BASE_CURVE_FREQ * 0.5;
 
 /**
+ * Zero-allocation scalar lateral offset helper for high-frequency road/barrier/skyline positioning.
+ * Skips derivative cosine/sine evaluations completely when heading curvature is not needed.
+ */
+export function getHighwayLateralOffset(distanceMeters: number): number {
+  if (activeProceduralMap) {
+    return getLateralOffsetForMap(activeProceduralMap, distanceMeters);
+  }
+  const z = distanceMeters > 0 ? distanceMeters : 0;
+  const a = getInterpolatedCurveAmplitude(z);
+  return (
+    Math.sin(z * BASE_CURVE_FREQ) * a +
+    Math.sin(z * HARMONIC_FREQ_2 + 1.2) * (a * 0.35) +
+    Math.cos(z * HARMONIC_FREQ_3 + 2.7) * (a * 0.2)
+  );
+}
+
+/**
+ * Zero-allocation highway curvature and lateral offset evaluator.
+ * Writes directly into `out` to eliminate heap allocations inside 60Hz game loops.
+ */
+export function sampleHighwayCurvature(
+  distanceMeters: number,
+  out: CurvatureSample,
+): CurvatureSample {
+  if (activeProceduralMap) {
+    return sampleCurvatureForMap(activeProceduralMap, distanceMeters, out);
+  }
+  const z = distanceMeters > 0 ? distanceMeters : 0;
+  const a = getInterpolatedCurveAmplitude(z);
+
+  const p1 = z * BASE_CURVE_FREQ;
+  const p2 = z * HARMONIC_FREQ_2 + 1.2;
+  const p3 = z * HARMONIC_FREQ_3 + 2.7;
+
+  const wave1 = Math.sin(p1) * a;
+  const wave2 = Math.sin(p2) * (a * 0.35);
+  const wave3 = Math.cos(p3) * (a * 0.2);
+
+  const dWave1 = Math.cos(p1) * (a * BASE_CURVE_FREQ);
+  const dWave2 = Math.cos(p2) * (a * 0.35 * HARMONIC_FREQ_2);
+  const dWave3 = -Math.sin(p3) * (a * 0.2 * HARMONIC_FREQ_3);
+
+  out.lateralOffset = wave1 + wave2 + wave3;
+  out.curvature = (dWave1 + dWave2 + dWave3) * 15;
+  return out;
+}
+
+/**
  * Evaluates highway lateral curvature and offset at a given longitudinal world Z distance.
  * Procedurally generated using multi-octave harmonic sinusoids with constant base frequencies
  * and smoothly interpolated amplitude across 250m zone boundaries.
  * Strictly C2 continuous, completely glitch-free, never abruptly jumps or teleports.
  */
-export function getHighwayCurvature(distanceMeters: number): {
-  curvature: number;      // Instantaneous curve angle (-1 to 1)
-  lateralOffset: number;  // Shift in meters
-} {
-  if (activeProceduralMap) {
-    return getCurvatureForMap(activeProceduralMap, distanceMeters);
-  }
-  const z = Math.max(0, distanceMeters);
-  const a = getInterpolatedCurveAmplitude(z);
-
-  // Multi-frequency smooth curve generator
-  const wave1 = Math.sin(z * BASE_CURVE_FREQ) * a;
-  const wave2 = Math.sin(z * HARMONIC_FREQ_2 + 1.2) * (a * 0.35);
-  const wave3 = Math.cos(z * HARMONIC_FREQ_3 + 2.7) * (a * 0.2);
-
-  const lateralOffset = wave1 + wave2 + wave3;
-
-  // Derivative gives instantaneous roadway heading curvature
-  const dWave1 = Math.cos(z * BASE_CURVE_FREQ) * (a * BASE_CURVE_FREQ);
-  const dWave2 = Math.cos(z * HARMONIC_FREQ_2 + 1.2) * (a * 0.35 * HARMONIC_FREQ_2);
-  const dWave3 = -Math.sin(z * HARMONIC_FREQ_3 + 2.7) * (a * 0.2 * HARMONIC_FREQ_3);
-
-  const curvature = (dWave1 + dWave2 + dWave3) * 15;
-
-  return {
-    curvature,
-    lateralOffset,
-  };
+export function getHighwayCurvature(distanceMeters: number): CurvatureSample {
+  return sampleHighwayCurvature(distanceMeters, { curvature: 0, lateralOffset: 0 });
 }
