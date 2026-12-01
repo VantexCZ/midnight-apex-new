@@ -4,22 +4,26 @@ import {
   Coins,
   Eye,
   EyeOff,
+  Hand,
   Music,
   RotateCw,
   Settings,
   Trophy,
 } from 'lucide-react';
-import type { BestRecords, CameraMode, RunStats } from '../game/types';
+import type { BestRecords, CameraMode, RunStats, TouchControlMode } from '../game/types';
 
 interface PauseModalProps {
   showFps: boolean;
   focusHud: boolean;
   musicEnabled: boolean;
   cameraMode: CameraMode;
+  showTouchControls?: boolean;
+  touchControlMode?: TouchControlMode;
   onToggleFps: () => void;
   onToggleFocusHud: () => void;
   onToggleMusic: () => void;
   onCycleCamera: () => void;
+  onSetTouchControlMode?: (mode: TouchControlMode) => void;
   onResume: () => void;
   onRestart: () => void;
   onTitle: () => void;
@@ -38,10 +42,13 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   focusHud,
   musicEnabled,
   cameraMode,
+  showTouchControls = false,
+  touchControlMode = 'drag',
   onToggleFps,
   onToggleFocusHud,
   onToggleMusic,
   onCycleCamera,
+  onSetTouchControlMode,
   onResume,
   onRestart,
   onTitle,
@@ -49,24 +56,32 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 }) => {
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center p-5"
-      style={{ backgroundColor: 'rgba(4, 6, 12, 0.76)' }}
+      className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto touch-scroll-y"
+      style={{
+        backgroundColor: 'rgba(4, 6, 12, 0.78)',
+        paddingTop: 'max(0.75rem, var(--safe-top))',
+        paddingBottom: 'max(0.75rem, var(--safe-bottom))',
+        paddingLeft: 'max(0.75rem, var(--safe-left))',
+        paddingRight: 'max(0.75rem, var(--safe-right))',
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Game Paused"
     >
-      <div className="hud-panel hud-chamfer w-full max-w-sm p-6 sm:p-7 flex flex-col gap-5">
+      <div className="hud-panel hud-chamfer w-full max-w-sm max-h-[90dvh] overflow-y-auto touch-scroll-y p-5 sm:p-7 flex flex-col gap-4 sm:gap-5">
         <div className="flex flex-col gap-1">
-          <h2 className="font-display font-extrabold text-3xl tracking-[0.14em] text-white m-0">
+          <h2 className="font-display font-extrabold text-2xl sm:text-3xl tracking-[0.14em] text-white m-0">
             PAUSED
           </h2>
           <p className="text-xs text-slate-400 m-0">
-            Esc / P to resume · R to quick-restart
+            {showTouchControls
+              ? 'Tap Resume to jump back onto the highway'
+              : 'Esc / P to resume · R to quick-restart'}
           </p>
         </div>
 
         {/* Driver Quick-Pitstop Toggles (instant 1-click control without opening Settings) */}
-        <div className="grid grid-cols-2 gap-2 border-y border-white/10 py-3.5 text-xs">
+        <div className="grid grid-cols-2 gap-2 border-y border-white/10 py-3 text-xs">
           <button
             type="button"
             onClick={onCycleCamera}
@@ -118,15 +133,34 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onToggleFps}
-            className="px-3 py-2 bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            className="px-3 py-2.5 sm:py-2 bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer"
           >
-            <span className="text-slate-300">FPS [F]</span>
+            <span className="text-slate-300">{showTouchControls ? 'FPS' : 'FPS [F]'}</span>
             <span
               className={`font-mono-num font-bold ${showFps ? 'text-sky-300' : 'text-slate-500'}`}
             >
               {showFps ? 'ON' : 'OFF'}
             </span>
           </button>
+
+          {showTouchControls && onSetTouchControlMode && (
+            <button
+              type="button"
+              data-testid="pause-touch-mode-toggle"
+              onClick={() =>
+                onSetTouchControlMode(touchControlMode === 'drag' ? 'buttons' : 'drag')
+              }
+              className="col-span-2 px-3 py-2.5 bg-white/[0.04] hover:bg-white/[0.1] border border-sky-400/25 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 text-slate-200">
+                <Hand className="w-3.5 h-3.5 text-sky-300 shrink-0" aria-hidden="true" />
+                <span>Touch Steering</span>
+              </span>
+              <span className="font-mono-num font-bold text-sky-300 uppercase">
+                {touchControlMode === 'drag' ? 'Thumb Drag' : 'Steer Pedals'}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Primary Actions */}
@@ -134,38 +168,40 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onResume}
-            className="hud-chamfer-sm w-full py-3.5 px-5 bg-[#e11d38] hover:bg-[#f02843] text-white font-display font-bold text-sm tracking-[0.18em] uppercase transition-colors cursor-pointer shadow-[0_6px_20px_rgba(225,29,56,0.38)]"
+            className="hud-chamfer-sm w-full min-h-[46px] py-3 px-5 bg-[#e11d38] hover:bg-[#f02843] text-white font-display font-bold text-sm tracking-[0.18em] uppercase transition-colors cursor-pointer shadow-[0_6px_20px_rgba(225,29,56,0.38)]"
           >
             Resume
           </button>
           <button
             type="button"
             onClick={onRestart}
-            className="hud-chamfer-sm w-full py-3 px-5 bg-white/[0.05] hover:bg-white/[0.11] border border-white/12 text-slate-100 font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer flex items-center justify-between"
+            className="hud-chamfer-sm w-full min-h-[44px] py-2.5 px-5 bg-white/[0.05] hover:bg-white/[0.11] border border-white/12 text-slate-100 font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer flex items-center justify-between"
           >
             <span className="inline-flex items-center gap-2">
               <RotateCw className="w-4 h-4 text-slate-300" aria-hidden="true" />
               <span>Restart Run</span>
             </span>
-            <span className="text-[10px] text-slate-400 font-mono-num">[R]</span>
+            {!showTouchControls && <span className="text-[10px] text-slate-400 font-mono-num">[R]</span>}
           </button>
           {onOpenSettings && (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="hud-chamfer-sm w-full py-3 px-5 bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-200 font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer flex items-center justify-between"
+              className="hud-chamfer-sm w-full min-h-[44px] py-2.5 px-5 bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-slate-200 font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer flex items-center justify-between"
             >
               <span className="inline-flex items-center gap-2">
                 <Settings className="w-4 h-4 text-amber-300" aria-hidden="true" />
                 <span>All Settings</span>
               </span>
-              <span className="text-[10px] text-slate-400">Graphics · Audio</span>
+              <span className="text-[10px] text-slate-400">
+                {showTouchControls ? 'Touch · Audio' : 'Graphics · Audio'}
+              </span>
             </button>
           )}
           <button
             type="button"
             onClick={onTitle}
-            className="w-full py-2.5 text-center text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
+            className="w-full min-h-[40px] py-2 text-center text-xs font-medium text-slate-400 hover:text-white transition-colors cursor-pointer"
           >
             Return to Garage
           </button>
@@ -178,6 +214,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 interface GameOverModalProps {
   run: RunStats;
   records: BestRecords;
+  isMobile?: boolean;
   onRestart: () => void;
   onTitle: () => void;
   onOpenLeaderboard?: () => void;
@@ -186,19 +223,26 @@ interface GameOverModalProps {
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   run,
   records,
+  isMobile = false,
   onRestart,
   onTitle,
   onOpenLeaderboard,
 }) => {
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center p-5"
-      style={{ backgroundColor: 'rgba(4, 6, 12, 0.80)' }}
+      className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto touch-scroll-y"
+      style={{
+        backgroundColor: 'rgba(4, 6, 12, 0.82)',
+        paddingTop: 'max(0.75rem, var(--safe-top))',
+        paddingBottom: 'max(0.75rem, var(--safe-bottom))',
+        paddingLeft: 'max(0.75rem, var(--safe-left))',
+        paddingRight: 'max(0.75rem, var(--safe-right))',
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Run Complete"
     >
-      <div className="hud-panel hud-chamfer w-full max-w-md p-6 sm:p-7 flex flex-col gap-5">
+      <div className="hud-panel hud-chamfer w-full max-w-md max-h-[90dvh] overflow-y-auto touch-scroll-y p-5 sm:p-7 flex flex-col gap-4 sm:gap-5">
         <div className="flex items-baseline justify-between border-b border-white/10 pb-3.5">
           <div>
             <h2 className="font-display font-extrabold text-3xl tracking-[0.12em] text-white m-0">
@@ -296,18 +340,22 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             type="button"
             data-start="true"
             onClick={onRestart}
-            className="hud-chamfer-sm w-full py-3.5 px-6 bg-[#e11d38] hover:bg-[#f02843] active:scale-[0.99] text-white font-display font-bold text-base tracking-[0.18em] uppercase transition-all cursor-pointer shadow-[0_10px_28px_rgba(225,29,56,0.4)]"
+            className="hud-chamfer-sm w-full min-h-[48px] py-3.5 px-6 bg-[#e11d38] hover:bg-[#f02843] active:scale-[0.99] text-white font-display font-bold text-base tracking-[0.18em] uppercase transition-all cursor-pointer shadow-[0_10px_28px_rgba(225,29,56,0.4)]"
           >
             Drive Again
           </button>
-          <div className="flex items-center justify-between pt-0.5">
-            <span className="text-[11px] text-slate-400">Space / Enter to restart</span>
-            <div className="flex items-center gap-3.5">
+          <div className="flex items-center justify-between pt-0.5 gap-2">
+            {!isMobile ? (
+              <span className="text-[11px] text-slate-400">Space / Enter to restart</span>
+            ) : (
+              <span className="text-[11px] text-slate-400">New route ready</span>
+            )}
+            <div className="flex items-center gap-3">
               {onOpenLeaderboard && (
                 <button
                   type="button"
                   onClick={onOpenLeaderboard}
-                  className="text-xs font-medium text-amber-400 hover:text-amber-300 cursor-pointer inline-flex items-center gap-1"
+                  className="min-h-[38px] px-2 text-xs font-medium text-amber-400 hover:text-amber-300 cursor-pointer inline-flex items-center gap-1"
                 >
                   <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Ranks</span>
@@ -316,7 +364,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               <button
                 type="button"
                 onClick={onTitle}
-                className="text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                className="min-h-[38px] px-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
               >
                 Garage
               </button>

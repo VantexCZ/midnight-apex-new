@@ -50,7 +50,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
               e.currentTarget.blur();
               setSubTab('performance');
             }}
-            className={`px-3 py-1 text-[11px] font-display font-bold tracking-[0.12em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-1.5 sm:py-1 min-h-[34px] sm:min-h-0 text-[11px] font-display font-bold tracking-[0.12em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
               subTab === 'performance'
                 ? 'bg-amber-500/20 text-amber-300'
                 : 'text-slate-400 hover:text-white'
@@ -67,7 +67,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
               e.currentTarget.blur();
               setSubTab('visuals');
             }}
-            className={`px-3 py-1 text-[11px] font-display font-bold tracking-[0.12em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-1.5 sm:py-1 min-h-[34px] sm:min-h-0 text-[11px] font-display font-bold tracking-[0.12em] uppercase transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
               subTab === 'visuals'
                 ? 'bg-sky-500/20 text-sky-300'
                 : 'text-slate-400 hover:text-white'
@@ -131,7 +131,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                     e.currentTarget.blur();
                     onBuyUpgrade(carId, category);
                   }}
-                  className={`hud-chamfer-sm px-3 py-1.5 text-[11px] font-display font-bold tracking-wider shrink-0 inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  className={`hud-chamfer-sm px-3.5 py-2 sm:py-1.5 min-h-[36px] sm:min-h-0 text-[11px] font-display font-bold tracking-wider shrink-0 inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
                     isMax
                       ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 cursor-default'
                       : canAfford
@@ -171,7 +171,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                       e.currentTarget.blur();
                       onUpdateVisualTuning(carId, { underglow: preset.id });
                     }}
-                    className={`px-2 py-1.5 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                    className={`px-2 py-2 sm:py-1.5 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
                       active
                         ? 'bg-white/15 border-white/75 text-white'
                         : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'
@@ -245,7 +245,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                         e.currentTarget.blur();
                         onUpdateVisualTuning(carId, { rimFinish: preset.id });
                       }}
-                      className={`px-2 py-1 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                      className={`px-2 py-2 sm:py-1 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
                         active
                           ? 'bg-white/15 border-white/75 text-white'
                           : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'
@@ -280,7 +280,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                         e.currentTarget.blur();
                         onUpdateVisualTuning(carId, { caliperColor: preset.id });
                       }}
-                      className={`px-2 py-1 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
+                      className={`px-2 py-2 sm:py-1 border transition-colors cursor-pointer flex items-center gap-1.5 min-w-0 ${
                         active
                           ? 'bg-white/15 border-white/75 text-white'
                           : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/30'

@@ -34,8 +34,14 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 pointer-events-auto"
-      style={{ background: 'rgba(4, 6, 11, 0.90)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center pointer-events-auto"
+      style={{
+        background: 'rgba(4, 6, 11, 0.90)',
+        paddingTop: 'max(0.75rem, var(--safe-top))',
+        paddingBottom: 'max(0.75rem, var(--safe-bottom))',
+        paddingLeft: 'max(0.75rem, var(--safe-left))',
+        paddingRight: 'max(0.75rem, var(--safe-right))',
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="High Scores Leaderboard"
@@ -48,7 +54,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
       }}
     >
       <div
-        className="hud-panel hud-chamfer w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.9)] border border-white/15"
+        className="hud-panel hud-chamfer w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.9)] border border-white/15"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -90,7 +96,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
         </div>
 
         {/* Entries list */}
-        <div className="overflow-y-auto flex-1 px-4 sm:px-6 py-3 min-h-[160px] max-h-[55vh]">
+        <div className="overflow-y-auto touch-scroll-y flex-1 px-4 sm:px-6 py-3 min-h-[140px]">
           {entries.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-14 text-slate-500">
               <Flag className="w-9 h-9 text-slate-500 mb-3" aria-hidden="true" />
@@ -188,7 +194,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ entries, onC
               e.stopPropagation();
               onClose();
             }}
-            className="ml-auto hud-chamfer-sm px-6 py-2.5 bg-white/[0.08] hover:bg-white/[0.18] text-white font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer border border-white/15"
+            className="ml-auto hud-chamfer-sm min-h-[42px] px-6 py-2.5 bg-white/[0.08] hover:bg-white/[0.18] text-white font-display font-semibold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer border border-white/15"
           >
             Close
           </button>

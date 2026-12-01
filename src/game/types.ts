@@ -8,6 +8,8 @@ export type CameraMode = 'chase' | 'hood' | 'bumper' | 'drone';
 
 export type QualityPreset = 'ultra' | 'high' | 'smooth';
 
+export type TouchControlMode = 'drag' | 'buttons';
+
 export type NearMissTier = 'CLOSE CALL' | 'RAZOR EDGE' | 'INSANE';
 
 export type UpgradeCategory = 'engine' | 'acceleration' | 'handling' | 'nitro';
@@ -250,6 +252,8 @@ export interface HudSnapshot {
   musicVolume: number;
   showFps: boolean;
   trafficMode: TrafficMode;
+  touchControlMode: TouchControlMode;
+  touchSensitivity: number;
   inOncomingLane: boolean;
   oncomingRiskActive: boolean;
   activeMission: ActiveMission | null;

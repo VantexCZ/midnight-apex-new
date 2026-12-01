@@ -45,6 +45,20 @@ import {
   purchaseUpgradeWithCoins,
   type VisualTuningPatch,
 } from './tuning';
+import {
+  DEFAULT_TOUCH_CONTROL_MODE,
+  DEFAULT_TOUCH_SENSITIVITY,
+  beginTouchDrag,
+  clampTouchSensitivity,
+  computeResponsiveCameraAdjustment,
+  createTouchDragSession,
+  endTouchDrag,
+  normalizeTouchControlMode,
+  resetTouchDrag,
+  triggerMobileHaptic,
+  updateTouchDrag,
+  type TouchDragSession,
+} from './mobileControls';
 import type {
   CameraMode,
   CarId,
@@ -56,6 +70,7 @@ import type {
   RadarBlip,
   RivalPhase,
   TimeOfDay,
+  TouchControlMode,
   TrafficMode,
   UpgradeCategory,
 } from './types';
@@ -197,6 +212,9 @@ export class MidnightMaxEngine {
   private cachedTotalCoins = 0;
   private cachedUnlockedCars: CarId[] = ['apex_gtr'];
   private trafficMode: TrafficMode = 'one_way';
+  private touchControlMode: TouchControlMode = DEFAULT_TOUCH_CONTROL_MODE;
+  private touchSensitivity: number = DEFAULT_TOUCH_SENSITIVITY;
+  private isCoarsePointer = false;
   private garageTuning: GarageTuningMap = loadGarageTuning();
 
   // Input state
@@ -212,10 +230,13 @@ export class MidnightMaxEngine {
   private pointerDown = false;
   private touchBrakeHeld = false;
   private touchNitrousHeld = false;
-  private activeTouchId: number | null = null;
+  private touchSteerLeftHeld = false;
+  private touchSteerRightHeld = false;
+  private readonly touchDragSession: TouchDragSession = createTouchDragSession();
   private titleOrbitYaw = 0;
   private titleOrbitTargetYaw = 0;
   private titleOrbitDragging = false;
+  private titleOrbitPointerId: number | null = null;
   private titleOrbitLastX = 0;
 
   // Loop, timing & rolling FPS meter (zero-allocation)
@@ -317,6 +338,11 @@ export class MidnightMaxEngine {
     this.cachedTotalCoins = loadTotalCoins();
     this.cachedUnlockedCars = loadUnlockedCars();
     this.trafficMode = savedSettings.trafficMode;
+    this.touchControlMode = normalizeTouchControlMode(savedSettings.touchControlMode);
+    this.touchSensitivity = clampTouchSensitivity(savedSettings.touchSensitivity);
+    this.isCoarsePointer =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(pointer: coarse)').matches);
     this.garageTuning = loadGarageTuning();
     this.sim.setTrafficMode(this.trafficMode);
     this.sim.setGarageTuning(this.garageTuning);
@@ -472,9 +498,14 @@ export class MidnightMaxEngine {
         );
       },
       setTrafficMode: (mode: TrafficMode) => this.setTrafficMode(mode),
+      setTouchControlMode: (mode: TouchControlMode) => this.setTouchControlMode(mode),
       getState: () => ({
         state: this.sim.state,
         trafficMode: this.trafficMode,
+        touchControlMode: this.touchControlMode,
+        touchSensitivity: this.touchSensitivity,
+        playerX: this.sim.player.x,
+        nitrousActive: this.sim.player.nitrousActive,
         inOncomingLane: this.sim.inOncomingLane,
         activeMission: this.sim.activeMission,
         missionsCompleted: this.sim.missionsCompleted,
@@ -524,14 +555,32 @@ export class MidnightMaxEngine {
     // Snap camera to initial framing and render Frame 0 synchronously so first paint is never black
     const p = this.sim.player;
     const pWorldX0 = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
+    const camAdj0 = computeResponsiveCameraAdjustment(this.camera.aspect);
     if (this.sim.state === 'title') {
-      this._camPos.set(pWorldX0 - 2.45, 1.56, 5.85);
-      this._camLook.set(pWorldX0 - 1.15, 0.72, -6.5);
-      this.camFov = 50;
+      const portraitFactor0 = 1 - camAdj0.titleLookOffsetScale;
+      const titleDx0 = -2.45 * (0.86 + 0.14 * camAdj0.titleLookOffsetScale);
+      const titleLookZ0 = -6.5 * camAdj0.titleLookOffsetScale - 0.8 * portraitFactor0;
+      const titleLookX0 =
+        pWorldX0 - 1.15 * camAdj0.titleLookOffsetScale + 0.25 * portraitFactor0;
+      this._camPos.set(
+        pWorldX0 + titleDx0,
+        1.56 + camAdj0.titleLiftY,
+        5.85 + camAdj0.titleExtraDistZ,
+      );
+      this._camLook.set(
+        titleLookX0,
+        0.72 + camAdj0.titleLookOffsetY,
+        titleLookZ0,
+      );
+      this.camFov = 50 + camAdj0.extraFov * 0.45;
     } else {
-      this._camPos.set(pWorldX0 * 0.94, 2.08, 5.45);
-      this._camLook.set(pWorldX0, 0.95, -24);
-      this.camFov = 62;
+      this._camPos.set(
+        pWorldX0 * 0.94,
+        2.08 + camAdj0.chaseLiftY,
+        5.45 + camAdj0.chasePullBack,
+      );
+      this._camLook.set(pWorldX0, 0.95 - camAdj0.chaseLiftY * 0.18, -24);
+      this.camFov = 62 + camAdj0.extraFov;
     }
     this.camera.fov = this.camFov;
     this.camera.updateProjectionMatrix();
@@ -570,7 +619,8 @@ export class MidnightMaxEngine {
 
   private computeTargetPixelRatio(preset: QualityPreset): number {
     if (this.isSoftwareGl) return 1;
-    return preset === 'ultra' ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+    const maxCap = this.isCoarsePointer ? 1.25 : 1.5;
+    return preset === 'ultra' ? Math.min(window.devicePixelRatio || 1, maxCap) : 1;
   }
 
   private bindEvents(): void {
@@ -579,6 +629,7 @@ export class MidnightMaxEngine {
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerCancel);
     window.addEventListener('blur', this.handleFocusLoss);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
@@ -626,11 +677,16 @@ export class MidnightMaxEngine {
     ) {
       return;
     }
-    this.camera.aspect = width / height;
+    const prevAspect = this.camera.aspect;
+    const nextAspect = width / height;
+    this.camera.aspect = nextAspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.effects.setPixelRatio(this.renderer.getPixelRatio());
     this.effects.resize(width, height);
+    if (Math.abs(nextAspect - prevAspect) > 0.25) {
+      this.updateCamera(1.0);
+    }
     this.effects.render(
       this.renderer,
       this.scene,
@@ -644,9 +700,12 @@ export class MidnightMaxEngine {
     this.keysHeld.clear();
     this.pointerDown = false;
     this.titleOrbitDragging = false;
+    this.titleOrbitPointerId = null;
     this.touchBrakeHeld = false;
     this.touchNitrousHeld = false;
-    this.activeTouchId = null;
+    this.touchSteerLeftHeld = false;
+    this.touchSteerRightHeld = false;
+    resetTouchDrag(this.touchDragSession);
     this.input.steerLeft = false;
     this.input.steerRight = false;
     this.input.nitrousHeld = false;
@@ -668,9 +727,13 @@ export class MidnightMaxEngine {
 
   private syncInputFromKeys(): void {
     this.input.steerLeft =
-      this.keysHeld.has('ArrowLeft') || this.keysHeld.has('KeyA');
+      this.touchSteerLeftHeld ||
+      this.keysHeld.has('ArrowLeft') ||
+      this.keysHeld.has('KeyA');
     this.input.steerRight =
-      this.keysHeld.has('ArrowRight') || this.keysHeld.has('KeyD');
+      this.touchSteerRightHeld ||
+      this.keysHeld.has('ArrowRight') ||
+      this.keysHeld.has('KeyD');
     this.input.brakeHeld =
       this.touchBrakeHeld ||
       this.keysHeld.has('KeyS') ||
@@ -790,7 +853,10 @@ export class MidnightMaxEngine {
 
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.sim.state === 'title') {
-      if (this.titleOrbitDragging) {
+      if (
+        this.titleOrbitDragging &&
+        (this.titleOrbitPointerId === null || this.titleOrbitPointerId === e.pointerId)
+      ) {
         const dx = e.clientX - this.titleOrbitLastX;
         this.titleOrbitLastX = e.clientX;
         this.titleOrbitTargetYaw += dx * 0.0085;
@@ -798,13 +864,28 @@ export class MidnightMaxEngine {
       return;
     }
     if (this.sim.state !== 'playing') return;
-    if (e.pointerType === 'touch' && this.activeTouchId !== null && e.pointerId !== this.activeTouchId) {
-      return;
-    }
+
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0) return;
 
-    // Map horizontal viewport position with generous outer deadzones so corners hit guardrails smoothly
+    if (e.pointerType === 'touch') {
+      if (this.touchControlMode !== 'drag') return;
+      const targetX = updateTouchDrag(
+        this.touchDragSession,
+        e.pointerId,
+        e.clientX,
+        rect.width,
+        this.touchSensitivity,
+        PLAYER_MAX_X,
+      );
+      if (targetX !== null) {
+        this.input.mouseTargetX = targetX;
+        this.input.useMouseSteering = true;
+      }
+      return;
+    }
+
+    // Desktop mouse steering: map horizontal viewport position with generous outer deadzones
     const norm = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     const roadTarget = clamp(norm * (PLAYER_MAX_X * 1.18), -PLAYER_MAX_X, PLAYER_MAX_X);
     this.input.mouseTargetX = roadTarget;
@@ -812,32 +893,49 @@ export class MidnightMaxEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
+    // Always unlock Web Audio on any user gesture (crucial for iOS Safari & Android Chrome)
+    this.sound.unlock();
+
     // Ignore clicks on UI buttons/overlays or when an overlay modal is open
     const target = e.target as HTMLElement | null;
     if (
       target &&
-      (target.closest('button, [data-ui-interactive="true"]') ||
+      (target.closest('button, input, select, textarea, a, [data-ui-interactive="true"]') ||
         document.querySelector('[data-modal-overlay="true"]'))
     ) {
       return;
     }
 
-    this.sound.unlock();
-
     if (this.sim.state === 'title') {
       if (e.button === 0 || e.pointerType === 'touch') {
-        this.titleOrbitDragging = true;
-        this.titleOrbitLastX = e.clientX;
+        if (!this.titleOrbitDragging) {
+          this.titleOrbitDragging = true;
+          this.titleOrbitPointerId = e.pointerId;
+          this.titleOrbitLastX = e.clientX;
+        }
       }
       return;
     }
 
     if (this.sim.state === 'playing') {
       if (e.pointerType === 'touch') {
-        this.activeTouchId = e.pointerId;
-        this.handlePointerMove(e);
+        // Touch canvas strictly steers in 'drag' mode; dedicated NOS/BRK buttons handle boost & braking.
+        // Never set pointerDown=true on touch so steering never burns Nitrous unintentionally!
+        if (this.touchControlMode === 'drag') {
+          const claimed = beginTouchDrag(
+            this.touchDragSession,
+            e.pointerId,
+            e.clientX,
+            this.sim.player.x,
+          );
+          if (claimed) {
+            this.input.mouseTargetX = this.sim.player.x;
+            this.input.useMouseSteering = true;
+          }
+        }
+        return;
       }
-      if (e.button === 0 || e.pointerType === 'touch') {
+      if (e.button === 0) {
         this.pointerDown = true;
         this.syncInputFromKeys();
       }
@@ -845,17 +943,61 @@ export class MidnightMaxEngine {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
-    if (e.pointerType === 'touch' && e.pointerId === this.activeTouchId) {
-      this.activeTouchId = null;
+    if (this.titleOrbitPointerId === e.pointerId) {
+      this.titleOrbitDragging = false;
+      this.titleOrbitPointerId = null;
+    }
+    if (e.pointerType === 'touch') {
+      if (endTouchDrag(this.touchDragSession, e.pointerId)) {
+        // Hold current lane smoothly once thumb lifts instead of snapping back
+        this.input.mouseTargetX = this.sim.player.x;
+        this.input.useMouseSteering = false;
+      }
+      return;
     }
     this.pointerDown = false;
     this.titleOrbitDragging = false;
     this.syncInputFromKeys();
   };
 
+  private handlePointerCancel = (e: PointerEvent): void => {
+    if (this.titleOrbitPointerId === e.pointerId) {
+      this.titleOrbitDragging = false;
+      this.titleOrbitPointerId = null;
+    }
+    if (e.pointerType === 'touch') {
+      if (endTouchDrag(this.touchDragSession, e.pointerId)) {
+        this.input.mouseTargetX = this.sim.player.x;
+        this.input.useMouseSteering = false;
+      }
+      return;
+    }
+    this.pointerDown = false;
+    this.syncInputFromKeys();
+  };
+
   // --- Public UI Controls ---
 
+  public setTouchSteerLeft(held: boolean): void {
+    this.sound.unlock();
+    this.touchSteerLeftHeld = held;
+    if (held) {
+      this.input.useMouseSteering = false;
+    }
+    this.syncInputFromKeys();
+  }
+
+  public setTouchSteerRight(held: boolean): void {
+    this.sound.unlock();
+    this.touchSteerRightHeld = held;
+    if (held) {
+      this.input.useMouseSteering = false;
+    }
+    this.syncInputFromKeys();
+  }
+
   public setTouchBrake(held: boolean): void {
+    this.sound.unlock();
     this.touchBrakeHeld = held;
     this.syncInputFromKeys();
   }
@@ -864,6 +1006,26 @@ export class MidnightMaxEngine {
     this.sound.unlock();
     this.touchNitrousHeld = held;
     this.syncInputFromKeys();
+  }
+
+  public setTouchControlMode(mode: TouchControlMode): void {
+    const normalized = normalizeTouchControlMode(mode);
+    if (this.touchControlMode === normalized) return;
+    this.touchControlMode = normalized;
+    this.touchSteerLeftHeld = false;
+    this.touchSteerRightHeld = false;
+    resetTouchDrag(this.touchDragSession);
+    this.input.useMouseSteering = false;
+    this.syncInputFromKeys();
+    saveSettings({ touchControlMode: normalized });
+    this.pushHudState(true);
+  }
+
+  public setTouchSensitivity(sensitivity: number): void {
+    const clamped = clampTouchSensitivity(sensitivity);
+    this.touchSensitivity = clamped;
+    saveSettings({ touchSensitivity: clamped });
+    this.pushHudState(true);
   }
 
   public startGame(fromUserGesture = true): void {
@@ -1347,6 +1509,8 @@ export class MidnightMaxEngine {
       musicEnabled: this.sound.isMusicEnabled(),
       musicVolume: this.sound.getMusicVolume(),
       trafficMode: this.trafficMode,
+      touchControlMode: this.touchControlMode,
+      touchSensitivity: this.touchSensitivity,
       inOncomingLane: this.sim.inOncomingLane,
       oncomingRiskActive:
         this.sim.state === 'playing' &&
@@ -1568,6 +1732,7 @@ export class MidnightMaxEngine {
 
     for (const nm of events.nearMisses) {
       this.sound.playNearMiss(nm.side, nm.tier, nm.overdriveJustActivated);
+      triggerMobileHaptic(nm.overdriveJustActivated ? [18, 24, 24] : 12);
       if (nm.brushSparks) {
         const nmLat = getHighwayLateralOffset(this.sim.distanceMeters - nm.worldZ);
         this.effects.emitSparks(nm.worldX + nmLat, 0.65, nm.worldZ, 12, -nm.side, false);
@@ -1591,6 +1756,7 @@ export class MidnightMaxEngine {
     if (events.missionCompleted) {
       const mc = events.missionCompleted;
       this.sound.playMissionComplete();
+      triggerMobileHaptic([16, 20, 22]);
       this.triggerCallout(
         'CONTRACT COMPLETE',
         `+${mc.coinReward} COINS  ·  +${mc.scoreReward.toLocaleString()} PTS  ·  +20% NOS`,
@@ -1602,6 +1768,7 @@ export class MidnightMaxEngine {
 
     if (events.crashTriggered && events.crashPoint) {
       this.sound.playCrash();
+      triggerMobileHaptic([32, 24, 52]);
       const crashLat = getHighwayLateralOffset(this.sim.distanceMeters - events.crashPoint.z);
       this.effects.emitSparks(
         events.crashPoint.x + crashLat,
@@ -1642,6 +1809,7 @@ export class MidnightMaxEngine {
 
     if (events.slingshotTriggered) {
       this.sound.playSlingshot();
+      triggerMobileHaptic(18);
       this.triggerCallout(
         'SLIPSTREAM SLINGSHOT',
         `+${events.slingshotPoints.toLocaleString()}  ·  +15% NOS`,
@@ -1653,6 +1821,7 @@ export class MidnightMaxEngine {
 
     if (events.shieldAbsorbed && events.crashPoint) {
       this.sound.playShieldAbsorb();
+      triggerMobileHaptic([22, 18, 28]);
       const shieldLat = getHighwayLateralOffset(this.sim.distanceMeters - events.crashPoint.z);
       this.effects.emitSparks(
         events.crashPoint.x + shieldLat,
@@ -2161,52 +2330,62 @@ export class MidnightMaxEngine {
   private updateCamera(dt: number): void {
     const p = this.sim.player;
     const speedNorm = clamp((p.speedKmh - 140) / 230, 0, 1);
+    const camAdj = computeResponsiveCameraAdjustment(this.camera.aspect);
 
     if (this.sim.state === 'title') {
-      // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center,
-      // tracking road curvature seamlessly so the car never drifts out of frame during title cruise!
+      // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center
+      // on desktop, and centered cleanly above the bottom garage dock on portrait mobile viewports.
       const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
       const sway = Math.sin(this.elapsedTime * 0.36);
+      const portraitFactor = 1 - camAdj.titleLookOffsetScale;
       this.titleOrbitYaw = damp(this.titleOrbitYaw, this.titleOrbitTargetYaw, 8, dt);
-      const baseDx = -2.45 + sway * 0.38;
-      const baseDz = 5.85;
+      const baseDx =
+        -2.45 * (0.86 + 0.14 * camAdj.titleLookOffsetScale) + sway * 0.38;
+      const baseDz = 5.85 + camAdj.titleExtraDistZ;
       const cosY = Math.cos(this.titleOrbitYaw);
       const sinY = Math.sin(this.titleOrbitYaw);
       const orbitDx = baseDx * cosY + baseDz * sinY;
       const orbitDz = -baseDx * sinY + baseDz * cosY;
       const orbitBlend = clamp(Math.abs(this.titleOrbitYaw) * 2.2, 0, 1);
+      const titleLookZ = -6.5 * camAdj.titleLookOffsetScale - 0.8 * portraitFactor;
+      const titleLookXOffset =
+        -1.15 * camAdj.titleLookOffsetScale + 0.25 * portraitFactor;
 
       this._desiredCamPos.set(
         pWorldX + orbitDx,
-        1.56 + Math.cos(this.elapsedTime * 0.31) * 0.12 + orbitBlend * 0.14,
+        1.56 + camAdj.titleLiftY + Math.cos(this.elapsedTime * 0.31) * 0.12 + orbitBlend * 0.14,
         orbitDz,
       );
       this._desiredCamLook.set(
-        pWorldX - 1.15 * (1 - orbitBlend),
-        0.72 + orbitBlend * 0.06,
-        -6.5 * (1 - orbitBlend),
+        pWorldX + titleLookXOffset * (1 - orbitBlend),
+        0.72 + camAdj.titleLookOffsetY + orbitBlend * 0.06,
+        titleLookZ * (1 - orbitBlend),
       );
       this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-5.5 * dt));
       this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-5.5 * dt));
-      this.camFov = damp(this.camFov, 50, 4, dt);
+      this.camFov = damp(this.camFov, 50 + camAdj.extraFov * 0.45, 4, dt);
       this.camRoll = damp(this.camRoll, 0.01 * sway * (1 - orbitBlend), 4, dt);
     } else if (this.sim.state === 'rival_intro' && this.sim.activeRival) {
-      // Dramatic Rival Dossier freeze-frame: tighten FOV & angle slightly left so the glowing Rival Supercar
-      // sits unmistakably framed on the right half of the viewport beside the left-aligned Dossier card!
+      // Dramatic Rival Dossier freeze-frame: tighten FOV & frame Rival Supercar cleanly
+      // beside the desktop Dossier card or above the mobile Dossier sheet.
       const r = this.sim.activeRival;
       const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
       const rWorldX = r.x + getHighwayLateralOffset(this.sim.distanceMeters - r.z);
       const sway = Math.sin(this.elapsedTime * 0.85) * 0.24;
 
       this._desiredCamPos.set(
-        pWorldX * 0.55 + rWorldX * 0.45 - 2.25 + sway,
-        1.52,
-        -2.4,
+        pWorldX * 0.55 + rWorldX * 0.45 - 2.25 * camAdj.titleLookOffsetScale + sway,
+        1.52 + camAdj.titleLiftY * 0.6,
+        -2.4 + camAdj.rivalPullBack,
       );
-      this._desiredCamLook.set(rWorldX - 2.4, 0.82, r.z);
+      this._desiredCamLook.set(
+        rWorldX - 2.4 * camAdj.titleLookOffsetScale,
+        0.82 + camAdj.titleLookOffsetY * 0.5,
+        r.z,
+      );
       this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-6.5 * dt));
       this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-6.5 * dt));
-      this.camFov = damp(this.camFov, 46, 6.5, dt);
+      this.camFov = damp(this.camFov, 46 + camAdj.extraFov * 0.6, 6.5, dt);
       this.camRoll = damp(this.camRoll, -0.025, 6, dt);
     } else {
       // Active driving cameras: Tight Chase, Rain-Streaked Hood, or Low Bumper
@@ -2215,15 +2394,25 @@ export class MidnightMaxEngine {
 
       let targetFov =
         60 +
+        camAdj.extraFov +
         speedNorm * 13 +
         (p.nitrousActive ? 8 : 0) +
         (p.slingshotTimer > 0 ? 5 : 0) -
         (p.braking ? 3.5 : 0) +
         this.sim.overdriveIntensity * 3;
       if (this.cameraMode === 'chase') {
-        const pullBack = 5.45 + (p.nitrousActive ? 0.55 : 0) + (p.slingshotTimer > 0 ? 0.32 : 0) - (p.braking ? 0.38 : 0);
-        this._desiredCamPos.set(pWorldX * 0.94 - p.vx * 0.045, 2.08 - (p.nitrousActive ? 0.08 : 0), pullBack);
-        this._desiredCamLook.set(lookWorldX + p.vx * 0.16, 0.95, -24);
+        const pullBack =
+          5.45 +
+          camAdj.chasePullBack +
+          (p.nitrousActive ? 0.55 : 0) +
+          (p.slingshotTimer > 0 ? 0.32 : 0) -
+          (p.braking ? 0.38 : 0);
+        this._desiredCamPos.set(
+          pWorldX * 0.94 - p.vx * 0.045,
+          2.08 + camAdj.chaseLiftY - (p.nitrousActive ? 0.08 : 0),
+          pullBack,
+        );
+        this._desiredCamLook.set(lookWorldX + p.vx * 0.16, 0.95 - camAdj.chaseLiftY * 0.18, -24);
       } else if (this.cameraMode === 'hood') {
         targetFov += 6;
         this._desiredCamPos.set(pWorldX, 1.05, -0.98);
@@ -2235,7 +2424,7 @@ export class MidnightMaxEngine {
         this._desiredCamLook.set(lookWorldX + p.vx * 0.25, 0.62, -40);
       } else {
         // Bird's eye / Drone cam
-        targetFov = 55;
+        targetFov = 55 + camAdj.extraFov * 0.45;
         this._desiredCamPos.set(pWorldX * 0.5, 32, 4);
         this._desiredCamLook.set(lookWorldX * 0.3, 0, -18);
       }
@@ -2280,6 +2469,7 @@ export class MidnightMaxEngine {
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerCancel);
     window.removeEventListener('blur', this.handleFocusLoss);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);

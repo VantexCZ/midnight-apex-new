@@ -53,6 +53,7 @@ import type {
   RunStats,
   SimTickEvents,
   TimeOfDay,
+  TouchControlMode,
   TrafficEntity,
   TrafficMode,
   TrafficVehicleType,
@@ -89,6 +90,8 @@ export interface PersistentSettings {
   trafficMode: TrafficMode;
   musicEnabled: boolean;
   musicVolume: number;
+  touchControlMode: TouchControlMode;
+  touchSensitivity: number;
 }
 
 export const DEFAULT_SETTINGS: PersistentSettings = {
@@ -101,6 +104,8 @@ export const DEFAULT_SETTINGS: PersistentSettings = {
   trafficMode: 'one_way',
   musicEnabled: true,
   musicVolume: 0.55,
+  touchControlMode: 'drag',
+  touchSensitivity: 1.15,
 };
 
 export function loadSettings(storage?: Pick<Storage, 'getItem'> | null): PersistentSettings {
@@ -123,6 +128,11 @@ export function loadSettings(storage?: Pick<Storage, 'getItem'> | null): Persist
         typeof parsed.musicVolume === 'number' && Number.isFinite(parsed.musicVolume)
           ? Math.max(0, Math.min(1, parsed.musicVolume))
           : DEFAULT_SETTINGS.musicVolume,
+      touchControlMode: parsed.touchControlMode === 'buttons' ? 'buttons' : DEFAULT_SETTINGS.touchControlMode,
+      touchSensitivity:
+        typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
+          ? Math.max(0.6, Math.min(1.8, parsed.touchSensitivity))
+          : DEFAULT_SETTINGS.touchSensitivity,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

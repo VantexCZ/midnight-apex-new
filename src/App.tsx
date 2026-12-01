@@ -25,6 +25,7 @@ import type {
   HudSnapshot,
   QualityPreset,
   TimeOfDay,
+  TouchControlMode,
   TrafficMode,
   UpgradeCategory,
 } from './game/types';
@@ -54,6 +55,8 @@ function createInitialHud(): HudSnapshot {
     musicVolume: settings.musicVolume,
     showFps: settings.showFps,
     trafficMode: settings.trafficMode,
+    touchControlMode: settings.touchControlMode,
+    touchSensitivity: settings.touchSensitivity,
     inOncomingLane: false,
     oncomingRiskActive: false,
     activeMission: null,
@@ -89,8 +92,53 @@ export default function App() {
   });
   const [webglError, setWebglError] = useState<string | null>(null);
   const [mountNonce, setMountNonce] = useState(0);
+  const [viewportInfo, setViewportInfo] = useState(() => {
+    if (typeof window === 'undefined') {
+      return { showTouchControls: false, isPortraitCompact: false, isShortLandscape: false };
+    }
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const coarse = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    return {
+      showTouchControls: coarse || w < 640 || (h < 500 && w < 960),
+      isPortraitCompact: w < 640,
+      isShortLandscape: h < 480 && w >= 640,
+    };
+  });
   const bestScoreRef = useRef<number>(hud.records.bestScore);
   bestScoreRef.current = hud.records.bestScore;
+
+  useEffect(() => {
+    const updateViewport = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const coarse = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+      const nextShowTouch = coarse || w < 640 || (h < 500 && w < 960);
+      const nextPortrait = w < 640;
+      const nextShortLand = h < 480 && w >= 640;
+      setViewportInfo((prev) =>
+        prev.showTouchControls === nextShowTouch &&
+        prev.isPortraitCompact === nextPortrait &&
+        prev.isShortLandscape === nextShortLand
+          ? prev
+          : {
+              showTouchControls: nextShowTouch,
+              isPortraitCompact: nextPortrait,
+              isShortLandscape: nextShortLand,
+            },
+      );
+    };
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      mq?.removeEventListener?.('change', updateViewport);
+    };
+  }, []);
 
   // Direct DOM refs for 60Hz HUD telemetry without React reconciliation
   const scoreEl = useRef<HTMLSpanElement | null>(null);
@@ -562,11 +610,23 @@ export default function App() {
   const handlePreviewCar = useCallback((carId: CarId | null) => {
     engineRef.current?.previewCar(carId);
   }, []);
+  const handleTouchSteerLeft = useCallback((held: boolean) => {
+    engineRef.current?.setTouchSteerLeft(held);
+  }, []);
+  const handleTouchSteerRight = useCallback((held: boolean) => {
+    engineRef.current?.setTouchSteerRight(held);
+  }, []);
   const handleTouchBrake = useCallback((held: boolean) => {
     engineRef.current?.setTouchBrake(held);
   }, []);
   const handleTouchNitrous = useCallback((held: boolean) => {
     engineRef.current?.setTouchNitrous(held);
+  }, []);
+  const handleSetTouchControlMode = useCallback((mode: TouchControlMode) => {
+    engineRef.current?.setTouchControlMode(mode);
+  }, []);
+  const handleSetTouchSensitivity = useCallback((sensitivity: number) => {
+    engineRef.current?.setTouchSensitivity(sensitivity);
   }, []);
   const handleAcceptRival = useCallback(() => {
     engineRef.current?.acceptRivalChallenge();
@@ -624,7 +684,7 @@ export default function App() {
       if (threatLeftEl.current) threatLeftEl.current.style.opacity = '0';
       if (threatRightEl.current) threatRightEl.current.style.opacity = '0';
     }
-  }, [hud.gameState, focusHud]);
+  }, [hud.gameState, focusHud, viewportInfo.isPortraitCompact, viewportInfo.showTouchControls]);
 
   // Driver keyboard hotkeys for Focus HUD (H) and Quick Music Toggle (N)
   useEffect(() => {
@@ -721,12 +781,17 @@ export default function App() {
           hud={hud}
           refs={hudDomRefs}
           focusHud={focusHud}
+          showTouchControls={viewportInfo.showTouchControls}
+          isPortraitCompact={viewportInfo.isPortraitCompact}
+          isShortLandscape={viewportInfo.isShortLandscape}
           onToggleFocusHud={handleToggleFocusHud}
           onToggleMute={handleToggleMute}
           onToggleMusic={handleToggleMusic}
           onCycleCamera={handleCycleCamera}
           onPause={handlePause}
           onAcceptRival={handleAcceptRival}
+          onTouchSteerLeft={handleTouchSteerLeft}
+          onTouchSteerRight={handleTouchSteerRight}
           onTouchBrake={handleTouchBrake}
           onTouchNitrous={handleTouchNitrous}
         />
@@ -738,10 +803,13 @@ export default function App() {
           focusHud={focusHud}
           musicEnabled={hud.musicEnabled}
           cameraMode={hud.cameraMode}
+          showTouchControls={viewportInfo.showTouchControls}
+          touchControlMode={hud.touchControlMode}
           onToggleFps={handleToggleFps}
           onToggleFocusHud={handleToggleFocusHud}
           onToggleMusic={handleToggleMusic}
           onCycleCamera={handleCycleCamera}
+          onSetTouchControlMode={handleSetTouchControlMode}
           onResume={handleResume}
           onRestart={handleStart}
           onTitle={handleTitle}
@@ -753,6 +821,7 @@ export default function App() {
         <GameOverModal
           run={hud.lastRun}
           records={hud.records}
+          isMobile={viewportInfo.showTouchControls}
           onRestart={handleStart}
           onTitle={handleTitle}
           onOpenLeaderboard={() => setShowLeaderboard(true)}
@@ -782,6 +851,8 @@ export default function App() {
             musicEnabled={hud.musicEnabled}
             musicVolume={hud.musicVolume}
             showFps={hud.showFps}
+            touchControlMode={hud.touchControlMode}
+            touchSensitivity={hud.touchSensitivity}
             onSetQuality={handleSetQuality}
             onSetTimeOfDay={handleSetTimeOfDay}
             onSetTrafficMode={handleSetTrafficMode}
@@ -791,6 +862,8 @@ export default function App() {
             onSetMusicEnabled={handleSetMusicEnabled}
             onSetMusicVolume={handleSetMusicVolume}
             onToggleFps={handleToggleFps}
+            onSetTouchControlMode={handleSetTouchControlMode}
+            onSetTouchSensitivity={handleSetTouchSensitivity}
             onClose={() => setShowSettings(false)}
           />
         </Suspense>

@@ -3,16 +3,24 @@ import {
   ArrowUpDown,
   Gamepad2,
   Gauge,
+  Hand,
   Moon,
   Music,
   Palette,
   Settings,
+  Smartphone,
   Sunset,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { CameraMode, QualityPreset, TimeOfDay, TrafficMode } from '../game/types';
+import type {
+  CameraMode,
+  QualityPreset,
+  TimeOfDay,
+  TouchControlMode,
+  TrafficMode,
+} from '../game/types';
 
 export interface SettingsModalProps {
   quality: QualityPreset;
@@ -24,6 +32,8 @@ export interface SettingsModalProps {
   musicEnabled: boolean;
   musicVolume: number;
   showFps: boolean;
+  touchControlMode: TouchControlMode;
+  touchSensitivity: number;
   onSetQuality: (q: QualityPreset) => void;
   onSetTimeOfDay: (t: TimeOfDay) => void;
   onSetTrafficMode: (m: TrafficMode) => void;
@@ -33,6 +43,8 @@ export interface SettingsModalProps {
   onSetMusicEnabled: (enabled: boolean) => void;
   onSetMusicVolume: (volume: number) => void;
   onToggleFps: () => void;
+  onSetTouchControlMode: (mode: TouchControlMode) => void;
+  onSetTouchSensitivity: (sensitivity: number) => void;
   onClose: () => void;
 }
 
@@ -78,6 +90,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   musicEnabled,
   musicVolume,
   showFps,
+  touchControlMode,
+  touchSensitivity,
   onSetQuality,
   onSetTimeOfDay,
   onSetTrafficMode,
@@ -87,6 +101,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetMusicEnabled,
   onSetMusicVolume,
   onToggleFps,
+  onSetTouchControlMode,
+  onSetTouchSensitivity,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'graphics' | 'audio_hud' | 'controls'>('graphics');
@@ -105,8 +121,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 pointer-events-auto select-none"
-      style={{ background: 'rgba(4, 6, 11, 0.90)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center pointer-events-auto select-none"
+      style={{
+        background: 'rgba(4, 6, 11, 0.90)',
+        paddingTop: 'max(0.75rem, var(--safe-top))',
+        paddingBottom: 'max(0.75rem, var(--safe-bottom))',
+        paddingLeft: 'max(0.75rem, var(--safe-left))',
+        paddingRight: 'max(0.75rem, var(--safe-right))',
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Game Settings"
@@ -119,20 +141,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
     >
       <div
-        className="hud-panel hud-chamfer w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.9)] border border-white/15"
+        className="hud-panel hud-chamfer w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.9)] border border-white/15"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 sm:pb-4 border-b border-white/10 bg-white/[0.02]">
+        <div className="flex shrink-0 items-center justify-between gap-3 px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 sm:pb-4 border-b border-white/10 bg-white/[0.02]">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
               <Settings className="w-5 h-5 text-amber-300" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display font-bold text-base sm:text-xl tracking-[0.16em] text-white uppercase m-0 truncate">
-                Settings & Configuration
+              <h2 className="font-display font-bold text-base sm:text-xl tracking-[0.14em] sm:tracking-[0.16em] text-white uppercase m-0 truncate">
+                Settings<span className="hidden sm:inline"> &amp; Configuration</span>
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5 tracking-wide m-0">Customize your racing experience</p>
+              <p className="text-xs text-slate-400 mt-0.5 tracking-wide m-0 truncate">
+                Customize your racing experience
+              </p>
             </div>
           </div>
           <button
@@ -150,47 +174,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-white/10 px-4 sm:px-6 bg-black/30 overflow-x-auto">
+        <div className="flex shrink-0 border-b border-white/10 px-2 sm:px-6 bg-black/30 overflow-x-auto touch-scroll-x">
           <button
             type="button"
             onClick={() => setActiveTab('graphics')}
-            className={`py-3 px-3 sm:px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`flex-1 sm:flex-none justify-center py-3 px-2.5 sm:px-4 min-h-[44px] font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'graphics'
                 ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Palette className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Graphics & Atmosphere</span>
+            <Palette className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Graphics</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('audio_hud')}
-            className={`py-3 px-3 sm:px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`flex-1 sm:flex-none justify-center py-3 px-2.5 sm:px-4 min-h-[44px] font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'audio_hud'
                 ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Audio & HUD</span>
+            <Volume2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Audio<span className="hidden sm:inline"> &amp; HUD</span></span>
           </button>
           <button
             type="button"
+            data-testid="settings-tab-controls"
             onClick={() => setActiveTab('controls')}
-            className={`py-3 px-3 sm:px-4 font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`flex-1 sm:flex-none justify-center py-3 px-2.5 sm:px-4 min-h-[44px] font-display font-bold text-xs tracking-wider uppercase border-b-2 transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'controls'
                 ? 'border-amber-400 text-amber-300 bg-white/[0.03]'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Gamepad2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Controls & Camera</span>
+            <Gamepad2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Controls<span className="hidden sm:inline"> &amp; Camera</span></span>
           </button>
         </div>
 
         {/* Tab Contents */}
-        <div className="overflow-y-auto flex-1 px-6 py-5 space-y-6">
+        <div className="overflow-y-auto touch-scroll-y flex-1 px-4 sm:px-6 py-4 sm:py-5 space-y-5 sm:space-y-6">
           {activeTab === 'graphics' && (
             <>
               {/* Graphics Quality */}
@@ -543,51 +568,129 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              {/* Mobile Touch Controls */}
+              <div className="border-t border-white/10 pt-4">
+                <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
+                  Mobile Touch Controls
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    data-testid="touch-mode-drag"
+                    onClick={() => onSetTouchControlMode('drag')}
+                    className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
+                      touchControlMode === 'drag'
+                        ? 'bg-sky-500/20 border-sky-400/80 shadow-[0_0_15px_rgba(56,189,248,0.2)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded bg-sky-500/20 border border-sky-400/35 flex items-center justify-center shrink-0">
+                      <Hand className="w-5 h-5 text-sky-300" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        Thumb Drag
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Slide anywhere on the road to steer smoothly with dedicated BRK &amp; NOS pedals
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="touch-mode-buttons"
+                    onClick={() => onSetTouchControlMode('buttons')}
+                    className={`p-3.5 text-left rounded border transition-all cursor-pointer flex items-center gap-3 ${
+                      touchControlMode === 'buttons'
+                        ? 'bg-amber-500/20 border-amber-400/80 shadow-[0_0_15px_rgba(245,158,11,0.22)]'
+                        : 'bg-white/[0.03] border-white/10 hover:border-white/25 hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded bg-amber-500/20 border border-amber-400/35 flex items-center justify-center shrink-0">
+                      <Smartphone className="w-5 h-5 text-amber-300" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                        Steer Pedals
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Classic left-thumb ◄ / ► steering pedals with right-thumb BRK &amp; NOS
+                      </div>
+                    </div>
+                  </button>
+                </div>
+
+                {/* Drag Steering Sensitivity Slider */}
+                <div className="mt-3 p-3.5 rounded border border-white/10 bg-white/[0.02] flex items-center gap-3">
+                  <span className="text-[11px] font-semibold tracking-wider text-slate-300 uppercase shrink-0">
+                    Drag Sensitivity
+                  </span>
+                  <input
+                    type="range"
+                    data-testid="touch-sensitivity-slider"
+                    min={60}
+                    max={180}
+                    step={5}
+                    value={Math.round(touchSensitivity * 100)}
+                    disabled={touchControlMode !== 'drag'}
+                    onChange={(e) => onSetTouchSensitivity(Number(e.target.value) / 100)}
+                    aria-label="Touch drag steering sensitivity"
+                    className="flex-1 accent-sky-400 cursor-pointer disabled:opacity-40"
+                  />
+                  <span className="font-mono-num text-xs font-semibold text-sky-300 w-11 text-right tabular-nums">
+                    {Math.round(touchSensitivity * 100)}%
+                  </span>
+                </div>
+              </div>
+
               {/* Keybindings Reference */}
               <div className="border-t border-white/10 pt-4">
                 <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
                   Controls Guide
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
-                    <span className="text-slate-300">Steering</span>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
+                    <span className="text-slate-300">Touch Steering</span>
+                    <span className="font-mono text-sky-300 font-semibold text-right">
+                      {touchControlMode === 'drag' ? 'Slide Road' : '◄ / ► Pedals'}
+                    </span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
+                    <span className="text-slate-300">Touch Boost / Brake</span>
+                    <span className="font-mono text-amber-300 font-semibold text-right">NOS / BRK Pads</span>
+                  </div>
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
+                    <span className="text-slate-300">Desktop Steering</span>
                     <span className="font-mono text-amber-300 font-semibold">Mouse or A / D</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Nitrous Boost</span>
                     <span className="font-mono text-amber-300 font-semibold">Space / W / Click</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Tactical Brake</span>
                     <span className="font-mono text-rose-400 font-semibold">Hold S or ↓</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Slipstream Slingshot</span>
-                    <span className="font-mono text-emerald-300 font-semibold">Draft & Pull Out</span>
+                    <span className="font-mono text-emerald-300 font-semibold">Draft &amp; Pull Out</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Switch Camera</span>
                     <span className="font-mono text-sky-300 font-semibold">C</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Pause Game</span>
                     <span className="font-mono text-sky-300 font-semibold">P or Esc</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Focus HUD</span>
                     <span className="font-mono text-sky-300 font-semibold">H</span>
                   </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
+                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
                     <span className="text-slate-300">Toggle Music / Mute</span>
                     <span className="font-mono text-sky-300 font-semibold">N / M</span>
-                  </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
-                    <span className="text-slate-300">Toggle FPS</span>
-                    <span className="font-mono text-sky-300 font-semibold">F</span>
-                  </div>
-                  <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between">
-                    <span className="text-slate-300">Accept Rival Challenge</span>
-                    <span className="font-mono text-purple-300 font-semibold">Space / Click</span>
                   </div>
                 </div>
               </div>
@@ -596,19 +699,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-3.5 border-t border-white/10 bg-black/40">
-          <span className="text-xs text-slate-400">
-            Press <kbd className="px-1.5 py-0.5 bg-white/10 rounded text-[11px] font-mono text-slate-300">Esc</kbd> or click outside to save & close
+        <div className="flex shrink-0 items-center justify-between gap-3 px-4 sm:px-6 py-3 sm:py-3.5 border-t border-white/10 bg-black/40">
+          <span className="text-xs text-slate-400 hidden sm:inline">
+            Press <kbd className="px-1.5 py-0.5 bg-white/10 rounded text-[11px] font-mono text-slate-300">Esc</kbd> or click outside to save &amp; close
           </span>
+          <span className="text-xs text-slate-400 sm:hidden">Saved automatically</span>
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
               onClose();
             }}
-            className="hud-chamfer-sm px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-display font-bold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer shadow-[0_4px_16px_rgba(245,158,11,0.35)]"
+            className="hud-chamfer-sm min-h-[42px] px-5 sm:px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-display font-bold text-xs tracking-[0.16em] uppercase transition-colors cursor-pointer shadow-[0_4px_16px_rgba(245,158,11,0.35)] shrink-0"
           >
-            Apply & Close
+            Apply &amp; Close
           </button>
         </div>
       </div>
