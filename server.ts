@@ -4,7 +4,7 @@ import path from 'path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const PORT = Number(process.env.PORT) || 3000;
-const BASE_PATH = '/midnight-apex-new';
+const BASE_PATH = '/midnight-max';
 
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -178,7 +178,7 @@ async function startServer() {
           contents: prompt,
           config: {
             systemInstruction:
-              'You are the narrative director for MIDNIGHT APEX, a photorealistic rain-soaked midnight highway street-racing game. Output valid JSON strictly matching the schema.',
+              'You are the narrative director for MIDNIGHT MAX, a photorealistic rain-soaked midnight highway street-racing game. Output valid JSON strictly matching the schema.',
             responseMimeType: 'application/json',
             responseSchema: RIVAL_RESPONSE_SCHEMA,
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -229,7 +229,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MIDNIGHT APEX server listening on http://0.0.0.0:${PORT}${BASE_PATH}/`);
+    console.log(`MIDNIGHT MAX server listening on http://0.0.0.0:${PORT}${BASE_PATH}/`);
   });
 }
 

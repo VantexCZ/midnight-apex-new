@@ -10,7 +10,7 @@ import type {
   UpgradeCategory,
 } from './types';
 
-export const STORAGE_KEY_TUNING = 'midnight_apex_tuning_v1';
+export const STORAGE_KEY_TUNING = 'midnight_max_tuning_v1';
 export const MAX_UPGRADE_LEVEL = 3;
 
 export const UPGRADE_COSTS: readonly [number, number, number] = [75, 160, 280];

@@ -71,13 +71,13 @@ export const PLAYER_MAX_X = ROAD_HALF_WIDTH - PLAYER_HALF_WIDTH - 0.08; // 6.34m
 
 export const MAX_MULTIPLIER = 50;
 export const OVERDRIVE_CHAIN_THRESHOLD = 5;
-export const STORAGE_KEY = 'midnight_apex_records_v1';
-export const LEADERBOARD_KEY = 'midnight_apex_leaderboard_v1';
-export const STORAGE_KEY_COINS = 'midnight_apex_coins_v1';
-export const STORAGE_KEY_CARS = 'midnight_apex_unlocked_cars_v1';
-export const STORAGE_KEY_SELECTED_CAR = 'midnight_apex_selected_car_v1';
+export const STORAGE_KEY = 'midnight_max_records_v1';
+export const LEADERBOARD_KEY = 'midnight_max_leaderboard_v1';
+export const STORAGE_KEY_COINS = 'midnight_max_coins_v1';
+export const STORAGE_KEY_CARS = 'midnight_max_unlocked_cars_v1';
+export const STORAGE_KEY_SELECTED_CAR = 'midnight_max_selected_car_v1';
 export const MAX_LEADERBOARD_ENTRIES = 10;
-export const STORAGE_KEY_SETTINGS = 'midnight_apex_settings_v1';
+export const STORAGE_KEY_SETTINGS = 'midnight_max_settings_v1';
 
 export interface PersistentSettings {
   quality: QualityPreset;

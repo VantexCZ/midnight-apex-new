@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { GameHud, type HudDomRefs } from './components/GameHud';
 import { GameOverModal, PauseModal } from './components/Modals';
 import { TitleScreen } from './components/TitleScreen';
-import { MidnightApexEngine, type LiveTelemetryFrame } from './game/engine';
+import { MidnightMaxEngine, type LiveTelemetryFrame } from './game/engine';
 
 const LeaderboardModal = lazy(() =>
   import('./components/LeaderboardModal').then((m) => ({ default: m.LeaderboardModal })),
@@ -78,11 +78,11 @@ function createInitialHud(): HudSnapshot {
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const engineRef = useRef<MidnightApexEngine | null>(null);
+  const engineRef = useRef<MidnightMaxEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(createInitialHud);
   const [focusHud, setFocusHud] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem('midnight_apex_focus_hud_v1') === '1';
+      return window.localStorage.getItem('midnight_max_focus_hud_v1') === '1';
     } catch {
       return false;
     }
@@ -509,10 +509,10 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart') === '1';
 
-    let engine: MidnightApexEngine | null = null;
+    let engine: MidnightMaxEngine | null = null;
     try {
       setWebglError(null);
-      engine = new MidnightApexEngine(
+      engine = new MidnightMaxEngine(
         container,
         {
           onHudState: (snapshot) => {
@@ -590,7 +590,7 @@ export default function App() {
     setFocusHud((prev) => {
       const next = !prev;
       try {
-        window.localStorage.setItem('midnight_apex_focus_hud_v1', next ? '1' : '0');
+        window.localStorage.setItem('midnight_max_focus_hud_v1', next ? '1' : '0');
       } catch {
         // ignore storage errors
       }

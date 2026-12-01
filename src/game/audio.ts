@@ -2,7 +2,7 @@ import { AdaptiveMusicEngine } from './music';
 import type { CarId, NearMissTier } from './types';
 
 /**
- * Procedural Web Audio spatial synthesizer for MIDNIGHT APEX:
+ * Procedural Web Audio spatial synthesizer for MIDNIGHT MAX:
  * - Multi-oscillator V10 supercar engine rumble with dynamic RPM/gear pitch & formant filter
  * - Turbo blow-off flutter & exhaust backfire crackles
  * - Stereo-panned Doppler air-whoosh bursts on near-misses

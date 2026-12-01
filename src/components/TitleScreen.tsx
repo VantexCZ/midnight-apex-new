@@ -152,7 +152,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               viewBox="0 0 460 112"
               className="w-full h-auto overflow-visible drop-shadow-[0_6px_20px_rgba(0,0,0,0.85)]"
               role="img"
-              aria-label="MIDNIGHT APEX"
+              aria-label="MIDNIGHT MAX"
             >
               <path d="M2 54 L24 14 L42 14 L20 54 Z" fill="#e11d38" />
               <path d="M30 54 L46 26 L57 26 L41 54 Z" fill="#f59e0b" />
@@ -174,9 +174,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 fontFamily="Oxanium, sans-serif"
                 fontWeight="800"
                 fontSize="44"
-                letterSpacing="12"
+                letterSpacing="14"
               >
-                APEX
+                MAX
               </text>
               <path d="M2 108 L236 108 L244 104 L2 104 Z" fill="#e11d38" />
               <path d="M252 108 L334 108 L340 104 L258 104 Z" fill="rgba(245,158,11,0.8)" />

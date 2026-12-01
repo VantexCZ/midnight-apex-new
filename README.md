@@ -1,4 +1,4 @@
-# MIDNIGHT APEX — Version 2.1 (Slipstream & Precision Dynamics)
+# MIDNIGHT MAX — Version 2.1 (Slipstream & Precision Dynamics)
 
 > High-speed rain-soaked nocturnal highway near-miss racing in photorealistic 3D.
 

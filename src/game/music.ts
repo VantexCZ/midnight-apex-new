@@ -31,7 +31,7 @@ const LEAD_MOTIF: Array<number | null> = [
 ];
 
 /**
- * Pure procedural Web Audio 16th-note lookahead synthesizer for MIDNIGHT APEX.
+ * Pure procedural Web Audio 16th-note lookahead synthesizer for MIDNIGHT MAX.
  * Zero external audio assets — dynamically blends 4 nocturnal dark-synth stems
  * driven by speed, Nitrous, Oncoming risk, Apex Overdrive, Rival duels, and tunnel acoustics.
  */

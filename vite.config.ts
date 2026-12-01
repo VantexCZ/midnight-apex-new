@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/midnight-apex-new/',
+    base: '/midnight-max/',
     plugins: [
       react(),
       tailwindcss(),

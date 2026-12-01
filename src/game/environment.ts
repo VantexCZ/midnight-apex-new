@@ -844,7 +844,7 @@ export class HighwayEnvironment {
         `,
       );
     };
-    this.roadMat.customProgramCacheKey = () => 'midnight-apex-wet-puddle-ripples-v3';
+    this.roadMat.customProgramCacheKey = () => 'midnight-max-wet-puddle-ripples-v3';
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
     roadMesh.position.set(0, 0, -ROAD_LENGTH / 2 + 44);

@@ -141,7 +141,7 @@ function createSafeWebGLRenderer(): THREE.WebGLRenderer {
     : new Error('Unable to initialize WebGL graphics context.');
 }
 
-export class MidnightApexEngine {
+export class MidnightMaxEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
   private isSoftwareGl: boolean;
@@ -402,7 +402,7 @@ export class MidnightApexEngine {
     this.scene.add(this.highway.group);
 
     // Expose a lightweight read/test bridge for deterministic route & biome inspection
-    (window as unknown as Record<string, unknown>).__MIDNIGHT_APEX__ = {
+    (window as unknown as Record<string, unknown>).__MIDNIGHT_MAX__ = {
       getMapInfo: () => ({
         seed: this.currentMap.seed,
         routeCode: this.currentMap.routeCode,
@@ -2291,7 +2291,7 @@ export class MidnightApexEngine {
       window.removeEventListener('resize', this.handleResize);
     }
 
-    delete (window as unknown as Record<string, unknown>).__MIDNIGHT_APEX__;
+    delete (window as unknown as Record<string, unknown>).__MIDNIGHT_MAX__;
 
     this.trafficMeshes.clear();
 
