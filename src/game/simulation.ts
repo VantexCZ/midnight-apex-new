@@ -642,11 +642,68 @@ export class RaceSimulation {
   }
 
   public setTrafficMode(mode: TrafficMode): void {
+    const prev = this.trafficMode;
     this.trafficMode = mode;
     if (this.state === 'title') {
       const safeLane = mode === 'two_way' ? 2 : 1;
       this.player.x = LANE_CENTERS[safeLane];
       this.seedTitleTraffic();
+      this.inOncomingLane = false;
+      return;
+    }
+
+    if (prev !== mode) {
+      // Normalize existing left-lane traffic so opposing cars never pass through each other after a mid-run toggle
+      for (let i = this.traffic.length - 1; i >= 0; i--) {
+        const car = this.traffic[i];
+        if (car.crashed) continue;
+        if (mode === 'one_way') {
+          if (car.direction === -1) {
+            if (car.z > -42) {
+              // Remove close-range oncoming cars safely so they don't suddenly snap direction right in front of the player
+              this.traffic.splice(i, 1);
+            } else {
+              car.direction = 1;
+              car.speedMs = Math.max(24, Math.min(44, car.speedMs));
+            }
+          }
+        } else if (car.lane < 2) {
+          // Switching into two_way: abort cross-centerline lane changes and convert distant left-lane traffic cleanly
+          if (car.targetLane >= 2) {
+            car.targetLane = car.lane;
+            car.blinkerDir = 0;
+            car.blinkerTime = 0;
+          }
+          if (car.z > -58) {
+            this.traffic.splice(i, 1);
+          } else {
+            car.direction = -1;
+            car.targetLane = car.lane;
+            car.blinkerDir = 0;
+            car.blinkerTime = 0;
+            car.speedMs = Math.max(22, Math.min(34, car.speedMs));
+          }
+        } else if (car.targetLane < 2) {
+          // Right-lane car was blinking into lanes 0-1; keep it on the same-direction side
+          car.targetLane = car.lane;
+          car.blinkerDir = 0;
+          car.blinkerTime = 0;
+        }
+      }
+
+      this.inOncomingLane = mode === 'two_way' && this.player.x < -0.15;
+
+      // Replace an impossible oncoming_distance contract immediately if the player switches to one_way mid-run
+      if (mode === 'one_way' && this.activeMission?.type === 'oncoming_distance') {
+        this.activeMission = generateMission(
+          this.missionIndex++,
+          mode,
+          this.getEffectiveCarSpec().topSpeedKmh,
+          () => this.missionRand(),
+          'oncoming_distance',
+        );
+        this.lastMissionType = this.activeMission.type;
+      }
     }
   }
 
@@ -865,12 +922,22 @@ export class RaceSimulation {
       return fallbackLane;
     }
 
-    for (const lane of filtered) {
+    const prioritized =
+      this.trafficMode === 'two_way'
+        ? [...filtered].sort((a, b) => {
+            const aRight = a >= 2 ? 0 : 1;
+            const bRight = b >= 2 ? 0 : 1;
+            return aRight - bRight;
+          })
+        : filtered;
+
+    for (const lane of prioritized) {
       let clear = true;
       for (const car of this.traffic) {
         if (car.crashed) continue;
         if (car.lane === lane || car.targetLane === lane) {
-          if (Math.abs(car.z - referenceZ) < 26) {
+          const clearance = car.direction === -1 ? 65 : 26;
+          if (Math.abs(car.z - referenceZ) < clearance) {
             clear = false;
             break;
           }
@@ -879,7 +946,7 @@ export class RaceSimulation {
       if (clear) return lane;
     }
 
-    return filtered[0] ?? fallbackLane ?? (playerLane === 0 ? 1 : 0);
+    return prioritized[0] ?? fallbackLane ?? (playerLane === 0 ? 1 : 0);
   }
 
   public triggerRivalEncounter(profileOverride?: RivalProfile): RivalEntity {
@@ -1582,9 +1649,12 @@ export class RaceSimulation {
         break;
       }
 
-      // Near-miss triggers when passing alongside/just past the traffic vehicle
+      // Near-miss triggers when passing alongside/just past the traffic vehicle (swept-Z prevents tunneling at 434+ km/h)
       const passWindowZ = PLAYER_HALF_LENGTH + car.halfLength + 1.4;
-      if (!car.nearMissed && car.z > -passWindowZ * 0.25 && car.z < passWindowZ + 5.5) {
+      const inPassWindow =
+        (car.z > -passWindowZ * 0.25 && car.z < passWindowZ + 5.5) ||
+        (prevCarZ <= passWindowZ + 5.5 && car.z >= -passWindowZ * 0.25);
+      if (!car.nearMissed && inPassWindow) {
         const edgeGap = dx - (PLAYER_HALF_WIDTH + car.halfWidth);
         if (edgeGap >= -0.25 && this.player.speedKmh >= 135) {
           const result = evaluateNearMissTier(Math.max(0, edgeGap));
@@ -1920,8 +1990,11 @@ export class RaceSimulation {
     for (const car of this.traffic) {
       if (car.crashed) continue;
       if (car.lane === lane || car.targetLane === lane) {
-        // Negative z is further ahead; check from slightly behind rival to lookAheadMeters ahead
-        if (car.z <= rivalZ + 9 && car.z >= rivalZ - lookAheadMeters) {
+        // Oncoming traffic closes ~2x faster than same-direction traffic; extend lookahead so rival weaves early
+        const effectiveLookAhead =
+          car.direction === -1 ? Math.max(lookAheadMeters, 118) : lookAheadMeters;
+        // Negative z is further ahead; check from slightly behind rival to effectiveLookAhead ahead
+        if (car.z <= rivalZ + 9 && car.z >= rivalZ - effectiveLookAhead) {
           return false;
         }
       }
@@ -1931,25 +2004,34 @@ export class RaceSimulation {
 
   private chooseBestRivalLane(rival: RivalEntity): number {
     const lookAhead = 62;
-    if (this.isRivalLaneClear(rival.targetLane, rival.z, lookAhead)) {
+    const isTwoWay = this.trafficMode === 'two_way';
+    // In two-way mode, if rival is in an oncoming lane, actively look to return to a clear same-direction lane
+    const preferKeepCurrent =
+      this.isRivalLaneClear(rival.targetLane, rival.z, lookAhead) &&
+      (!isTwoWay || rival.targetLane >= 2);
+    if (preferKeepCurrent) {
       return rival.targetLane;
     }
 
-    // Score each lane by distance to nearest blocking traffic ahead + proximity to current lane
+    // Score each lane by effective time-weighted clearance ahead + oncoming awareness + proximity
     let bestLane = rival.targetLane;
     let bestScore = -Infinity;
     for (let lane = 0; lane < LANE_COUNT; lane++) {
-      let nearestAhead = 220;
+      let nearestEffectiveAhead = 220;
       let sideBlocked = false;
       for (const car of this.traffic) {
         if (car.crashed) continue;
         if (car.lane === lane || car.targetLane === lane) {
           const dzAhead = rival.z - car.z; // positive when car is ahead of rival
-          if (dzAhead > -7 && dzAhead < 8) {
+          if (dzAhead > -7 && dzAhead < (car.direction === -1 ? 16 : 8)) {
             sideBlocked = true;
           }
-          if (dzAhead > 0 && dzAhead < nearestAhead) {
-            nearestAhead = dzAhead;
+          if (dzAhead > 0) {
+            // Discount oncoming distance by half because closing speed is ~2x higher
+            const effectiveDz = car.direction === -1 ? dzAhead * 0.48 : dzAhead;
+            if (effectiveDz < nearestEffectiveAhead) {
+              nearestEffectiveAhead = effectiveDz;
+            }
           }
         }
       }
@@ -1957,7 +2039,13 @@ export class RaceSimulation {
       // Bonus for passing canSpawnInLane safety check at rival's Z
       const spawnSafeBonus = this.canSpawnInLane(lane, rival.z, rival.halfLength) ? 18 : 0;
       const laneMovePenalty = Math.abs(lane - rival.lane) * 9;
-      const score = nearestAhead + spawnSafeBonus - laneMovePenalty - (sideBlocked ? 180 : 0);
+      const oncomingLanePenalty = isTwoWay && lane < 2 ? 32 : 0;
+      const score =
+        nearestEffectiveAhead +
+        spawnSafeBonus -
+        laneMovePenalty -
+        oncomingLanePenalty -
+        (sideBlocked ? 180 : 0);
       if (score > bestScore) {
         bestScore = score;
         bestLane = lane;

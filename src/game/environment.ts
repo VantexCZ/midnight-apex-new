@@ -271,7 +271,9 @@ export class HighwayEnvironment {
   // Instanced overhead steel lattice gantries
   private gantrySteelInstanced!: THREE.InstancedMesh;
   private gantryLedInstanced!: THREE.InstancedMesh;
-  private gantryLaneStatusInstanced!: THREE.InstancedMesh;
+  private gantryLaneLeftInstanced!: THREE.InstancedMesh;
+  private gantryLaneRightInstanced!: THREE.InstancedMesh;
+  private gantryLaneLeftMat!: THREE.MeshStandardMaterial;
   private gantrySigns: THREE.Mesh[] = [];
   private gantryZ: Float32Array = new Float32Array(GANTRY_COUNT);
 
@@ -1128,16 +1130,25 @@ export class HighwayEnvironment {
     this.gantryLedInstanced.frustumCulled = false;
     this.group.add(this.gantryLedInstanced);
 
-    // Glowing green LED lane-open status beacons centered over each of the 4 lanes
+    // Glowing overhead LED lane-status beacons centered over left (0-1) and right (2-3) lanes
+    // Left pair dynamically shifts to amber warning in Two-Way oncoming mode
     const laneLampRaw = new THREE.BoxGeometry(0.55, 0.22, 0.10);
-    const laneLampParts: THREE.BufferGeometry[] = [];
+    const leftLaneParts: THREE.BufferGeometry[] = [];
+    const rightLaneParts: THREE.BufferGeometry[] = [];
     for (let lane = 0; lane < 4; lane++) {
       const lx = -ROAD_HALF_WIDTH + LANE_WIDTH * (lane + 0.5);
-      laneLampParts.push(bakeGeometry(laneLampRaw, lx, 6.45, 0.52));
+      const baked = bakeGeometry(laneLampRaw, lx, 6.45, 0.52);
+      if (lane < 2) {
+        leftLaneParts.push(baked);
+      } else {
+        rightLaneParts.push(baked);
+      }
     }
     laneLampRaw.dispose();
-    const mergedLaneStatus = this.track(mergeStaticGeometries(laneLampParts));
-    const laneStatusMat = this.track(
+    const mergedLeftLanes = this.track(mergeStaticGeometries(leftLaneParts));
+    const mergedRightLanes = this.track(mergeStaticGeometries(rightLaneParts));
+
+    this.gantryLaneLeftMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0x34d399,
         emissive: new THREE.Color(0x10b981),
@@ -1145,13 +1156,27 @@ export class HighwayEnvironment {
         roughness: 0.15,
       }),
     );
-    this.gantryLaneStatusInstanced = new THREE.InstancedMesh(
-      mergedLaneStatus,
-      laneStatusMat,
+    const rightLaneStatusMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x34d399,
+        emissive: new THREE.Color(0x10b981),
+        emissiveIntensity: 2.8,
+        roughness: 0.15,
+      }),
+    );
+    this.gantryLaneLeftInstanced = new THREE.InstancedMesh(
+      mergedLeftLanes,
+      this.gantryLaneLeftMat,
       GANTRY_COUNT,
     );
-    this.gantryLaneStatusInstanced.frustumCulled = false;
-    this.group.add(this.gantryLaneStatusInstanced);
+    this.gantryLaneRightInstanced = new THREE.InstancedMesh(
+      mergedRightLanes,
+      rightLaneStatusMat,
+      GANTRY_COUNT,
+    );
+    this.gantryLaneLeftInstanced.frustumCulled = false;
+    this.gantryLaneRightInstanced.frustumCulled = false;
+    this.group.add(this.gantryLaneLeftInstanced, this.gantryLaneRightInstanced);
 
     // Retro-reflective weathered aluminum highway sign board
     const signGeo = this.track(new THREE.BoxGeometry(12.2, 2.85, 0.16));
@@ -1202,13 +1227,15 @@ export class HighwayEnvironment {
       this._dummy.updateMatrix();
       this.gantrySteelInstanced.setMatrixAt(i, this._dummy.matrix);
       this.gantryLedInstanced.setMatrixAt(i, this._dummy.matrix);
-      this.gantryLaneStatusInstanced.setMatrixAt(i, this._dummy.matrix);
+      this.gantryLaneLeftInstanced.setMatrixAt(i, this._dummy.matrix);
+      this.gantryLaneRightInstanced.setMatrixAt(i, this._dummy.matrix);
       this.gantrySigns[i].position.set(curve.lateralOffset, 7.82, z + 0.50);
       this.gantrySigns[i].rotation.y = -curve.curvature * 0.015;
     }
     this.gantrySteelInstanced.instanceMatrix.needsUpdate = true;
     this.gantryLedInstanced.instanceMatrix.needsUpdate = true;
-    this.gantryLaneStatusInstanced.instanceMatrix.needsUpdate = true;
+    this.gantryLaneLeftInstanced.instanceMatrix.needsUpdate = true;
+    this.gantryLaneRightInstanced.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -2761,6 +2788,17 @@ export class HighwayEnvironment {
     if (this.studsInstanced.instanceColor) {
       this.studsInstanced.instanceColor.needsUpdate = true;
     }
+
+    // Switch overhead gantry beacons over lanes 0-1 to warning amber in two-way oncoming mode
+    if (this.gantryLaneLeftMat) {
+      if (mode === 'two_way') {
+        this.gantryLaneLeftMat.color.setHex(0xf59e0b);
+        this.gantryLaneLeftMat.emissive.setHex(0xef4444);
+      } else {
+        this.gantryLaneLeftMat.color.setHex(0x34d399);
+        this.gantryLaneLeftMat.emissive.setHex(0x10b981);
+      }
+    }
   }
 
   public setLightning(val: number): void {
@@ -3045,6 +3083,13 @@ export class HighwayEnvironment {
     const showSkyArches = showOutdoor && style.skyArchesEnabled;
 
     this.bridgeGroup.visible = showOutdoor && style.distantBridgeVisible;
+    this.gantrySteelInstanced.visible = showOutdoor;
+    this.gantryLedInstanced.visible = showOutdoor;
+    this.gantryLaneLeftInstanced.visible = showOutdoor;
+    this.gantryLaneRightInstanced.visible = showOutdoor;
+    for (let i = 0; i < this.gantrySigns.length; i++) {
+      this.gantrySigns[i].visible = showOutdoor;
+    }
     this.overpassConcreteInstanced.visible = showOverpasses;
     this.overpassSteelInstanced.visible = showOverpasses;
     this.overpassLightInstanced.visible = showOverpasses;

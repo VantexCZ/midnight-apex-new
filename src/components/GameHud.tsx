@@ -678,13 +678,25 @@ export const GameHud: React.FC<GameHudProps> = ({
 
               {/* 10-segment motorsport RPM shift strip */}
               <div ref={refs.rpmLedsRef} className="grid grid-cols-10 gap-1 h-2">
-                {RPM_SEGMENTS.map((idx) => (
-                  <div
-                    key={idx}
-                    data-rpm-seg={idx}
-                    className="h-full bg-white/12 transition-colors duration-75"
-                  />
-                ))}
+                {RPM_SEGMENTS.map((idx) => {
+                  const lit = idx < Math.round(hud.rpm * 10);
+                  return (
+                    <div
+                      key={idx}
+                      data-rpm-seg={idx}
+                      className="h-full transition-colors duration-75"
+                      style={{
+                        backgroundColor: lit
+                          ? idx >= 8
+                            ? '#e11d38'
+                            : idx >= 6
+                              ? '#f59e0b'
+                              : '#38bdf8'
+                          : 'rgba(255,255,255,0.1)',
+                      }}
+                    />
+                  );
+                })}
               </div>
 
               {/* High-visibility Nitrous Gauge (readable purely with peripheral vision) */}

@@ -502,21 +502,34 @@ export default function App() {
     engineRef.current?.setMusicEnabled(!hud.musicEnabled);
   }, [hud.musicEnabled]);
 
+  // Clear peripheral edge threat glare whenever not actively driving (e.g., Pause / Rival Dossier)
+  useEffect(() => {
+    if (hud.gameState !== 'playing') {
+      if (threatLeftEl.current) threatLeftEl.current.style.opacity = '0';
+      if (threatRightEl.current) threatRightEl.current.style.opacity = '0';
+    }
+  }, [hud.gameState]);
+
   // Driver keyboard hotkeys for Focus HUD (H) and Quick Music Toggle (N)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      if (document.querySelector('[data-modal-overlay="true"]')) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
       if (e.code === 'KeyH') {
-        handleToggleFocusHud();
+        if (hud.gameState === 'playing' || hud.gameState === 'paused') {
+          handleToggleFocusHud();
+        }
       } else if (e.code === 'KeyN') {
         handleToggleMusic();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleFocusHud, handleToggleMusic]);
+  }, [handleToggleFocusHud, handleToggleMusic, hud.gameState]);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#04060b]">

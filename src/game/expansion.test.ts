@@ -17,6 +17,7 @@ import {
 } from './missions';
 import {
   computeRecommendedEscapeLane,
+  enforceTrafficCorridorSafety,
   evaluateCorridorPassability,
 } from './corridorGuard';
 import { CAR_CATALOG, LANE_CENTERS, RaceSimulation } from './simulation';
@@ -376,3 +377,206 @@ test('corridorGuard: keeps passable escape lane under dense two-way oncoming tra
   const escapeLane = computeRecommendedEscapeLane(traffic, 3, 135, true);
   assert.equal(escapeLane, 3);
 });
+
+test('mid-run setTrafficMode: normalizes opposing traffic and replaces impossible oncoming contract', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 901);
+  sim.setTrafficMode('two_way');
+  sim.startRun('apex_gtr');
+  assert.equal(sim.activeMission?.type, 'oncoming_distance');
+
+  // Seed both close-range and distant oncoming traffic on lanes 0-1
+  sim.traffic = [
+    {
+      id: 701,
+      type: 'sedan',
+      lane: 0,
+      targetLane: 0,
+      x: LANE_CENTERS[0],
+      z: -24,
+      speedMs: 30,
+      direction: -1,
+      halfWidth: 0.92,
+      halfLength: 2.3,
+      height: 1.45,
+      colorIndex: 0,
+      nearMissed: false,
+      laneChangeTimer: 10,
+      blinkerDir: 0,
+      blinkerTime: 0,
+      crashed: false,
+      crashVx: 0,
+      crashVz: 0,
+      crashSpin: 0,
+      yaw: 0,
+    },
+    {
+      id: 702,
+      type: 'suv',
+      lane: 1,
+      targetLane: 1,
+      x: LANE_CENTERS[1],
+      z: -110,
+      speedMs: 30,
+      direction: -1,
+      halfWidth: 1.0,
+      halfLength: 2.5,
+      height: 1.75,
+      colorIndex: 1,
+      nearMissed: false,
+      laneChangeTimer: 10,
+      blinkerDir: 0,
+      blinkerTime: 0,
+      crashed: false,
+      crashVx: 0,
+      crashVz: 0,
+      crashSpin: 0,
+      yaw: 0,
+    },
+  ];
+  sim.player.x = LANE_CENTERS[0];
+  sim.inOncomingLane = true;
+
+  sim.pause();
+  sim.setTrafficMode('one_way');
+
+  // Close oncoming car removed; distant oncoming car converted to same-way
+  assert.equal(sim.traffic.some((c) => c.id === 701), false);
+  const distant = sim.traffic.find((c) => c.id === 702);
+  assert.ok(distant);
+  assert.equal(distant.direction, 1);
+  assert.equal(sim.inOncomingLane, false);
+  assert.notEqual(
+    sim.activeMission?.type,
+    'oncoming_distance',
+    'Switching to one_way mid-run must replace impossible oncoming_distance contract',
+  );
+});
+
+test('swept-Z head-on near-miss fires reliably at 434+ km/h across a coarse frame', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 902);
+  sim.setTrafficMode('two_way');
+  sim.startRun('valkyrie_xr');
+  sim.traffic = [];
+  sim.player.x = LANE_CENTERS[2];
+  sim.player.speedMs = 122; // ~439 km/h
+  sim.traffic.push({
+    id: 801,
+    type: 'motorcycle',
+    lane: 1,
+    targetLane: 1,
+    x: LANE_CENTERS[2] - 2.05,
+    z: -1.8, // in 0.05s at ~152 m/s closing speed, jumps to +5.8m (past center without swept check!)
+    speedMs: 30,
+    direction: -1,
+    halfWidth: 0.45,
+    halfLength: 1.12,
+    height: 1.15,
+    colorIndex: 0,
+    nearMissed: false,
+    laneChangeTimer: 99,
+    blinkerDir: 0,
+    blinkerTime: 0,
+    crashed: false,
+    crashVx: 0,
+    crashVz: 0,
+    crashSpin: 0,
+    yaw: 0,
+  });
+
+  const events = sim.step(0.05, {
+    ...NEUTRAL_INPUT,
+    mouseTargetX: LANE_CENTERS[2],
+    useMouseSteering: true,
+  });
+  assert.equal(events.nearMisses.length, 1);
+  assert.equal(events.nearMisses[0].oncoming, true);
+});
+
+test('two-way Rival AI avoids oncoming traffic early and favors clear same-direction lanes', () => {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 903);
+  sim.setTrafficMode('two_way');
+  sim.startRun('apex_gtr');
+  sim.traffic = [];
+  sim.player.x = LANE_CENTERS[2];
+
+  const rival = sim.triggerRivalEncounter();
+  rival.phase = 'racing';
+  rival.lane = 1;
+  rival.targetLane = 1;
+  rival.x = LANE_CENTERS[1];
+  rival.z = -18;
+  rival.laneSwitchCooldown = 0;
+
+  // Place an oncoming car 95m ahead in lane 1 (beyond old 62m lookahead, inside new 118m lookahead)
+  sim.traffic.push({
+    id: 811,
+    type: 'sedan',
+    lane: 1,
+    targetLane: 1,
+    x: LANE_CENTERS[1],
+    z: -113,
+    speedMs: 30,
+    direction: -1,
+    halfWidth: 0.92,
+    halfLength: 2.3,
+    height: 1.45,
+    colorIndex: 0,
+    nearMissed: false,
+    laneChangeTimer: 99,
+    blinkerDir: 0,
+    blinkerTime: 0,
+    crashed: false,
+    crashVx: 0,
+    crashVz: 0,
+    crashSpin: 0,
+    yaw: 0,
+  });
+
+  sim.step(1 / 30, { ...NEUTRAL_INPUT, mouseTargetX: LANE_CENTERS[2], useMouseSteering: true });
+  assert.ok(
+    (sim.activeRival?.targetLane ?? 0) >= 2,
+    `Expected rival to move out of oncoming lane into same-direction lane (2 or 3), got lane ${sim.activeRival?.targetLane}`,
+  );
+});
+
+test('corridorGuard: emergency breaker eases speed of oncoming vehicle instead of accelerating into choke', () => {
+  const mkCar = (id: number, lane: number, z: number, speedMs: number, direction: 1 | -1): TrafficEntity => ({
+    id,
+    type: 'sedan',
+    lane,
+    targetLane: lane,
+    x: LANE_CENTERS[lane],
+    z,
+    speedMs,
+    direction,
+    halfWidth: 0.92,
+    halfLength: 2.3,
+    height: 1.45,
+    colorIndex: 0,
+    nearMissed: false,
+    laneChangeTimer: 10,
+    blinkerDir: 0,
+    blinkerTime: 0,
+    crashed: false,
+    crashVx: 0,
+    crashVz: 0,
+    crashSpin: 0,
+    yaw: 0,
+  });
+
+  // 4-lane wall where oncoming lane-0 car is furthest ahead (breaker candidate)
+  const traffic: TrafficEntity[] = [
+    mkCar(1, 0, -48, 32, -1),
+    mkCar(2, 1, -44, 30, -1),
+    mkCar(3, 2, -45, 28, 1),
+    mkCar(4, 3, -44, 28, 1),
+  ];
+  const initialSpeed = traffic[0].speedMs;
+  const result = enforceTrafficCorridorSafety(traffic, 65, 1 / 60, null);
+  assert.equal(result.passableAfter, true);
+  assert.ok(
+    traffic[0].speedMs <= initialSpeed,
+    `Oncoming breaker pushed ahead must ease speed (was ${initialSpeed}, now ${traffic[0].speedMs})`,
+  );
+});
+

@@ -414,12 +414,17 @@ export function enforceTrafficCorridorSafety(
     const canPushAhead = !hasSameLaneOverlap(traffic, breaker, pushAheadZ);
     const canPushBehind = pushBehindZ < -20 && !hasSameLaneOverlap(traffic, breaker, pushBehindZ);
 
+    const isOncomingBreaker = (breaker.direction ?? 1) === -1;
+
     let resolved = false;
     if (canPushAhead) {
       breaker.z = pushAheadZ;
       const testAhead = evaluateCorridorPassability(traffic, playerSpeedMs);
       if (testAhead.passable || (testAhead.chokeZ !== null && testAhead.chokeZ < chokeZ - 8)) {
-        breaker.speedMs = Math.min(66, breaker.speedMs + 5.5);
+        // Same-direction vehicles accelerate to open the gap ahead; oncoming vehicles ease speed so they don't rush back into the choke
+        breaker.speedMs = isOncomingBreaker
+          ? Math.max(18, breaker.speedMs - 3.5)
+          : Math.min(66, breaker.speedMs + 5.5);
         adjustedVehicles += 1;
         check = testAhead;
         resolved = true;
@@ -432,7 +437,9 @@ export function enforceTrafficCorridorSafety(
       breaker.z = pushBehindZ;
       const testBehind = evaluateCorridorPassability(traffic, playerSpeedMs);
       if (testBehind.passable || (testBehind.chokeZ !== null && testBehind.chokeZ < chokeZ - 8)) {
-        breaker.speedMs = Math.max(15, breaker.speedMs - 5.5);
+        breaker.speedMs = isOncomingBreaker
+          ? Math.min(44, breaker.speedMs + 3.5)
+          : Math.max(15, breaker.speedMs - 5.5);
         adjustedVehicles += 1;
         check = testBehind;
         resolved = true;
@@ -450,9 +457,11 @@ export function enforceTrafficCorridorSafety(
           adjustedVehicles += 1;
         }
       } else {
-        // Close-range emergency separation: pull ahead further and speed up to clear the choke
+        // Close-range emergency separation: pull ahead further and open the gap cleanly by travel direction
         breaker.z -= 26;
-        breaker.speedMs = Math.min(68, breaker.speedMs + 7.5);
+        breaker.speedMs = isOncomingBreaker
+          ? Math.max(16, breaker.speedMs - 4.5)
+          : Math.min(68, breaker.speedMs + 7.5);
         adjustedVehicles += 1;
       }
       check = evaluateCorridorPassability(traffic, playerSpeedMs);

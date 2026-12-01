@@ -179,6 +179,8 @@ export class MidnightApexEngine {
   private showFps = false;
   private callout: HudCallout | null = null;
   private calloutTimer = 0;
+  private calloutProtectTimer = 0;
+  private nextCalloutId = 1;
   private checkpointFlashTimer = 0;
   private speedTrapFlashTimer = 0;
   private speedTrapFlashPassed = true;
@@ -605,6 +607,9 @@ export class MidnightApexEngine {
   private handleVisibilityChange = (): void => {
     if (document.hidden) {
       this.clearHeldInputs();
+      if (this.sim.state === 'playing' && !this.sim.crashing) {
+        this.pauseGame();
+      }
     }
   };
 
@@ -660,6 +665,16 @@ export class MidnightApexEngine {
 
     // Title or Game Over instant start/restart via Enter or Space
     if (this.sim.state === 'title' && (code === 'Enter' || code === 'Space')) {
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'SELECT' ||
+          active.tagName === 'TEXTAREA' ||
+          (active.tagName === 'BUTTON' && !active.hasAttribute('data-start')))
+      ) {
+        return;
+      }
       e.preventDefault();
       this.startGame();
       return;
@@ -828,6 +843,7 @@ export class MidnightApexEngine {
 
     this.callout = null;
     this.calloutTimer = 0;
+    this.calloutProtectTimer = 0;
     this.checkpointFlashTimer = 0;
     this.speedTrapFlashTimer = 0;
     this.lastSpeedTrapGateMeters = 1500;
@@ -859,6 +875,12 @@ export class MidnightApexEngine {
     this.lastZoneName = getZoneAtDistance(0).name;
     this.syncBodyState();
     this.pushHudState(true);
+    // Paint radar & RPM LEDs immediately after GameHud commits on frame 0
+    requestAnimationFrame(() => {
+      if (!this.disposed && (this.sim.state === 'playing' || this.sim.state === 'paused')) {
+        this.emitLiveTelemetry(false);
+      }
+    });
   }
 
   private prefetchRivalStory(): void {
@@ -902,6 +924,11 @@ export class MidnightApexEngine {
       }
       this.syncBodyState();
       this.pushHudState(true);
+      requestAnimationFrame(() => {
+        if (!this.disposed && this.sim.state === 'playing') {
+          this.emitLiveTelemetry(false);
+        }
+      });
     }
   }
 
@@ -923,6 +950,11 @@ export class MidnightApexEngine {
     }
     this.syncBodyState();
     this.pushHudState(true);
+    requestAnimationFrame(() => {
+      if (!this.disposed && this.sim.state === 'playing') {
+        this.emitLiveTelemetry(false);
+      }
+    });
   }
 
   public returnToTitle(): void {
@@ -930,6 +962,7 @@ export class MidnightApexEngine {
     this.clearHeldInputs();
     this.callout = null;
     this.calloutTimer = 0;
+    this.calloutProtectTimer = 0;
     this.checkpointFlashTimer = 0;
     this.speedTrapFlashTimer = 0;
     this.zoneBanner = null;
@@ -1132,6 +1165,9 @@ export class MidnightApexEngine {
     this.highway.setTrafficMode(mode);
     saveSettings({ trafficMode: mode });
     this.pushHudState(true);
+    if (this.sim.state === 'paused' || this.sim.state === 'playing') {
+      this.emitLiveTelemetry(false);
+    }
   }
 
   public toggleFps(): void {
@@ -1186,6 +1222,8 @@ export class MidnightApexEngine {
   public buyCar(carId: CarId): boolean {
     const res = buyCar(carId);
     if (res.success) {
+      this.sound.unlock();
+      this.sound.playMissionComplete();
       this.cachedTotalCoins = res.coinsRemaining;
       this.cachedUnlockedCars = loadUnlockedCars();
       this.setSelectedCar(carId);
@@ -1300,6 +1338,106 @@ export class MidnightApexEngine {
     });
   }
 
+  private triggerCallout(
+    label: string,
+    sublabel: string,
+    tier: HudCallout['tier'],
+    durationSec: number,
+    priority: 'normal' | 'high' = 'normal',
+  ): void {
+    // Prevent minor near-miss callouts from instantly overwriting major celebrations (Rival/Contract/Speed Trap/Aegis)
+    if (priority === 'normal' && this.calloutProtectTimer > 0) {
+      return;
+    }
+    this.callout = {
+      id: this.nextCalloutId++,
+      label,
+      sublabel,
+      tier,
+    };
+    this.calloutTimer = durationSec;
+    if (priority === 'high') {
+      this.calloutProtectTimer = Math.min(durationSec * 0.65, 1.25);
+    }
+    this.pushHudState(true);
+  }
+
+  private emitLiveTelemetry(fpsUpdated: boolean): void {
+    const currentZone = getZoneAtDistance(this.sim.distanceMeters);
+    const tf = this._telemetryFrame;
+    tf.speedKmh = this.sim.player.speedKmh;
+    tf.gear = this.sim.player.gear;
+    tf.rpm = this.sim.player.rpm;
+    tf.nitrous = this.sim.player.nitrous;
+    tf.nitrousActive = this.sim.player.nitrousActive;
+    tf.braking = this.sim.player.braking;
+    tf.slipstream = this.sim.player.slipstream;
+    tf.slingshotActive = this.sim.player.slingshotTimer > 0;
+    tf.score = this.sim.score;
+    tf.multiplier = this.sim.multiplier;
+    tf.comboProgress = this.sim.comboTimer;
+    tf.apexOverdrive = this.sim.apexOverdrive;
+    tf.fps = Math.round(this.smoothedFps);
+    tf.frameMs = this.smoothedFrameMs;
+    tf.fpsUpdated = fpsUpdated;
+    tf.distanceKm = this.sim.distanceMeters / 1000;
+    tf.zoneName = currentZone.name;
+    tf.coins = this.cachedTotalCoins;
+    tf.runCoins = this.sim.coinsCollectedInRun;
+    tf.shieldActive = this.sim.shieldActive;
+    tf.playerNormX = clamp(this.sim.player.x / ROAD_HALF_WIDTH, -1, 1);
+    tf.recommendedLane = this.sim.getRecommendedEscapeLane();
+    tf.trafficMode = this.trafficMode;
+    tf.inOncomingLane = this.sim.inOncomingLane;
+
+    // Populate pre-allocated radar blips (zero allocations!)
+    let blipIdx = 0;
+    const traffic = this.sim.traffic;
+    for (let i = 0; i < traffic.length && blipIdx < MAX_RADAR_BLIPS; i++) {
+      const car = traffic[i];
+      if (car.crashed || car.z < -175 || car.z > 16) continue;
+      const b = tf.radarBlips[blipIdx++];
+      b.x = clamp(car.x / ROAD_HALF_WIDTH, -1, 1);
+      b.z = car.z;
+      b.type = car.type;
+      b.blinkerDir = car.blinkerDir;
+      b.direction = car.direction ?? 1;
+    }
+    const coins = this.sim.coins;
+    for (let i = 0; i < coins.length && blipIdx < MAX_RADAR_BLIPS; i++) {
+      const coin = coins[i];
+      if (coin.collected || coin.z < -175 || coin.z > 12) continue;
+      const b = tf.radarBlips[blipIdx++];
+      b.x = clamp(coin.x / ROAD_HALF_WIDTH, -1, 1);
+      b.z = coin.z;
+      b.type = 'coin';
+      b.blinkerDir = 0;
+      b.direction = 1;
+    }
+    // Populate active Rival pulsing radar blip (clamped to radar horizon if rival is further ahead/behind)
+    const rival = this.sim.activeRival;
+    if (rival && blipIdx < MAX_RADAR_BLIPS) {
+      const b = tf.radarBlips[blipIdx++];
+      b.x = clamp(rival.x / ROAD_HALF_WIDTH, -1, 1);
+      b.z = clamp(rival.z, -172, 14);
+      b.type = 'rival';
+      b.blinkerDir = 0;
+      b.direction = 1;
+      tf.rivalActive = true;
+      tf.rivalPhase = rival.phase;
+      tf.rivalGapMeters = rival.gapMeters;
+      tf.rivalAccentHex = rival.profile.accentHex;
+    } else {
+      tf.rivalActive = false;
+      tf.rivalPhase = null;
+      tf.rivalGapMeters = 0;
+    }
+
+    tf.radarBlipCount = blipIdx;
+
+    this.callbacks.onLiveTelemetry(tf);
+  }
+
   // --- Frame Pacing (zero-closure rAF on GPU, afterDraw fence-sync on software WebGL) ---
 
   private scheduleNextFrame(): void {
@@ -1382,33 +1520,31 @@ export class MidnightApexEngine {
         this.effects.emitSparks(nm.worldX + nmCurve.lateralOffset, 0.65, nm.worldZ, 12, -nm.side, false);
       }
       const isHeadOn = Boolean(nm.oncoming) && !nm.overdriveJustActivated;
-      this.callout = {
-        id: nm.id,
-        label: nm.overdriveJustActivated
+      this.triggerCallout(
+        nm.overdriveJustActivated
           ? 'APEX OVERDRIVE'
           : isHeadOn
             ? 'HEAD-ON NEAR MISS'
             : nm.tier,
-        sublabel: isHeadOn
+        isHeadOn
           ? `+${nm.points.toLocaleString()}  ·  2X RISK  ·  x${nm.multiplier}`
           : `+${nm.points.toLocaleString()}  ·  x${nm.multiplier}`,
-        tier: nm.overdriveJustActivated ? 'OVERDRIVE' : isHeadOn ? 'ONCOMING' : nm.tier,
-      };
-      this.calloutTimer = 1.25;
-      this.pushHudState(true);
+        nm.overdriveJustActivated ? 'OVERDRIVE' : isHeadOn ? 'ONCOMING' : nm.tier,
+        1.25,
+        nm.overdriveJustActivated ? 'high' : 'normal',
+      );
     }
 
     if (events.missionCompleted) {
       const mc = events.missionCompleted;
       this.sound.playMissionComplete();
-      this.callout = {
-        id: Date.now() + 21,
-        label: 'CONTRACT COMPLETE',
-        sublabel: `+${mc.coinReward} COINS  ·  +${mc.scoreReward.toLocaleString()} PTS  ·  +20% NOS`,
-        tier: 'MISSION',
-      };
-      this.calloutTimer = 2.05;
-      this.pushHudState(true);
+      this.triggerCallout(
+        'CONTRACT COMPLETE',
+        `+${mc.coinReward} COINS  ·  +${mc.scoreReward.toLocaleString()} PTS  ·  +20% NOS`,
+        'MISSION',
+        2.05,
+        'high',
+      );
     }
 
     if (events.crashTriggered && events.crashPoint) {
@@ -1444,26 +1580,24 @@ export class MidnightApexEngine {
 
     if (events.shieldRecharged) {
       this.sound.playShieldRecharge();
-      this.callout = {
-        id: Date.now() + 1,
-        label: 'AEGIS RECHARGED',
-        sublabel: 'KINETIC SHIELD RESTORED',
-        tier: 'SLINGSHOT',
-      };
-      this.calloutTimer = 1.4;
-      this.pushHudState(true);
+      this.triggerCallout(
+        'AEGIS RECHARGED',
+        'KINETIC SHIELD RESTORED',
+        'SLINGSHOT',
+        1.4,
+        'normal',
+      );
     }
 
     if (events.slingshotTriggered) {
       this.sound.playSlingshot();
-      this.callout = {
-        id: Date.now() + 2,
-        label: 'SLIPSTREAM SLINGSHOT',
-        sublabel: `+${events.slingshotPoints.toLocaleString()}  ·  +15% NOS`,
-        tier: 'SLINGSHOT',
-      };
-      this.calloutTimer = 1.25;
-      this.pushHudState(true);
+      this.triggerCallout(
+        'SLIPSTREAM SLINGSHOT',
+        `+${events.slingshotPoints.toLocaleString()}  ·  +15% NOS`,
+        'SLINGSHOT',
+        1.25,
+        'normal',
+      );
     }
 
     if (events.shieldAbsorbed && events.crashPoint) {
@@ -1479,26 +1613,24 @@ export class MidnightApexEngine {
         0,
         true,
       );
-      this.callout = {
-        id: Date.now(),
-        label: 'AEGIS ABSORB',
-        sublabel: 'KINETIC SHIELD SAVED IMPACT!',
-        tier: 'OVERDRIVE',
-      };
-      this.calloutTimer = 1.35;
-      this.pushHudState(true);
+      this.triggerCallout(
+        'AEGIS ABSORB',
+        'KINETIC SHIELD SAVED IMPACT!',
+        'OVERDRIVE',
+        1.45,
+        'high',
+      );
     }
 
     if (events.streakCallout) {
       const streakPts = events.streakBonusPoints ?? 1000;
-      this.callout = {
-        id: Date.now(),
-        label: events.streakCallout,
-        sublabel: `+${streakPts.toLocaleString()} STREAK BONUS`,
-        tier: 'OVERDRIVE',
-      };
-      this.calloutTimer = 1.35;
-      this.pushHudState(true);
+      this.triggerCallout(
+        events.streakCallout,
+        `+${streakPts.toLocaleString()} STREAK BONUS`,
+        'OVERDRIVE',
+        1.35,
+        'high',
+      );
     }
 
     if (events.speedTrap) {
@@ -1508,22 +1640,22 @@ export class MidnightApexEngine {
       this.speedTrapFlashPassed = trap.passed;
       this.sound.playSpeedTrap(trap.passed);
       if (trap.passed) {
-        this.callout = {
-          id: Date.now() + 7,
-          label: `SPEED TRAP · ${trap.clockedKmh} KM/H`,
-          sublabel: `+${trap.coinReward} COINS  ·  +${trap.scoreReward.toLocaleString()} PTS  ·  +25% NOS`,
-          tier: 'SPEED_TRAP',
-        };
+        this.triggerCallout(
+          `SPEED TRAP · ${trap.clockedKmh} KM/H`,
+          `+${trap.coinReward} COINS  ·  +${trap.scoreReward.toLocaleString()} PTS  ·  +25% NOS`,
+          'SPEED_TRAP',
+          2.0,
+          'high',
+        );
       } else {
-        this.callout = {
-          id: Date.now() + 8,
-          label: 'SPEED TRAP MISSED',
-          sublabel: `${trap.clockedKmh} / ${trap.targetKmh} KM/H TARGET`,
-          tier: 'RIVAL_LOSS',
-        };
+        this.triggerCallout(
+          'SPEED TRAP MISSED',
+          `${trap.clockedKmh} / ${trap.targetKmh} KM/H TARGET`,
+          'RIVAL_LOSS',
+          1.8,
+          'high',
+        );
       }
-      this.calloutTimer = 2.0;
-      this.pushHudState(true);
     }
     if (this.speedTrapFlashTimer > 0) {
       this.speedTrapFlashTimer = Math.max(0, this.speedTrapFlashTimer - dt);
@@ -1565,24 +1697,24 @@ export class MidnightApexEngine {
     if (events.rivalOutcome) {
       if (events.rivalOutcome.won) {
         this.sound.playRivalVictory();
-        this.callout = {
-          id: Date.now() + 11,
-          label: 'RIVAL DOMINATED',
-          sublabel: `+${events.rivalOutcome.coinReward} COINS  ·  +${events.rivalOutcome.scoreReward.toLocaleString()} PTS  ·  +50% NOS`,
-          tier: 'RIVAL_WIN',
-        };
+        this.triggerCallout(
+          'RIVAL DOMINATED',
+          `+${events.rivalOutcome.coinReward} COINS  ·  +${events.rivalOutcome.scoreReward.toLocaleString()} PTS  ·  +50% NOS`,
+          'RIVAL_WIN',
+          2.4,
+          'high',
+        );
       } else {
         this.sound.playRivalEscape();
-        this.callout = {
-          id: Date.now() + 12,
-          label: 'RIVAL ESCAPED',
-          sublabel: `${events.rivalOutcome.profile.driverName} PULLED AWAY`,
-          tier: 'RIVAL_LOSS',
-        };
+        this.triggerCallout(
+          'RIVAL ESCAPED',
+          `${events.rivalOutcome.profile.driverName} PULLED AWAY`,
+          'RIVAL_LOSS',
+          2.2,
+          'high',
+        );
       }
-      this.calloutTimer = 2.4;
       this.prefetchRivalStory();
-      this.pushHudState(true);
     }
 
     // Zone transition detection during active driving
@@ -1611,10 +1743,14 @@ export class MidnightApexEngine {
       this.pushHudState(true);
     }
 
+    if (this.calloutProtectTimer > 0) {
+      this.calloutProtectTimer = Math.max(0, this.calloutProtectTimer - dt);
+    }
     if (this.calloutTimer > 0) {
       this.calloutTimer = Math.max(0, this.calloutTimer - dt);
       if (this.calloutTimer === 0 && this.callout) {
         this.callout = null;
+        this.calloutProtectTimer = 0;
         this.pushHudState(true);
       }
     }
@@ -1697,8 +1833,11 @@ export class MidnightApexEngine {
             if (car.z > -75 && car.z < 12) {
               const cCurve = getHighwayCurvature(Math.max(0, this.sim.distanceMeters - car.z));
               const cx = car.x + cCurve.lateralOffset;
-              this.effects.emitTireSpray(cx - car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
-              this.effects.emitTireSpray(cx + car.halfWidth * 0.78, car.z + car.halfLength, car.speedMs, 1, true);
+              // Oncoming cars face +Z (rotated PI), so their rear wheels sit at car.z - car.halfLength with neutral mist spray
+              const isOncoming = car.direction === -1;
+              const rearZ = isOncoming ? car.z - car.halfLength : car.z + car.halfLength;
+              this.effects.emitTireSpray(cx - car.halfWidth * 0.78, rearZ, car.speedMs, 1, !isOncoming);
+              this.effects.emitTireSpray(cx + car.halfWidth * 0.78, rearZ, car.speedMs, 1, !isOncoming);
             }
           }
           const rival = this.sim.activeRival;
@@ -1749,78 +1888,7 @@ export class MidnightApexEngine {
 
     // 6. Push fast DOM-ref telemetry (reused object, zero GC!) & throttled React HUD snapshot
     if (this.sim.state === 'playing' || (this.showFps && fpsUpdated)) {
-      const currentZone = getZoneAtDistance(this.sim.distanceMeters);
-      const tf = this._telemetryFrame;
-      tf.speedKmh = this.sim.player.speedKmh;
-      tf.gear = this.sim.player.gear;
-      tf.rpm = this.sim.player.rpm;
-      tf.nitrous = this.sim.player.nitrous;
-      tf.nitrousActive = this.sim.player.nitrousActive;
-      tf.braking = this.sim.player.braking;
-      tf.slipstream = this.sim.player.slipstream;
-      tf.slingshotActive = this.sim.player.slingshotTimer > 0;
-      tf.score = this.sim.score;
-      tf.multiplier = this.sim.multiplier;
-      tf.comboProgress = this.sim.comboTimer;
-      tf.apexOverdrive = this.sim.apexOverdrive;
-      tf.fps = Math.round(this.smoothedFps);
-      tf.frameMs = this.smoothedFrameMs;
-      tf.fpsUpdated = fpsUpdated;
-      tf.distanceKm = this.sim.distanceMeters / 1000;
-      tf.zoneName = currentZone.name;
-      tf.coins = this.cachedTotalCoins;
-      tf.runCoins = this.sim.coinsCollectedInRun;
-      tf.shieldActive = this.sim.shieldActive;
-      tf.playerNormX = clamp(this.sim.player.x / ROAD_HALF_WIDTH, -1, 1);
-      tf.recommendedLane = this.sim.getRecommendedEscapeLane();
-      tf.trafficMode = this.trafficMode;
-      tf.inOncomingLane = this.sim.inOncomingLane;
-
-      // Populate pre-allocated radar blips (zero allocations!)
-      let blipIdx = 0;
-      const traffic = this.sim.traffic;
-      for (let i = 0; i < traffic.length && blipIdx < MAX_RADAR_BLIPS; i++) {
-        const car = traffic[i];
-        if (car.crashed || car.z < -175 || car.z > 16) continue;
-        const b = tf.radarBlips[blipIdx++];
-        b.x = clamp(car.x / ROAD_HALF_WIDTH, -1, 1);
-        b.z = car.z;
-        b.type = car.type;
-        b.blinkerDir = car.blinkerDir;
-        b.direction = car.direction ?? 1;
-      }
-      const coins = this.sim.coins;
-      for (let i = 0; i < coins.length && blipIdx < MAX_RADAR_BLIPS; i++) {
-        const coin = coins[i];
-        if (coin.collected || coin.z < -175 || coin.z > 12) continue;
-        const b = tf.radarBlips[blipIdx++];
-        b.x = clamp(coin.x / ROAD_HALF_WIDTH, -1, 1);
-        b.z = coin.z;
-        b.type = 'coin';
-        b.blinkerDir = 0;
-        b.direction = 1;
-      }
-      // Populate active Rival pulsing radar blip (clamped to radar horizon if rival is further ahead/behind)
-      const rival = this.sim.activeRival;
-      if (rival && blipIdx < MAX_RADAR_BLIPS) {
-        const b = tf.radarBlips[blipIdx++];
-        b.x = clamp(rival.x / ROAD_HALF_WIDTH, -1, 1);
-        b.z = clamp(rival.z, -172, 14);
-        b.type = 'rival';
-        b.blinkerDir = 0;
-        tf.rivalActive = true;
-        tf.rivalPhase = rival.phase;
-        tf.rivalGapMeters = rival.gapMeters;
-        tf.rivalAccentHex = rival.profile.accentHex;
-      } else {
-        tf.rivalActive = false;
-        tf.rivalPhase = null;
-        tf.rivalGapMeters = 0;
-      }
-
-      tf.radarBlipCount = blipIdx;
-
-      this.callbacks.onLiveTelemetry(tf);
+      this.emitLiveTelemetry(fpsUpdated);
     }
     if (this.sim.state === 'playing') {
       this.pushHudState(false);
@@ -1880,10 +1948,10 @@ export class MidnightApexEngine {
       ? 5.6
       : 2.1 + this.sim.overdriveIntensity * 0.65;
 
-    // Translucent 3D Kinetic Aegis energy shell around Titan Vulcan while shield is intact
+    // Translucent 3D Kinetic Aegis energy shell around Titan Vulcan while shield is intact (stays visible on pause & rival intro)
     const showShield =
       showBody &&
-      ((this.sim.state === 'playing' && this.sim.shieldActive) ||
+      ((this.sim.state !== 'title' && this.sim.state !== 'gameover' && this.sim.shieldActive) ||
         (this.sim.state === 'title' && this.displayedCarId === 'titan_vulcan'));
     this.playerRig.shieldShell.visible = showShield;
     if (showShield) {
