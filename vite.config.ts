@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/midnight-max/',
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -65,4 +65,3 @@ export default defineConfig(() => {
     },
   };
 });
-
