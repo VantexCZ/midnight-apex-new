@@ -348,6 +348,9 @@ export class MidnightMaxEngine {
     this.sim.setGarageTuning(this.garageTuning);
     this.sound.setMusicEnabled(savedSettings.musicEnabled);
     this.sound.setMusicVolume(savedSettings.musicVolume);
+    this.sound.setOnMusicTrackChange(() => {
+      this.pushHudState(true);
+    });
     if (savedSettings.muted) {
       this.sound.setMuted(true);
     }
@@ -1373,6 +1376,24 @@ export class MidnightMaxEngine {
     this.pushHudState(true);
   }
 
+  public nextMusicTrack(): void {
+    this.sound.nextMusicTrack();
+    this.sound.unlock();
+    this.pushHudState(true);
+  }
+
+  public prevMusicTrack(): void {
+    this.sound.prevMusicTrack();
+    this.sound.unlock();
+    this.pushHudState(true);
+  }
+
+  public selectMusicTrack(index: number): void {
+    this.sound.selectMusicTrack(index);
+    this.sound.unlock();
+    this.pushHudState(true);
+  }
+
   public setTrafficMode(mode: TrafficMode): void {
     if (this.trafficMode === mode) return;
     this.trafficMode = mode;
@@ -1508,6 +1529,7 @@ export class MidnightMaxEngine {
       muted: this.sound.isMuted(),
       musicEnabled: this.sound.isMusicEnabled(),
       musicVolume: this.sound.getMusicVolume(),
+      musicTrackIndex: this.sound.getMusicTrackIndex(),
       trafficMode: this.trafficMode,
       touchControlMode: this.touchControlMode,
       touchSensitivity: this.touchSensitivity,

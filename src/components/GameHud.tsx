@@ -12,10 +12,12 @@ import {
   Octagon,
   Pause,
   Shield,
+  SkipForward,
   Target,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { SOUNDTRACK_PLAYLIST, normalizeTrackIndex } from '../game/music';
 import type { CameraMode, HudSnapshot } from '../game/types';
 
 export interface HudDomRefs {
@@ -49,6 +51,7 @@ interface GameHudProps {
   onToggleFocusHud: () => void;
   onToggleMute: () => void;
   onToggleMusic: () => void;
+  onNextMusicTrack: () => void;
   onCycleCamera: () => void;
   onPause: () => void;
   onAcceptRival?: () => void;
@@ -158,6 +161,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleFocusHud,
   onToggleMute,
   onToggleMusic,
+  onNextMusicTrack,
   onCycleCamera,
   onPause,
   onAcceptRival,
@@ -166,6 +170,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchBrake,
   onTouchNitrous,
 }) => {
+  const currentTrack = SOUNDTRACK_PLAYLIST[normalizeTrackIndex(hud.musicTrackIndex)];
   const isRivalIntro = hud.gameState === 'rival_intro' && hud.rival !== null;
   const calloutAccent =
     hud.callout?.tier === 'MISSION'
@@ -937,26 +942,44 @@ export const GameHud: React.FC<GameHudProps> = ({
                 )}
 
                 {!isShortLandscape && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    data-testid="hud-music-quick"
-                    data-ui-interactive="true"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onToggleMusic();
-                    }}
-                    aria-label={hud.musicEnabled ? 'Mute soundtrack' : 'Enable soundtrack'}
-                    aria-pressed={hud.musicEnabled && !hud.muted}
-                    title="Toggle Music (N)"
-                    className={`hud-panel hud-chamfer-sm w-9 h-9 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                      hud.musicEnabled && !hud.muted
-                        ? 'text-amber-300 hover:border-amber-400/50'
-                        : 'text-slate-500 hover:text-slate-200'
-                    }`}
-                  >
-                    <Music className="w-4 h-4" aria-hidden="true" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="hud-music-quick"
+                      data-ui-interactive="true"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onToggleMusic();
+                      }}
+                      aria-label={hud.musicEnabled ? 'Mute soundtrack' : 'Enable soundtrack'}
+                      aria-pressed={hud.musicEnabled && !hud.muted}
+                      title={`Toggle Music (N) · ${currentTrack.title}`}
+                      className={`hud-panel hud-chamfer-sm w-9 h-9 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                        hud.musicEnabled && !hud.muted
+                          ? 'text-amber-300 hover:border-amber-400/50'
+                          : 'text-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      <Music className="w-4 h-4" aria-hidden="true" />
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="hud-music-next"
+                      data-ui-interactive="true"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        onNextMusicTrack();
+                      }}
+                      aria-label={`Next track, currently ${currentTrack.title}`}
+                      title={`Next Track (B) · ${currentTrack.title}`}
+                      className="hud-panel hud-chamfer-sm w-9 h-9 flex items-center justify-center text-slate-300 hover:text-amber-300 hover:border-amber-400/50 transition-colors cursor-pointer shrink-0"
+                    >
+                      <SkipForward className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </>
                 )}
 
                 <button

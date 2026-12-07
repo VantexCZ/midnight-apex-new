@@ -31,6 +31,13 @@ export interface MaterialTextureLibrary {
   skylineWindowMap: THREE.CanvasTexture;
   cityGroundMap: THREE.CanvasTexture;
   cityGroundRoughness: THREE.CanvasTexture;
+  industrialGroundMap: THREE.CanvasTexture;
+  industrialGroundRoughness: THREE.CanvasTexture;
+  abyssCityMap: THREE.CanvasTexture;
+  tunnelTileMap: THREE.CanvasTexture;
+  tunnelTileRoughness: THREE.CanvasTexture;
+  tunnelExitSignMap: THREE.CanvasTexture;
+  portalChevronMap: THREE.CanvasTexture;
   midriseFacadeMap: THREE.CanvasTexture;
   midriseFacadeNormal: THREE.CanvasTexture;
   glassTowerMap: THREE.CanvasTexture;
@@ -1590,6 +1597,390 @@ function generateTreeFoliageTexture(maxAniso: number): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Generates weathered rain-soaked industrial cargo-port concrete apron textures:
+ * crane steel rail tracks, amber safety staging bays, drainage grates & sodium lamp pools.
+ */
+function generateIndustrialGroundTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const aCanvas = document.createElement('canvas');
+  aCanvas.width = size;
+  aCanvas.height = size;
+  const aCtx = aCanvas.getContext('2d')!;
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  // Gritty dark industrial concrete slabs
+  aCtx.fillStyle = '#0e1116';
+  aCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = 'rgb(178, 178, 178)';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Large concrete expansion slab joints + subtle tonal weathering
+  for (let gx = 0; gx < size; gx += 64) {
+    for (let gy = 0; gy < size; gy += 64) {
+      const tone = 13 + Math.round(hash2(gx * 0.13, gy * 0.27) * 9);
+      aCtx.fillStyle = `rgb(${tone + 2}, ${tone + 3}, ${tone + 5})`;
+      aCtx.fillRect(gx + 1, gy + 1, 62, 62);
+      const rough = 120 + Math.round(hash2(gx * 0.41, gy * 0.19) * 85);
+      rCtx.fillStyle = `rgb(${rough}, ${rough}, ${rough})`;
+      rCtx.fillRect(gx + 1, gy + 1, 62, 62);
+    }
+  }
+
+  // Wet standing rain puddles across cargo apron
+  for (let p = 0; p < 16; p++) {
+    const px = hash2(p * 3.1, 7.2) * size;
+    const py = hash2(p * 5.7, 2.9) * size;
+    const rad = 26 + hash2(p * 1.9, 11.4) * 44;
+    const rg = rCtx.createRadialGradient(px, py, 2, px, py, rad);
+    rg.addColorStop(0, 'rgb(28, 28, 28)');
+    rg.addColorStop(0.6, 'rgb(64, 64, 64)');
+    rg.addColorStop(1, 'rgba(178, 178, 178, 0)');
+    rCtx.fillStyle = rg;
+    rCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+
+    const ag = aCtx.createRadialGradient(px, py, 2, px, py, rad);
+    ag.addColorStop(0, 'rgba(4, 6, 10, 0.58)');
+    ag.addColorStop(1, 'rgba(4, 6, 10, 0)');
+    aCtx.fillStyle = ag;
+    aCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+  }
+
+  // Parallel steel gantry crane rail tracks & drainage channels
+  for (const rx of [96, 128, 384, 416]) {
+    aCtx.fillStyle = '#07090d';
+    aCtx.fillRect(rx - 4, 0, 8, size);
+    aCtx.fillStyle = 'rgba(130, 146, 168, 0.42)';
+    aCtx.fillRect(rx - 1, 0, 2, size);
+    rCtx.fillStyle = 'rgb(68, 68, 68)';
+    rCtx.fillRect(rx - 3, 0, 6, size);
+  }
+
+  // Yellow industrial container bay staging lines & hazard cross-hatching
+  aCtx.strokeStyle = 'rgba(218, 152, 34, 0.46)';
+  aCtx.lineWidth = 3;
+  for (let y = 18; y < size; y += 128) {
+    aCtx.strokeRect(156, y, 200, 92);
+    aCtx.strokeRect(16, y, 64, 92);
+    aCtx.strokeRect(432, y, 64, 92);
+  }
+
+  // Warm sodium port floodlight spills on wet dock concrete
+  for (let q = 64; q < size; q += 256) {
+    for (const lx of [128, 384]) {
+      const grad = aCtx.createRadialGradient(lx, q, 4, lx, q, 62);
+      grad.addColorStop(0, 'rgba(255, 166, 62, 0.30)');
+      grad.addColorStop(0.55, 'rgba(220, 118, 36, 0.09)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      aCtx.fillStyle = grad;
+      aCtx.fillRect(lx - 62, q - 62, 124, 124);
+    }
+  }
+
+  const map = new THREE.CanvasTexture(aCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(18, 16);
+  map.anisotropy = maxAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(18, 16);
+  roughnessMap.anisotropy = maxAniso;
+
+  return { map, roughnessMap };
+}
+
+/**
+ * Generates a high-altitude aerial megacity grid texture for the `skyline` orbital viaduct abyss:
+ * dense luminous arterial avenues, glowing red/white traffic threads, and district plazas far below.
+ */
+function generateAbyssCityTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#03060f';
+  ctx.fillRect(0, 0, size, size);
+
+  // Dense aerial urban blocks with subtle rooftop HVAC & skylight dots
+  const block = 32;
+  for (let gx = 0; gx < size; gx += block) {
+    for (let gy = 0; gy < size; gy += block) {
+      const h = hash2(gx * 0.21, gy * 0.37);
+      const bVal = 7 + Math.round(h * 11);
+      ctx.fillStyle = `rgb(${bVal}, ${bVal + 4}, ${bVal + 13})`;
+      ctx.fillRect(gx + 3, gy + 3, block - 6, block - 6);
+      if (h > 0.68) {
+        ctx.fillStyle = h > 0.85 ? 'rgba(56, 189, 248, 0.34)' : 'rgba(255, 198, 118, 0.26)';
+        ctx.fillRect(gx + 7, gy + 7, 5, 5);
+      }
+    }
+  }
+
+  // Luminous primary & secondary arterial highways criss-crossing the metropolis far below
+  for (let p = 0; p < size; p += 64) {
+    const isMajor = p % 128 === 0;
+    ctx.fillStyle = isMajor ? 'rgba(36, 68, 128, 0.44)' : 'rgba(24, 42, 82, 0.32)';
+    ctx.fillRect(p - (isMajor ? 5 : 3), 0, isMajor ? 10 : 6, size);
+    ctx.fillRect(0, p - (isMajor ? 5 : 3), size, isMajor ? 10 : 6);
+
+    // Microscopic glowing headlight (warm white) & taillight (crimson) traffic streaks
+    for (let k = 0; k < size; k += 18) {
+      const jitter = hash2(p * 0.7, k * 1.3);
+      if (jitter > 0.38) {
+        ctx.fillStyle = jitter > 0.68 ? 'rgba(255, 226, 174, 0.72)' : 'rgba(248, 113, 113, 0.68)';
+        ctx.fillRect(p - 2 + (jitter > 0.68 ? 3 : -1), k, 2, 7);
+        ctx.fillRect(k, p - 2 + (jitter > 0.68 ? 3 : -1), 7, 2);
+      }
+    }
+  }
+
+  // Glowing major interchange nodes & cyan/amber neon plazas
+  for (let x = 0; x < size; x += 128) {
+    for (let y = 0; y < size; y += 128) {
+      const cyan = hash2(x * 0.11, y * 0.17) > 0.45;
+      const g = ctx.createRadialGradient(x, y, 2, x, y, 28);
+      g.addColorStop(0, cyan ? 'rgba(72, 208, 255, 0.68)' : 'rgba(255, 192, 102, 0.64)');
+      g.addColorStop(0.5, cyan ? 'rgba(30, 110, 200, 0.20)' : 'rgba(180, 96, 36, 0.18)');
+      g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - 28, y - 28, 56, 56);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(16, 16);
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Generates authentic Tokyo Wangan / C1 expressway tunnel wall finish:
+ * glossy ceramic lower wainscoting tiles + subtle reflective safety stripe + dark acoustic upper concrete.
+ */
+function generateTunnelTileTextures(maxAniso: number): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const w = 256;
+  const h = 256;
+  const aCanvas = document.createElement('canvas');
+  aCanvas.width = w;
+  aCanvas.height = h;
+  const aCtx = aCanvas.getContext('2d')!;
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = w;
+  rCanvas.height = h;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  // Upper soot-darkened structural tunnel concrete (top 48%)
+  aCtx.fillStyle = '#1b202b';
+  aCtx.fillRect(0, 0, w, h);
+  rCtx.fillStyle = 'rgb(214, 214, 214)';
+  rCtx.fillRect(0, 0, w, h);
+
+  // Subtle concrete panel joints in upper half
+  aCtx.fillStyle = 'rgba(8, 10, 15, 0.55)';
+  for (let x = 0; x < w; x += 64) {
+    aCtx.fillRect(x, 0, 2, Math.floor(h * 0.48));
+  }
+
+  // Lower glazed ceramic tunnel wainscoting tiles (bottom 52%) — bright clean cool-grey ceramic
+  const tileTop = Math.floor(h * 0.48);
+  aCtx.fillStyle = '#7c8b9c';
+  aCtx.fillRect(0, tileTop, w, h - tileTop);
+  rCtx.fillStyle = 'rgb(88, 88, 88)';
+  rCtx.fillRect(0, tileTop, w, h - tileTop);
+
+  // Subtle per-tile ceramic glaze variation so tiled walls read with architectural depth
+  for (let y = tileTop; y < h; y += 16) {
+    for (let x = 0; x < w; x += 32) {
+      const shade = (hash2(x * 0.13, y * 0.19) - 0.5) * 18;
+      const r = Math.round(122 + shade);
+      const g = Math.round(136 + shade);
+      const b = Math.round(152 + shade);
+      aCtx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      aCtx.fillRect(x + 1, y + 1, 30, 14);
+    }
+  }
+
+  // Crisp ceramic tile mortar grid
+  aCtx.strokeStyle = 'rgba(24, 30, 40, 0.58)';
+  aCtx.lineWidth = 1.5;
+  for (let y = tileTop; y < h; y += 16) {
+    aCtx.beginPath();
+    aCtx.moveTo(0, y);
+    aCtx.lineTo(w, y);
+    aCtx.stroke();
+  }
+  for (let x = 0; x < w; x += 32) {
+    aCtx.beginPath();
+    aCtx.moveTo(x, tileTop);
+    aCtx.lineTo(x, h);
+    aCtx.stroke();
+  }
+
+  // Subtle lower road-splash darkening gradient near walkway curb
+  const grimeGrad = aCtx.createLinearGradient(0, tileTop, 0, h);
+  grimeGrad.addColorStop(0, 'rgba(12, 16, 24, 0.08)');
+  grimeGrad.addColorStop(0.72, 'rgba(12, 16, 24, 0.24)');
+  grimeGrad.addColorStop(1, 'rgba(8, 10, 16, 0.56)');
+  aCtx.fillStyle = grimeGrad;
+  aCtx.fillRect(0, tileTop, w, h - tileTop);
+
+  // Horizontal retro-reflective amber/white safety guide band at eye height
+  aCtx.fillStyle = 'rgba(248, 186, 62, 0.92)';
+  aCtx.fillRect(0, tileTop + 6, w, 7);
+  rCtx.fillStyle = 'rgb(48, 48, 48)';
+  rCtx.fillRect(0, tileTop + 6, w, 7);
+
+  const map = new THREE.CanvasTexture(aCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(32, 1);
+  map.anisotropy = maxAniso;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(32, 1);
+  roughnessMap.anisotropy = maxAniso;
+
+  return { map, roughnessMap };
+}
+
+/**
+ * Generates an authentic backlit emerald-green Japanese/European expressway tunnel
+ * emergency refuge EXIT sign with running-person pictogram and directional chevron.
+ */
+function generateTunnelExitSignTexture(maxAniso: number): THREE.CanvasTexture {
+  const w = 256;
+  const h = 112;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Dark anodized aluminum frame housing
+  ctx.fillStyle = '#0c1218';
+  ctx.fillRect(0, 0, w, h);
+
+  // Backlit emerald-green acrylic safety panel
+  const grad = ctx.createLinearGradient(0, 10, 0, h - 10);
+  grad.addColorStop(0, '#0ea66e');
+  grad.addColorStop(0.5, '#059669');
+  grad.addColorStop(1, '#047857');
+  ctx.fillStyle = grad;
+  ctx.fillRect(10, 10, w - 20, h - 20);
+
+  // Crisp inner white safety border
+  ctx.strokeStyle = '#ecfdf5';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(16, 16, w - 32, h - 32);
+
+  // White doorway & running-man emergency pictogram on left
+  ctx.fillStyle = '#f0fdf4';
+  ctx.fillRect(28, 26, 36, 60);
+  ctx.fillStyle = '#059669';
+  ctx.beginPath();
+  ctx.arc(48, 39, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#059669';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(46, 46);
+  ctx.lineTo(44, 64);
+  ctx.moveTo(35, 55);
+  ctx.lineTo(46, 51);
+  ctx.lineTo(57, 56);
+  ctx.moveTo(44, 64);
+  ctx.lineTo(35, 78);
+  ctx.moveTo(44, 64);
+  ctx.lineTo(56, 76);
+  ctx.stroke();
+
+  // Bold EXIT typography + right directional chevron arrow
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 40px "Oxanium", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('EXIT', 76, 58);
+
+  // Directional arrow
+  ctx.beginPath();
+  ctx.moveTo(192, 46);
+  ctx.lineTo(212, 46);
+  ctx.lineTo(212, 34);
+  ctx.lineTo(232, 56);
+  ctx.lineTo(212, 78);
+  ctx.lineTo(212, 66);
+  ctx.lineTo(192, 66);
+  ctx.closePath();
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Generates crisp diagonal yellow-and-black retro-reflective highway hazard chevron stripes
+ * for tunnel portal jambs and bridge abutments.
+ */
+function generatePortalChevronTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#12151c';
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.fillStyle = '#f5b324';
+  const stripeW = 36;
+  for (let i = -size; i < size * 2; i += stripeW * 2) {
+    ctx.beginPath();
+    ctx.moveTo(i, 0);
+    ctx.lineTo(i + stripeW, 0);
+    ctx.lineTo(i + stripeW - size, size);
+    ctx.lineTo(i - size, size);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Subtle retro-reflective border frame
+  ctx.strokeStyle = 'rgba(255, 232, 165, 0.72)';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, size - 8, size - 8);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAniso;
+  return tex;
+}
+
 export function createMaterialTextureLibrary(
   renderer: THREE.WebGLRenderer,
 ): MaterialTextureLibrary {
@@ -1624,6 +2015,11 @@ export function createMaterialTextureLibrary(
   );
   const skylineWindowMap = generateSkylineWindowTexture(maxAniso);
   const cityGround = generateCityGroundTextures(maxAniso);
+  const industrialGround = generateIndustrialGroundTextures(maxAniso);
+  const abyssCityMap = generateAbyssCityTexture(maxAniso);
+  const tunnelTile = generateTunnelTileTextures(maxAniso);
+  const tunnelExitSignMap = generateTunnelExitSignTexture(maxAniso);
+  const portalChevronMap = generatePortalChevronTexture(maxAniso);
   const midrise = generateMidriseFacadeTextures(maxAniso);
   const glassTower = generateGlassTowerTextures(maxAniso);
   const billboardAtlasMap = generateBillboardAtlasTexture(maxAniso);
@@ -1654,6 +2050,13 @@ export function createMaterialTextureLibrary(
     skylineWindowMap,
     cityGroundMap: cityGround.map,
     cityGroundRoughness: cityGround.roughnessMap,
+    industrialGroundMap: industrialGround.map,
+    industrialGroundRoughness: industrialGround.roughnessMap,
+    abyssCityMap,
+    tunnelTileMap: tunnelTile.map,
+    tunnelTileRoughness: tunnelTile.roughnessMap,
+    tunnelExitSignMap,
+    portalChevronMap,
     midriseFacadeMap: midrise.map,
     midriseFacadeNormal: midrise.normalMap,
     glassTowerMap: glassTower.map,
@@ -1688,6 +2091,13 @@ export function createMaterialTextureLibrary(
       skylineWindowMap.dispose();
       cityGround.map.dispose();
       cityGround.roughnessMap.dispose();
+      industrialGround.map.dispose();
+      industrialGround.roughnessMap.dispose();
+      abyssCityMap.dispose();
+      tunnelTile.map.dispose();
+      tunnelTile.roughnessMap.dispose();
+      tunnelExitSignMap.dispose();
+      portalChevronMap.dispose();
       midrise.map.dispose();
       midrise.normalMap.dispose();
       glassTower.map.dispose();

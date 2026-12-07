@@ -53,6 +53,7 @@ function createInitialHud(): HudSnapshot {
     muted: settings.muted,
     musicEnabled: settings.musicEnabled,
     musicVolume: settings.musicVolume,
+    musicTrackIndex: 0,
     showFps: settings.showFps,
     trafficMode: settings.trafficMode,
     touchControlMode: settings.touchControlMode,
@@ -640,6 +641,15 @@ export default function App() {
   const handleSetMusicVolume = useCallback((volume: number) => {
     engineRef.current?.setMusicVolume(volume);
   }, []);
+  const handleNextMusicTrack = useCallback(() => {
+    engineRef.current?.nextMusicTrack();
+  }, []);
+  const handlePrevMusicTrack = useCallback(() => {
+    engineRef.current?.prevMusicTrack();
+  }, []);
+  const handleSelectMusicTrack = useCallback((index: number) => {
+    engineRef.current?.selectMusicTrack(index);
+  }, []);
   const handleBuyUpgrade = useCallback((carId: CarId, category: UpgradeCategory) => {
     engineRef.current?.buyCarUpgrade(carId, category);
   }, []);
@@ -686,7 +696,7 @@ export default function App() {
     }
   }, [hud.gameState, focusHud, viewportInfo.isPortraitCompact, viewportInfo.showTouchControls]);
 
-  // Driver keyboard hotkeys for Focus HUD (H) and Quick Music Toggle (N)
+  // Driver keyboard hotkeys for Focus HUD (H), Quick Music Toggle (N), and Next Track (B)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -701,11 +711,13 @@ export default function App() {
         }
       } else if (e.code === 'KeyN') {
         handleToggleMusic();
+      } else if (e.code === 'KeyB') {
+        handleNextMusicTrack();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleFocusHud, handleToggleMusic, hud.gameState]);
+  }, [handleToggleFocusHud, handleToggleMusic, handleNextMusicTrack, hud.gameState]);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#04060b]">
@@ -787,6 +799,7 @@ export default function App() {
           onToggleFocusHud={handleToggleFocusHud}
           onToggleMute={handleToggleMute}
           onToggleMusic={handleToggleMusic}
+          onNextMusicTrack={handleNextMusicTrack}
           onCycleCamera={handleCycleCamera}
           onPause={handlePause}
           onAcceptRival={handleAcceptRival}
@@ -802,12 +815,14 @@ export default function App() {
           showFps={hud.showFps}
           focusHud={focusHud}
           musicEnabled={hud.musicEnabled}
+          musicTrackIndex={hud.musicTrackIndex}
           cameraMode={hud.cameraMode}
           showTouchControls={viewportInfo.showTouchControls}
           touchControlMode={hud.touchControlMode}
           onToggleFps={handleToggleFps}
           onToggleFocusHud={handleToggleFocusHud}
           onToggleMusic={handleToggleMusic}
+          onNextMusicTrack={handleNextMusicTrack}
           onCycleCamera={handleCycleCamera}
           onSetTouchControlMode={handleSetTouchControlMode}
           onResume={handleResume}
@@ -850,6 +865,7 @@ export default function App() {
             muted={hud.muted}
             musicEnabled={hud.musicEnabled}
             musicVolume={hud.musicVolume}
+            musicTrackIndex={hud.musicTrackIndex}
             showFps={hud.showFps}
             touchControlMode={hud.touchControlMode}
             touchSensitivity={hud.touchSensitivity}
@@ -861,6 +877,9 @@ export default function App() {
             onToggleMute={handleToggleMute}
             onSetMusicEnabled={handleSetMusicEnabled}
             onSetMusicVolume={handleSetMusicVolume}
+            onNextMusicTrack={handleNextMusicTrack}
+            onPrevMusicTrack={handlePrevMusicTrack}
+            onSelectMusicTrack={handleSelectMusicTrack}
             onToggleFps={handleToggleFps}
             onSetTouchControlMode={handleSetTouchControlMode}
             onSetTouchSensitivity={handleSetTouchSensitivity}

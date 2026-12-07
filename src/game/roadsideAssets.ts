@@ -775,16 +775,21 @@ export function createIndustrialSiloClusterGeometries(): {
   catwalk.dispose();
   gantryLeg.dispose();
 
-  // Aviation red summit flare beacon + warm industrial worklight bars
+  // Aviation red summit burner ring + wind-swept organic gas flare flame cluster + worklight bars
   const beaconParts: THREE.BufferGeometry[] = [];
-  const topBeacon = new THREE.SphereGeometry(0.85, 8, 6);
+  const topBeacon = new THREE.SphereGeometry(0.88, 10, 8);
+  const flameLobe = new THREE.SphereGeometry(1.0, 10, 8);
   const workLight = new THREE.BoxGeometry(1.8, 0.32, 0.32);
   beaconParts.push(
-    bake(topBeacon, 4.6, 43.4, -4.4),
+    bake(topBeacon, 4.6, 43.25, -4.4),
+    bake(flameLobe, 4.75, 44.35, -4.4, 0.14, 0.2, -0.18, 0.92, 1.45, 0.85),
+    bake(flameLobe, 5.15, 45.35, -4.55, 0.22, 0.4, -0.34, 0.62, 1.25, 0.58),
+    bake(flameLobe, 4.35, 44.55, -4.2, -0.1, 0.1, 0.16, 0.55, 0.95, 0.55),
     bake(workLight, -3.4, 15.2, 4.8),
     bake(workLight, 5.2, 12.1, 4.8),
   );
   topBeacon.dispose();
+  flameLobe.dispose();
   workLight.dispose();
 
   return {
@@ -852,3 +857,358 @@ export function createSkywayPortalArchGeometries(roadWidth: number): {
     glowGeo,
   };
 }
+
+/**
+ * Generates a monumental sculpted coastal headland / mountain tunnel portal massif so
+ * tunnel entrances and exits sit physically buried inside a rocky hillside embankment
+ * instead of floating as bare concrete boxes in open air.
+ * Front portal face sits at z = 0; massif extends backward in -Z over the bore.
+ */
+export function createTunnelPortalMassifGeometries(roadWidth: number): {
+  rockGeo: THREE.BufferGeometry;
+  concreteGeo: THREE.BufferGeometry;
+  chevronGeo: THREE.BufferGeometry;
+  ledGeo: THREE.BufferGeometry;
+} {
+  const wOut = roadWidth * 0.5 + 1.25;
+  const hCeil = 6.9;
+
+  // 1. Reinforced architectural concrete headwall, wing retaining walls & cantilevered brow
+  const concParts: THREE.BufferGeometry[] = [];
+  const rawBrow = new THREE.BoxGeometry(wOut * 2 + 12.0, 4.9, 4.2);
+  const rawCornice = new THREE.BoxGeometry(wOut * 2 + 14.0, 0.85, 5.0);
+  const rawJamb = new THREE.BoxGeometry(5.2, 12.2, 4.4);
+  const rawButtress = new THREE.BoxGeometry(2.4, 11.4, 3.6);
+  const rawWingWall = new THREE.BoxGeometry(24.0, 14.8, 3.2);
+  const rawCap = new THREE.BoxGeometry(wOut * 2 + 28.0, 5.2, 30.0);
+
+  concParts.push(
+    bake(rawBrow, 0, hCeil + 2.45, 0),
+    bake(rawCornice, 0, hCeil + 5.1, 0.25),
+    bake(rawJamb, -(wOut + 2.8), 5.4, 0),
+    bake(rawJamb, wOut + 2.8, 5.4, 0),
+    bake(rawButtress, -(wOut + 5.2), 4.6, 1.4, 0.16, 0, 0),
+    bake(rawButtress, wOut + 5.2, 4.6, 1.4, 0.16, 0, 0),
+    bake(rawWingWall, -(wOut + 15.8), 1.4, -2.2, 0, 0.28, 0),
+    bake(rawWingWall, wOut + 15.8, 1.4, -2.2, 0, -0.28, 0),
+    bake(rawCap, 0, hCeil + 3.2, -15.4),
+  );
+  rawBrow.dispose();
+  rawCornice.dispose();
+  rawJamb.dispose();
+  rawButtress.dispose();
+  rawWingWall.dispose();
+  rawCap.dispose();
+
+  // 2. Sculpted organic coastal mountain headland arching continuously over & flanking the tunnel bore
+  // Built as a subdivided terrain ridge mesh (zero sharp pyramid cones) with strict bore clearance!
+  const rockParts: THREE.BufferGeometry[] = [];
+  const ridgeWidth = 256;
+  const ridgeDepth = 96;
+  const rawHeadland = new THREE.PlaneGeometry(ridgeWidth, ridgeDepth, 48, 20);
+  rawHeadland.rotateX(-Math.PI / 2);
+  const hPos = rawHeadland.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < hPos.count; i++) {
+    const x = hPos.getX(i);
+    // Map local z from [-ridgeDepth/2, +ridgeDepth/2] to [-98, -2] behind the concrete portal face
+    const zWorld = hPos.getZ(i) - (ridgeDepth * 0.5 + 2.0);
+    const zNorm = Math.max(0, Math.min(1, (-zWorld - 2.0) / ridgeDepth)); // 0 at portal front, 1 at back
+    const xAbs = Math.abs(x);
+    const xNorm = xAbs / (ridgeWidth * 0.5);
+
+    // Broad organic coastal massif profile: highest over the bore & shoulders, rolling smoothly to sea/ground level
+    const latEnvelope = Math.pow(Math.max(0, 1 - xNorm * xNorm), 1.35);
+    const frontRamp = Math.sin(Math.min(1, zNorm * 1.35) * Math.PI * 0.5);
+    const backTaper = 1.0 - Math.pow(Math.max(0, (zNorm - 0.65) / 0.35), 1.6) * 0.45;
+
+    // Multi-octave natural mountain ridgeline & basalt strata terraces (asymmetric left/right peaks)
+    const ridgeUndulation =
+      Math.sin(x * 0.042 + 0.6) * 5.2 +
+      Math.cos(x * 0.085 - zWorld * 0.045) * 3.4 +
+      Math.sin(x * 0.16 + zWorld * 0.09) * 1.45 +
+      Math.cos(x * 0.025 - 0.9) * 4.0;
+
+    let y = -7.5 + latEnvelope * frontRamp * backTaper * (34.0 + ridgeUndulation);
+
+    // Subtle geological rock strata terracing on slopes
+    if (y > 4.0) {
+      y += Math.sin(y * 0.55) * 0.42;
+    }
+
+    // Drop front and far edges smoothly into the terrain deck / concrete brow
+    if (zNorm < 0.06) {
+      const edgeT = zNorm / 0.06;
+      const anchorY = xAbs < wOut + 12.0 ? hCeil + 4.4 : -6.5 + latEnvelope * 14.0;
+      y = anchorY + (y - anchorY) * edgeT;
+    }
+
+    // Strict bore arch clearance: over the highway mouth keep rock safely above the concrete roof cap!
+    if (xAbs < wOut + 6.5) {
+      const archT = Math.max(0, 1 - Math.pow(xAbs / (wOut + 6.5), 2));
+      const minArchY = hCeil + 4.2 + archT * 2.2;
+      if (y < minArchY) y = minArchY;
+    }
+
+    hPos.setXYZ(i, x, y, zWorld);
+  }
+  rawHeadland.computeVertexNormals();
+  rockParts.push(bake(rawHeadland, 0, 0, 0));
+  rawHeadland.dispose();
+
+  // Flanking rounded basalt boulder embankments tucking cleanly behind the angled concrete wing walls
+  const rawBoulder = new THREE.IcosahedronGeometry(1, 1);
+  for (const side of [-1, 1]) {
+    rockParts.push(
+      bake(rawBoulder, side * (wOut + 24), 2.8, -6.2, 0.25, side * 0.5, 0.15, 11, 8.5, 7.5),
+      bake(rawBoulder, side * (wOut + 40), 0.8, -7.8, 0.15, side * 1.1, -0.1, 15, 7.5, 9.0),
+    );
+  }
+  rawBoulder.dispose();
+
+  // 3. High-visibility retro-reflective hazard chevron plates on both portal jambs
+  const chevronParts: THREE.BufferGeometry[] = [];
+  const rawChevron = new THREE.BoxGeometry(1.45, 4.6, 0.14);
+  chevronParts.push(
+    bake(rawChevron, -(wOut + 0.92), 2.6, 2.24),
+    bake(rawChevron, wOut + 0.92, 2.6, 2.24),
+  );
+  rawChevron.dispose();
+
+  // 4. Illuminated portal lintel strip + lane status markers + amber warning bars
+  const ledParts: THREE.BufferGeometry[] = [];
+  const rawLintelLed = new THREE.BoxGeometry(roadWidth + 2.2, 0.28, 0.20);
+  const rawSideStrip = new THREE.BoxGeometry(0.24, 4.4, 0.20);
+  const rawLaneLamp = new THREE.BoxGeometry(0.95, 0.42, 0.22);
+  ledParts.push(
+    bake(rawLintelLed, 0, hCeil + 0.32, 2.14),
+    bake(rawLintelLed, 0, hCeil + 0.32, -2.14),
+    bake(rawSideStrip, -(wOut + 0.28), 2.6, 2.20),
+    bake(rawSideStrip, wOut + 0.28, 2.6, 2.20),
+  );
+  const laneStep = roadWidth / 4;
+  for (let l = 0; l < 4; l++) {
+    const lx = -roadWidth * 0.5 + laneStep * (l + 0.5);
+    ledParts.push(bake(rawLaneLamp, lx, hCeil + 1.85, 2.16));
+  }
+  rawLintelLed.dispose();
+  rawSideStrip.dispose();
+  rawLaneLamp.dispose();
+
+  return {
+    rockGeo: mergeList(rockParts),
+    concreteGeo: mergeList(concParts),
+    chevronGeo: mergeList(chevronParts),
+    ledGeo: mergeList(ledParts),
+  };
+}
+
+/**
+ * Generates an illuminated nocturnal Bay Cargo Vessel / Harbor Freighter (grounded at waterline y = 0)
+ * for the `bridge` ocean crossing biome: tapered hull, flared bow, deck cargo blocks, tiered bridge,
+ * funnel, radar mast, and luminous cabin & masthead navigation lights.
+ */
+export function createMaritimeShipGeometries(): {
+  hullGeo: THREE.BufferGeometry;
+  lightGeo: THREE.BufferGeometry;
+} {
+  const hullParts: THREE.BufferGeometry[] = [];
+  const mainHull = new THREE.BoxGeometry(10.5, 4.6, 46.0);
+  const bowWedge = new THREE.ConeGeometry(6.8, 12.5, 4);
+  bowWedge.rotateY(Math.PI / 4);
+  bowWedge.rotateX(-Math.PI / 2);
+  const deckHouse1 = new THREE.BoxGeometry(9.2, 5.2, 9.6);
+  const deckHouse2 = new THREE.BoxGeometry(8.4, 3.2, 6.2);
+  const bridgeWing = new THREE.BoxGeometry(11.6, 1.8, 3.4);
+  const funnel = new THREE.CylinderGeometry(1.15, 1.45, 4.8, 8);
+  const mast = new THREE.CylinderGeometry(0.16, 0.28, 8.2, 6);
+  const cargoBlock = new THREE.BoxGeometry(7.8, 3.6, 11.2);
+
+  hullParts.push(
+    bake(mainHull, 0, 2.3, 0),
+    bake(bowWedge, 0, 2.4, -27.5, 0, 0, 0, 1.05, 0.52, 1.0),
+    bake(deckHouse1, 0, 7.1, 15.2),
+    bake(deckHouse2, 0, 11.1, 16.0),
+    bake(bridgeWing, 0, 12.6, 15.6),
+    bake(funnel, 0, 11.8, 19.6),
+    bake(mast, 0, 16.4, 15.6),
+    bake(cargoBlock, 0, 6.2, -11.0),
+    bake(cargoBlock, 0, 6.2, 1.8, 0, 0, 0, 0.96, 1.15, 0.95),
+    bake(cargoBlock, 0, 9.6, -10.5, 0, 0, 0, 0.82, 0.68, 0.78),
+  );
+  mainHull.dispose();
+  bowWedge.dispose();
+  deckHouse1.dispose();
+  deckHouse2.dispose();
+  bridgeWing.dispose();
+  funnel.dispose();
+  mast.dispose();
+  cargoBlock.dispose();
+
+  // Warm cabin porthole strips, deck floodlights & masthead beacons
+  const lightParts: THREE.BufferGeometry[] = [];
+  const cabinStrip = new THREE.BoxGeometry(9.4, 0.65, 0.45);
+  const wingStrip = new THREE.BoxGeometry(11.8, 0.55, 0.55);
+  const deckLamp = new THREE.BoxGeometry(0.9, 0.5, 0.9);
+  const mastLight = new THREE.SphereGeometry(0.65, 6, 5);
+
+  lightParts.push(
+    bake(cabinStrip, 0, 7.6, 10.3),
+    bake(cabinStrip, 0, 9.4, 10.3),
+    bake(wingStrip, 0, 12.8, 13.8),
+    bake(deckLamp, -4.6, 5.1, -18.0),
+    bake(deckLamp, 4.6, 5.1, -18.0),
+    bake(deckLamp, -4.6, 5.1, -4.0),
+    bake(deckLamp, 4.6, 5.1, -4.0),
+    bake(mastLight, 0, 20.6, 15.6),
+    bake(mastLight, 0, 6.4, -29.0, 0, 0, 0, 0.85, 0.85, 0.85),
+  );
+  cabinStrip.dispose();
+  wingStrip.dispose();
+  deckLamp.dispose();
+  mastLight.dispose();
+
+  return {
+    hullGeo: mergeList(hullParts),
+    lightGeo: mergeList(lightParts),
+  };
+}
+
+/**
+ * Generates a floating maritime steel navigation channel buoy (grounded at waterline y = 0)
+ * with cylindrical float hull, tapered lattice tower, and glowing navigation beacon.
+ */
+export function createChannelBuoyGeometries(): {
+  bodyGeo: THREE.BufferGeometry;
+  beaconGeo: THREE.BufferGeometry;
+} {
+  const bodyParts: THREE.BufferGeometry[] = [];
+  const floatBase = new THREE.CylinderGeometry(1.45, 1.65, 1.3, 10);
+  const deckRing = new THREE.CylinderGeometry(1.15, 1.45, 0.45, 10);
+  const strut = new THREE.CylinderGeometry(0.08, 0.11, 3.9, 6);
+  const topCage = new THREE.CylinderGeometry(0.45, 0.62, 0.65, 8);
+
+  bodyParts.push(
+    bake(floatBase, 0, 0.65, 0),
+    bake(deckRing, 0, 1.48, 0),
+    bake(strut, -0.52, 3.35, -0.52, 0.12, 0, -0.12),
+    bake(strut, 0.52, 3.35, -0.52, 0.12, 0, 0.12),
+    bake(strut, -0.52, 3.35, 0.52, -0.12, 0, -0.12),
+    bake(strut, 0.52, 3.35, 0.52, -0.12, 0, 0.12),
+    bake(topCage, 0, 5.35, 0),
+  );
+  floatBase.dispose();
+  deckRing.dispose();
+  strut.dispose();
+  topCage.dispose();
+
+  const beaconRaw = new THREE.SphereGeometry(0.48, 8, 6);
+  const beaconGeo = bake(beaconRaw, 0, 6.05, 0);
+  beaconRaw.dispose();
+
+  return {
+    bodyGeo: mergeList(bodyParts),
+    beaconGeo,
+  };
+}
+
+/**
+ * Generates a tiered stack of 40-foot corrugated intermodal shipping containers (grounded at y = 0)
+ * for the `industrial` cargo port biome. Intended for per-instance maritime shipping tinting.
+ */
+export function createContainerStackGeometries(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const unitBox = new THREE.BoxGeometry(2.55, 2.65, 12.0);
+  const rib = new THREE.BoxGeometry(2.68, 2.52, 0.28);
+
+  const placements: Array<[number, number, number]> = [
+    [-2.75, 1.325, 0],
+    [0, 1.325, 0.45],
+    [2.75, 1.325, -0.35],
+    [-2.75, 3.975, 0.25],
+    [0, 3.975, -0.25],
+    [-2.75, 6.625, 0],
+  ];
+
+  for (const [x, y, z] of placements) {
+    parts.push(bake(unitBox, x, y, z));
+    parts.push(
+      bake(rib, x, y, z - 5.85),
+      bake(rib, x, y, z + 5.85),
+    );
+  }
+  unitBox.dispose();
+  rib.dispose();
+  return mergeList(parts);
+}
+
+/**
+ * Generates a tall galvanized steel Port High-Mast Floodlight Tower (grounded at y = 0)
+ * illuminating cargo container yards and refinery aprons in the `industrial` biome.
+ */
+export function createPortFloodlightGeometries(): {
+  mastGeo: THREE.BufferGeometry;
+  lampGeo: THREE.BufferGeometry;
+} {
+  const mastParts: THREE.BufferGeometry[] = [];
+  const plinth = new THREE.BoxGeometry(2.2, 1.6, 2.2);
+  const pole = new THREE.CylinderGeometry(0.24, 0.56, 27.5, 8);
+  const collar = new THREE.BoxGeometry(1.4, 0.45, 1.4);
+  const crossHead = new THREE.BoxGeometry(5.6, 0.42, 0.95);
+  const hood = new THREE.BoxGeometry(5.8, 0.35, 1.45);
+
+  mastParts.push(
+    bake(plinth, 0, 0.8, 0),
+    bake(pole, 0, 15.2, 0),
+    bake(collar, 0, 10.0, 0),
+    bake(collar, 0, 19.5, 0, 0, 0, 0, 0.82, 1, 0.82),
+    bake(crossHead, 0, 28.6, 0.25),
+    bake(hood, 0, 29.2, 0.38, 0.24, 0, 0),
+  );
+  plinth.dispose();
+  pole.dispose();
+  collar.dispose();
+  crossHead.dispose();
+  hood.dispose();
+
+  const lampParts: THREE.BufferGeometry[] = [];
+  const fixture = new THREE.BoxGeometry(0.85, 0.55, 0.28);
+  for (const lx of [-2.1, -0.7, 0.7, 2.1]) {
+    lampParts.push(bake(fixture, lx, 28.6, 0.86, 0.36, 0, 0));
+  }
+  fixture.dispose();
+
+  return {
+    mastGeo: mergeList(mastParts),
+    lampGeo: mergeList(lampParts),
+  };
+}
+
+/**
+ * Generates a normalized (1x1x1, grounded at y = 0) luminous skyscraper rooftop crown frame
+ * + upper corner vertical accent strips so urban & orbital megatowers carve crisp silhouettes.
+ */
+export function createTowerCrownGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const barX = new THREE.BoxGeometry(0.72, 0.016, 0.032);
+  const barZ = new THREE.BoxGeometry(0.032, 0.016, 0.72);
+  const cornerVert = new THREE.BoxGeometry(0.026, 0.24, 0.026);
+  const spireRing = new THREE.BoxGeometry(0.46, 0.014, 0.46);
+
+  parts.push(
+    bake(barX, 0, 1.018, 0.35),
+    bake(barX, 0, 1.018, -0.35),
+    bake(barZ, 0.35, 1.018, 0),
+    bake(barZ, -0.35, 1.018, 0),
+    bake(spireRing, 0, 1.072, 0),
+    bake(cornerVert, -0.49, 0.86, -0.49),
+    bake(cornerVert, 0.49, 0.86, -0.49),
+    bake(cornerVert, -0.49, 0.86, 0.49),
+    bake(cornerVert, 0.49, 0.86, 0.49),
+  );
+  barX.dispose();
+  barZ.dispose();
+  cornerVert.dispose();
+  spireRing.dispose();
+  return mergeList(parts);
+}
+

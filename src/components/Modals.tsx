@@ -8,20 +8,24 @@ import {
   Music,
   RotateCw,
   Settings,
+  SkipForward,
   Trophy,
 } from 'lucide-react';
+import { SOUNDTRACK_PLAYLIST, normalizeTrackIndex } from '../game/music';
 import type { BestRecords, CameraMode, RunStats, TouchControlMode } from '../game/types';
 
 interface PauseModalProps {
   showFps: boolean;
   focusHud: boolean;
   musicEnabled: boolean;
+  musicTrackIndex: number;
   cameraMode: CameraMode;
   showTouchControls?: boolean;
   touchControlMode?: TouchControlMode;
   onToggleFps: () => void;
   onToggleFocusHud: () => void;
   onToggleMusic: () => void;
+  onNextMusicTrack: () => void;
   onCycleCamera: () => void;
   onSetTouchControlMode?: (mode: TouchControlMode) => void;
   onResume: () => void;
@@ -41,12 +45,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   showFps,
   focusHud,
   musicEnabled,
+  musicTrackIndex,
   cameraMode,
   showTouchControls = false,
   touchControlMode = 'drag',
   onToggleFps,
   onToggleFocusHud,
   onToggleMusic,
+  onNextMusicTrack,
   onCycleCamera,
   onSetTouchControlMode,
   onResume,
@@ -54,6 +60,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onTitle,
   onOpenSettings,
 }) => {
+  const currentTrack = SOUNDTRACK_PLAYLIST[normalizeTrackIndex(musicTrackIndex)];
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto touch-scroll-y"
@@ -107,6 +114,26 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className={`font-mono-num font-bold ${musicEnabled ? 'text-amber-300' : 'text-slate-500'}`}
             >
               {musicEnabled ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="pause-next-track"
+            onClick={onNextMusicTrack}
+            aria-label={`Next track, currently ${currentTrack.title}`}
+            className="col-span-2 px-3 py-2 bg-white/[0.03] hover:bg-white/[0.09] border border-white/10 flex items-center justify-between gap-2 transition-colors cursor-pointer min-w-0"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Music className="w-3.5 h-3.5 text-amber-300/80 shrink-0" aria-hidden="true" />
+              <span className="text-left truncate text-slate-200 font-medium">
+                {currentTrack.title}
+                <span className="text-slate-400 font-normal"> · {currentTrack.artist}</span>
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono-num font-bold text-amber-300 shrink-0">
+              <span>NEXT</span>
+              <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
             </span>
           </button>
 

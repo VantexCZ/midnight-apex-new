@@ -8,12 +8,15 @@ import {
   Music,
   Palette,
   Settings,
+  SkipBack,
+  SkipForward,
   Smartphone,
   Sunset,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { SOUNDTRACK_PLAYLIST, normalizeTrackIndex } from '../game/music';
 import type {
   CameraMode,
   QualityPreset,
@@ -31,6 +34,7 @@ export interface SettingsModalProps {
   muted: boolean;
   musicEnabled: boolean;
   musicVolume: number;
+  musicTrackIndex: number;
   showFps: boolean;
   touchControlMode: TouchControlMode;
   touchSensitivity: number;
@@ -42,6 +46,9 @@ export interface SettingsModalProps {
   onToggleMute: () => void;
   onSetMusicEnabled: (enabled: boolean) => void;
   onSetMusicVolume: (volume: number) => void;
+  onNextMusicTrack: () => void;
+  onPrevMusicTrack: () => void;
+  onSelectMusicTrack: (index: number) => void;
   onToggleFps: () => void;
   onSetTouchControlMode: (mode: TouchControlMode) => void;
   onSetTouchSensitivity: (sensitivity: number) => void;
@@ -89,6 +96,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   muted,
   musicEnabled,
   musicVolume,
+  musicTrackIndex,
   showFps,
   touchControlMode,
   touchSensitivity,
@@ -100,12 +108,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleMute,
   onSetMusicEnabled,
   onSetMusicVolume,
+  onNextMusicTrack,
+  onPrevMusicTrack,
+  onSelectMusicTrack,
   onToggleFps,
   onSetTouchControlMode,
   onSetTouchSensitivity,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<'graphics' | 'audio_hud' | 'controls'>('graphics');
+  const activeTrackIdx = normalizeTrackIndex(musicTrackIndex);
+  const currentTrack = SOUNDTRACK_PLAYLIST[activeTrackIdx];
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -443,34 +456,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
 
-                {/* Adaptive Procedural Synth Soundtrack */}
+                {/* Midnight Max Soundtrack Playlist */}
                 <div className="mt-3 p-4 rounded border border-white/10 bg-white/[0.02] flex flex-col gap-3">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <div className="w-9 h-9 rounded bg-amber-500/15 border border-amber-400/30 flex items-center justify-center shrink-0">
                         <Music className="w-5 h-5 text-amber-300" aria-hidden="true" />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
-                          Adaptive Synth Soundtrack
+                          Midnight Max Soundtrack
                         </div>
-                        <div className="text-xs text-slate-400 mt-0.5">
-                          Dynamic dark-synth stems reacting live to speed, NOS, Overdrive &amp; tunnels
+                        <div className="text-xs text-slate-400 mt-0.5 truncate">
+                          {currentTrack.title} · {currentTrack.artist}
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="music-toggle"
-                      onClick={() => onSetMusicEnabled(!musicEnabled)}
-                      className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
-                        musicEnabled
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/60 hover:bg-amber-500/30'
-                          : 'bg-white/[0.05] text-slate-400 border border-white/10 hover:bg-white/[0.1]'
-                      }`}
-                    >
-                      {musicEnabled ? 'ON' : 'OFF'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="music-prev-track"
+                        onClick={onPrevMusicTrack}
+                        aria-label="Previous track"
+                        title="Previous Track"
+                        className="hud-chamfer-sm w-9 h-9 flex items-center justify-center bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-200 transition-colors cursor-pointer"
+                      >
+                        <SkipBack className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="music-next-track"
+                        onClick={onNextMusicTrack}
+                        aria-label="Next track"
+                        title="Next Track (B)"
+                        className="hud-chamfer-sm w-9 h-9 flex items-center justify-center bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-slate-200 transition-colors cursor-pointer"
+                      >
+                        <SkipForward className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="music-toggle"
+                        onClick={() => onSetMusicEnabled(!musicEnabled)}
+                        className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
+                          musicEnabled
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-400/60 hover:bg-amber-500/30'
+                            : 'bg-white/[0.05] text-slate-400 border border-white/10 hover:bg-white/[0.1]'
+                        }`}
+                      >
+                        {musicEnabled ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Tracklist selector */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-white/8" data-testid="music-tracklist">
+                    {SOUNDTRACK_PLAYLIST.map((track, idx) => {
+                      const isActive = idx === activeTrackIdx;
+                      return (
+                        <button
+                          key={track.id}
+                          type="button"
+                          data-testid={`music-track-${idx}`}
+                          aria-pressed={isActive}
+                          onClick={() => onSelectMusicTrack(idx)}
+                          className={`px-3 py-2 rounded border text-left cursor-pointer flex items-center justify-between gap-2 min-w-0 ${
+                            isActive
+                              ? 'bg-amber-500/15 border-amber-400/55 text-white'
+                              : 'bg-white/[0.02] border-white/8 text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold truncate">
+                              <span className="font-mono-num text-[10px] text-amber-300/80 mr-1.5">
+                                0{idx + 1}
+                              </span>
+                              {track.title}
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">{track.artist}</div>
+                          </div>
+                          {isActive && (
+                            <span className="text-[10px] font-display font-bold tracking-wider uppercase text-amber-300 shrink-0">
+                              {musicEnabled && !muted ? 'PLAYING' : 'SELECTED'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div className="flex items-center gap-3 pt-2 border-t border-white/8">
@@ -486,7 +557,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       value={Math.round(musicVolume * 100)}
                       disabled={!musicEnabled || muted}
                       onChange={(e) => onSetMusicVolume(Number(e.target.value) / 100)}
-                      aria-label="Adaptive soundtrack volume"
+                      aria-label="Soundtrack volume"
                       className="flex-1 accent-amber-400 cursor-pointer disabled:opacity-40"
                     />
                     <span className="font-mono-num text-xs font-semibold text-amber-300 w-10 text-right tabular-nums">
@@ -689,8 +760,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span className="font-mono text-sky-300 font-semibold">H</span>
                   </div>
                   <div className="p-3 bg-white/[0.02] border border-white/8 rounded flex items-center justify-between gap-2">
-                    <span className="text-slate-300">Toggle Music / Mute</span>
-                    <span className="font-mono text-sky-300 font-semibold">N / M</span>
+                    <span className="text-slate-300">Music / Skip / Mute</span>
+                    <span className="font-mono text-sky-300 font-semibold">N / B / M</span>
                   </div>
                 </div>
               </div>

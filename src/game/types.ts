@@ -250,6 +250,7 @@ export interface HudSnapshot {
   muted: boolean;
   musicEnabled: boolean;
   musicVolume: number;
+  musicTrackIndex: number;
   showFps: boolean;
   trafficMode: TrafficMode;
   touchControlMode: TouchControlMode;

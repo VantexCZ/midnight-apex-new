@@ -5,16 +5,22 @@ import {
   createAcousticWallBayGeometries,
   createBillboardFrameGeometry,
   createBridgeSuspensionSpanGeometries,
+  createChannelBuoyGeometries,
+  createContainerStackGeometries,
   createHorizonSilhouetteGeometry,
   createIndustrialCraneGeometry,
   createIndustrialSiloClusterGeometries,
+  createMaritimeShipGeometries,
   createMidriseBuildingGeometries,
   createOverpassBridgeGeometries,
+  createPortFloodlightGeometries,
   createRibbedTowerGeometries,
   createRoadsideSignPostGeometries,
   createRoadsideTreeGeometries,
   createSkywayPortalArchGeometries,
   createSteppedGlassTowerGeometries,
+  createTowerCrownGeometry,
+  createTunnelPortalMassifGeometries,
   createViaductPierGeometry,
 } from './roadsideAssets';
 
@@ -113,6 +119,65 @@ test('location-specific landmarks (suspension bridge spans, refinery silos, skyw
     ['skyArch.glow', skyArch.glowGeo],
   ] as const) {
     assertFiniteGeometry(g, label);
+    g.dispose();
+  }
+});
+
+test('tunnel portal massif builds cleanly and keeps the drivable highway bore completely unobstructed', () => {
+  const roadWidth = 14.8;
+  const wOut = roadWidth * 0.5 + 1.25;
+  const hCeil = 6.9;
+  const portal = createTunnelPortalMassifGeometries(roadWidth);
+
+  for (const [label, g] of [
+    ['portal.rock', portal.rockGeo],
+    ['portal.concrete', portal.concreteGeo],
+    ['portal.chevron', portal.chevronGeo],
+    ['portal.led', portal.ledGeo],
+  ] as const) {
+    assertFiniteGeometry(g, label);
+  }
+
+  // Verify no mountain rock vertex intrudes into the hollow highway bore envelope
+  const rockPos = portal.rockGeo.attributes.position;
+  for (let i = 0; i < rockPos.count; i++) {
+    const x = rockPos.getX(i);
+    const y = rockPos.getY(i);
+    const insideBore = Math.abs(x) < wOut + 0.5 && y < hCeil + 1.0;
+    assert.ok(
+      !insideBore,
+      `portal.rock vertex ${i} intrudes into tunnel bore clearance at (${x.toFixed(2)}, ${y.toFixed(2)}, ${rockPos.getZ(i).toFixed(2)})`,
+    );
+  }
+
+  portal.rockGeo.dispose();
+  portal.concreteGeo.dispose();
+  portal.chevronGeo.dispose();
+  portal.ledGeo.dispose();
+});
+
+test('maritime, port industrial, and skyscraper crown biome assets are grounded and finite', () => {
+  const ship = createMaritimeShipGeometries();
+  const buoy = createChannelBuoyGeometries();
+  const containers = createContainerStackGeometries();
+  const floodlight = createPortFloodlightGeometries();
+  const crown = createTowerCrownGeometry();
+
+  for (const [label, g, minYFloor] of [
+    ['ship.hull', ship.hullGeo, -0.15],
+    ['ship.light', ship.lightGeo, 4.0],
+    ['buoy.body', buoy.bodyGeo, -0.05],
+    ['buoy.beacon', buoy.beaconGeo, 5.0],
+    ['containers', containers, -0.05],
+    ['floodlight.mast', floodlight.mastGeo, -0.05],
+    ['floodlight.lamp', floodlight.lampGeo, 25.0],
+    ['towerCrown', crown, 0.7],
+  ] as const) {
+    assertFiniteGeometry(g, label);
+    assert.ok(
+      g.boundingBox!.min.y >= minYFloor,
+      `${label}: expected min.y >= ${minYFloor}, got ${g.boundingBox!.min.y}`,
+    );
     g.dispose();
   }
 });

@@ -1,13 +1,13 @@
-import { AdaptiveMusicEngine } from './music';
+import { AdaptiveMusicEngine, normalizeTrackIndex } from './music';
 import type { CarId, NearMissTier } from './types';
 
 /**
- * Procedural Web Audio spatial synthesizer for MIDNIGHT MAX:
+ * Procedural Web Audio spatial SFX synthesizer + MP3 playlist soundtrack mixer for MIDNIGHT MAX:
  * - Multi-oscillator V10 supercar engine rumble with dynamic RPM/gear pitch & formant filter
  * - Turbo blow-off flutter & exhaust backfire crackles
  * - Stereo-panned Doppler air-whoosh bursts on near-misses
  * - Ambient rain hiss, wet tire hydroplaning roar, and metallic spark scrapes
- * - Visceral layered collision crash + adaptive procedural nocturnal dark-synth soundtrack
+ * - Visceral layered collision crash + adaptive 4-track MP3 soundtrack player
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -30,6 +30,8 @@ export class SoundEngine {
   private muted = false;
   private musicEnabled = true;
   private musicVolume = 0.55;
+  private musicTrackIndex = 0;
+  private onTrackChange?: (index: number) => void;
   private initialized = false;
   private paused = false;
 
@@ -45,6 +47,18 @@ export class SoundEngine {
     return this.musicVolume;
   }
 
+  public getMusicTrackIndex(): number {
+    return this.music?.getTrackIndex() ?? this.musicTrackIndex;
+  }
+
+  public setOnMusicTrackChange(cb?: (index: number) => void): void {
+    this.onTrackChange = cb;
+    this.music?.setOnTrackChange((idx) => {
+      this.musicTrackIndex = idx;
+      this.onTrackChange?.(idx);
+    });
+  }
+
   public setMusicEnabled(enabled: boolean): void {
     this.musicEnabled = enabled;
     this.music?.setEnabled(enabled);
@@ -53,6 +67,40 @@ export class SoundEngine {
   public setMusicVolume(volume: number): void {
     this.musicVolume = Math.max(0, Math.min(1, volume));
     this.music?.setVolume(this.musicVolume);
+  }
+
+  public nextMusicTrack(): number {
+    if (this.music) {
+      this.musicTrackIndex = this.music.nextTrack();
+    } else {
+      this.musicTrackIndex = normalizeTrackIndex(this.musicTrackIndex + 1);
+      this.onTrackChange?.(this.musicTrackIndex);
+    }
+    return this.musicTrackIndex;
+  }
+
+  public prevMusicTrack(): number {
+    if (this.music) {
+      this.musicTrackIndex = this.music.prevTrack();
+    } else {
+      this.musicTrackIndex = normalizeTrackIndex(this.musicTrackIndex - 1);
+      this.onTrackChange?.(this.musicTrackIndex);
+    }
+    return this.musicTrackIndex;
+  }
+
+  public selectMusicTrack(index: number): number {
+    if (this.music) {
+      this.musicTrackIndex = this.music.selectTrack(index, true);
+    } else {
+      const nextIdx = normalizeTrackIndex(index);
+      const changed = nextIdx !== this.musicTrackIndex;
+      this.musicTrackIndex = nextIdx;
+      if (changed) {
+        this.onTrackChange?.(this.musicTrackIndex);
+      }
+    }
+    return this.musicTrackIndex;
   }
 
   public unlock(): void {
@@ -73,7 +121,14 @@ export class SoundEngine {
     }
 
     if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
+      void this.ctx
+        .resume()
+        .then(() => {
+          this.music?.ensurePlayback();
+        })
+        .catch(() => {});
+    } else {
+      this.music?.ensurePlayback();
     }
   }
 
@@ -99,8 +154,11 @@ export class SoundEngine {
     this.sfxGain.gain.value = this.paused ? 0 : 1.0;
     this.sfxGain.connect(this.masterGain);
 
-    // Adaptive procedural dark-synth soundtrack routed through masterGain
-    this.music = new AdaptiveMusicEngine(ctx, this.masterGain, this.noiseBuffer);
+    // MP3 playlist soundtrack routed through masterGain
+    this.music = new AdaptiveMusicEngine(ctx, this.masterGain, this.musicTrackIndex, (idx) => {
+      this.musicTrackIndex = idx;
+      this.onTrackChange?.(idx);
+    });
     this.music.setEnabled(this.musicEnabled);
     this.music.setVolume(this.musicVolume);
 
