@@ -48,20 +48,18 @@ Verze 2.1 přináší výrazné vylepšení jízdního modelu, nové taktické m
 
 ## Spuštění verze 2.1
 
-Pro spuštění vývojového serveru:
+V kořenové složce repozitáře nainstalujte závislosti a spusťte vývojový server:
 ```bash
-cd 2.1
+npm ci
 npm run dev
 ```
 
-Pro spuštění testů (24 unit testů):
+Pro spuštění testů:
 ```bash
-cd 2.1
 npm test
 ```
 
 Pro vytvoření produkčního buildu:
 ```bash
-cd 2.1
 npm run build
 ```
