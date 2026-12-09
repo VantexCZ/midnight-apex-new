@@ -88,7 +88,7 @@ async function startServer() {
 
   const isRateLimited = (ip: string): boolean => {
     const now = Date.now();
-    if (rateBuckets.size >= MAX_TRACKED_IPS) {
+    if (!rateBuckets.has(ip) && rateBuckets.size >= MAX_TRACKED_IPS) {
       for (const [key, entry] of rateBuckets) {
         if (entry.resetAt <= now) rateBuckets.delete(key);
       }
