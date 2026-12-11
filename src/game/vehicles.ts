@@ -27,6 +27,9 @@ export interface PlayerVehicleRig {
   tailLightMat: THREE.MeshStandardMaterial;
   nitrousFlames: THREE.Mesh[];
   headlightCones: THREE.Mesh[];
+  headlightSpot: THREE.SpotLight;
+  headlightTarget: THREE.Object3D;
+  rearBounceLight: THREE.PointLight;
   headlightGroundMat: THREE.MeshBasicMaterial;
   tailGroundMat: THREE.MeshBasicMaterial;
   nitrousGroundMat: THREE.MeshBasicMaterial;
@@ -35,6 +38,8 @@ export interface PlayerVehicleRig {
   underglowStripMat: THREE.MeshStandardMaterial;
   shieldShell: THREE.Mesh;
   shieldShellMat: THREE.ShaderMaterial;
+  getUnderglowHex: () => number;
+  setEnvIntensityScale: (scale: number) => void;
   applyVisualTuning: (tuning: CarTuningProfile) => void;
   dispose: () => void;
 }
@@ -142,7 +147,7 @@ function createHeadlightCone(
   color: number,
   opacity: number,
 ): THREE.Mesh {
-  const geo = new THREE.ConeGeometry(radius, length, 20, 1, true);
+  const geo = new THREE.ConeGeometry(radius, length, 24, 1, true);
   geo.translate(0, -length / 2, 0);
   geo.rotateX(Math.PI / 2);
 
@@ -154,13 +159,17 @@ function createHeadlightCone(
     uniforms: {
       uColor: { value: new THREE.Color(color) },
       uOpacity: { value: opacity },
+      uScatter: { value: 1.0 },
+      uLength: { value: length },
     },
     vertexShader: `
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vViewPos;
+      varying vec3 vLocalPos;
       void main() {
         vUv = uv;
+        vLocalPos = position;
         vNormalView = normalize(normalMatrix * normal);
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         vViewPos = -mv.xyz;
@@ -170,13 +179,29 @@ function createHeadlightCone(
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uOpacity;
+      uniform float uScatter;
+      uniform float uLength;
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vViewPos;
+      varying vec3 vLocalPos;
       void main() {
-        float edge = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.8);
-        float along = smoothstep(0.0, 0.58, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
-        gl_FragColor = vec4(uColor, edge * along * uOpacity);
+        float dist = clamp(-vLocalPos.z, 0.0, uLength);
+        float normDist = dist / max(1.0, uLength);
+        // Singularity-free inverse-square + Beer-Lambert atmospheric extinction
+        float invSq = 1.0 / (1.0 + dist * dist * 0.022);
+        float extinction = exp(-dist * 0.042);
+        // Soft grazing silhouette edge & near-lens fade
+        float edge = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.35);
+        float nearFade = smoothstep(0.0, 0.08, normDist);
+        float farFade = smoothstep(1.0, 0.65, normDist);
+        // Automotive LED projector low-beam horizontal top cutoff
+        float elevRatio = vLocalPos.y / (0.35 + dist * 0.14);
+        float lowBeamCutoff = smoothstep(0.58, -0.15, elevRatio);
+        // Slight Mie forward-scatter core glow near beam axis
+        float mieIntensity = (0.35 + 0.65 * uScatter) * invSq * extinction * lowBeamCutoff;
+        float alpha = edge * nearFade * farFade * mieIntensity * uOpacity * 2.4;
+        gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.42));
       }
     `,
   });
@@ -1113,13 +1138,26 @@ export function buildPlayerHypercar(
     new THREE.Mesh(track(mergeBucket(titaniumParts)), titaniumMat),
   );
 
-  // 7. Volumetric Headlight Cones + Ground Contact Shadow + Additive Tarmac Light Casts
-  const coneLeft = createHeadlightCone(25, 2.6, 0xd8eeff, 0.115);
+  // 7. Physical Dual-Optic Projector Headlight SpotLight + Rear Dynamic Bounce PointLight + Mie Cones
+  const headlightSpot = new THREE.SpotLight(0xdceeff, 150, 76, 0.64, 0.68, 2);
+  headlightSpot.position.set(0, 0.56, -2.28);
+  headlightSpot.castShadow = false;
+  const headlightTarget = new THREE.Object3D();
+  headlightTarget.position.set(0, 0.12, -26);
+  root.add(headlightSpot, headlightTarget);
+  headlightSpot.target = headlightTarget;
+
+  const rearBounceLight = new THREE.PointLight(0xe11d2e, 5.5, 16, 2);
+  rearBounceLight.position.set(0, 0.56, 2.38);
+  rearBounceLight.castShadow = false;
+  root.add(rearBounceLight);
+
+  const coneLeft = createHeadlightCone(28, 2.75, 0xd8eeff, 0.12);
   coneLeft.position.set(-0.68, 0.46, -2.42);
-  coneLeft.rotation.x = -0.045;
-  const coneRight = createHeadlightCone(25, 2.6, 0xd8eeff, 0.115);
+  coneLeft.rotation.x = -0.04;
+  const coneRight = createHeadlightCone(28, 2.75, 0xd8eeff, 0.12);
   coneRight.position.set(0.68, 0.46, -2.42);
-  coneRight.rotation.x = -0.045;
+  coneRight.rotation.x = -0.04;
   bodyGroup.add(coneLeft, coneRight);
 
   const contactShadowMat = track(
@@ -1369,13 +1407,24 @@ export function buildPlayerHypercar(
   const baseCaliperColor = caliperMat.color.clone();
   const baseCaliperEmissive = caliperMat.emissive.clone();
 
+  let currentPaintEnvBase = basePaintEnvIntensity;
+  let activeUnderglowHex = 0;
+
+  const setEnvIntensityScale = (scale: number): void => {
+    paintMat.envMapIntensity = currentPaintEnvBase * scale;
+    glassMat.envMapIntensity = 2.6 * scale;
+    alloyMat.envMapIntensity = 1.65 * scale;
+  };
+
   const applyVisualTuning = (tuning: CarTuningProfile): void => {
     // 1. Underglow kit
     const glowPreset = UNDERGLOW_PRESETS.find((p) => p.id === tuning.underglow);
     if (!glowPreset || glowPreset.id === 'none' || glowPreset.threeHex === 0) {
       underglowGroup.visible = false;
+      activeUnderglowHex = 0;
     } else {
       underglowGroup.visible = true;
+      activeUnderglowHex = glowPreset.threeHex;
       underglowGroundMat.color.setHex(glowPreset.threeHex);
       underglowStripMat.color.setHex(glowPreset.threeHex);
       underglowStripMat.emissive.setHex(glowPreset.threeHex);
@@ -1391,7 +1440,8 @@ export function buildPlayerHypercar(
       paintMat.metalness = 0.42;
       paintMat.clearcoat = 0.14;
       paintMat.clearcoatRoughness = 0.44;
-      paintMat.envMapIntensity = 1.25;
+      currentPaintEnvBase = 1.25;
+      paintMat.envMapIntensity = currentPaintEnvBase;
       paintMat.needsUpdate = true;
     } else if (tuning.finish === 'carbon_hood') {
       paintMat.map = textures.carbonMap;
@@ -1402,7 +1452,8 @@ export function buildPlayerHypercar(
       paintMat.metalness = 0.40;
       paintMat.clearcoat = 0.82;
       paintMat.clearcoatRoughness = 0.14;
-      paintMat.envMapIntensity = 1.65;
+      currentPaintEnvBase = 1.65;
+      paintMat.envMapIntensity = currentPaintEnvBase;
       paintMat.needsUpdate = true;
     } else {
       paintMat.map = null;
@@ -1413,7 +1464,8 @@ export function buildPlayerHypercar(
       paintMat.metalness = basePaintMetalness;
       paintMat.clearcoat = basePaintClearcoat;
       paintMat.clearcoatRoughness = basePaintClearcoatRough;
-      paintMat.envMapIntensity = basePaintEnvIntensity;
+      currentPaintEnvBase = basePaintEnvIntensity;
+      paintMat.envMapIntensity = currentPaintEnvBase;
       paintMat.needsUpdate = true;
     }
 
@@ -1452,6 +1504,9 @@ export function buildPlayerHypercar(
     tailLightMat,
     nitrousFlames,
     headlightCones: [coneLeft, coneRight],
+    headlightSpot,
+    headlightTarget,
+    rearBounceLight,
     headlightGroundMat,
     tailGroundMat,
     nitrousGroundMat,
@@ -1460,6 +1515,8 @@ export function buildPlayerHypercar(
     underglowStripMat,
     shieldShell,
     shieldShellMat,
+    getUnderglowHex: () => activeUnderglowHex,
+    setEnvIntensityScale,
     applyVisualTuning,
     dispose: () => {
       for (const d of disposables) d.dispose();

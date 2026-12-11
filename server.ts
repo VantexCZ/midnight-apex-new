@@ -56,7 +56,7 @@ const RIVAL_RESPONSE_SCHEMA = {
     },
     coinReward: {
       type: Type.INTEGER,
-      description: 'Integer coin bounty between 75 and 150.',
+      description: 'Integer coin bounty between 40 and 90.',
     },
     scoreReward: {
       type: Type.INTEGER,
@@ -150,8 +150,8 @@ async function startServer() {
       : [];
 
     const rewardTier = Math.min(4, encounterIndex);
-    const minCoins = 75 + rewardTier * 15;
-    const maxCoins = Math.min(150, minCoins + 25);
+    const minCoins = 40 + rewardTier * 8;
+    const maxCoins = Math.min(90, minCoins + 16);
     const minScore = 15000 + rewardTier * 3000;
     const maxScore = Math.min(30000, minScore + 5000);
 

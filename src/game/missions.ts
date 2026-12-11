@@ -52,7 +52,7 @@ export function generateMission(
         progress: 0,
         target,
         unit: '',
-        coinReward: 35 + tier * 10,
+        coinReward: 18 + tier * 5,
         scoreReward: 2200 + tier * 900,
       };
     }
@@ -66,7 +66,7 @@ export function generateMission(
         progress: 0,
         target: targetSec,
         unit: 's',
-        coinReward: 40 + tier * 10,
+        coinReward: 20 + tier * 5,
         scoreReward: 2500 + tier * 1000,
       };
     }
@@ -79,7 +79,7 @@ export function generateMission(
         progress: 0,
         target,
         unit: '',
-        coinReward: 35 + tier * 10,
+        coinReward: 18 + tier * 5,
         scoreReward: 2000 + tier * 800,
       };
     }
@@ -92,7 +92,7 @@ export function generateMission(
         progress: 0,
         target,
         unit: '',
-        coinReward: 45 + tier * 10,
+        coinReward: 22 + tier * 6,
         scoreReward: 2800 + tier * 1000,
       };
     }
@@ -104,7 +104,7 @@ export function generateMission(
         progress: 0,
         target: 1,
         unit: '',
-        coinReward: 50 + tier * 10,
+        coinReward: 25 + tier * 6,
         scoreReward: 3200 + tier * 1000,
       };
     }
@@ -117,7 +117,7 @@ export function generateMission(
         progress: 0,
         target: targetMeters,
         unit: 'm',
-        coinReward: 55 + tier * 12,
+        coinReward: 28 + tier * 8,
         scoreReward: 3600 + tier * 1200,
       };
     }

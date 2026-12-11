@@ -86,6 +86,7 @@ export interface PersistentSettings {
   carColor: 'default' | 'gold' | 'crimson' | 'white';
   cameraMode: CameraMode;
   muted: boolean;
+  sfxVolume: number;
   showFps: boolean;
   trafficMode: TrafficMode;
   musicEnabled: boolean;
@@ -95,15 +96,16 @@ export interface PersistentSettings {
 }
 
 export const DEFAULT_SETTINGS: PersistentSettings = {
-  quality: 'ultra',
+  quality: 'high',
   timeOfDay: 'midnight',
   carColor: 'default',
   cameraMode: 'chase',
   muted: false,
+  sfxVolume: 0.85,
   showFps: false,
   trafficMode: 'one_way',
   musicEnabled: true,
-  musicVolume: 0.55,
+  musicVolume: 0.85,
   touchControlMode: 'drag',
   touchSensitivity: 1.15,
 };
@@ -121,6 +123,10 @@ export function loadSettings(storage?: Pick<Storage, 'getItem'> | null): Persist
       carColor: parsed.carColor === 'gold' || parsed.carColor === 'crimson' || parsed.carColor === 'white' || parsed.carColor === 'default' ? parsed.carColor : DEFAULT_SETTINGS.carColor,
       cameraMode: parsed.cameraMode === 'hood' || parsed.cameraMode === 'bumper' || parsed.cameraMode === 'drone' || parsed.cameraMode === 'chase' ? parsed.cameraMode : DEFAULT_SETTINGS.cameraMode,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
+      sfxVolume:
+        typeof parsed.sfxVolume === 'number' && Number.isFinite(parsed.sfxVolume)
+          ? Math.max(0, Math.min(1, parsed.sfxVolume))
+          : DEFAULT_SETTINGS.sfxVolume,
       showFps: typeof parsed.showFps === 'boolean' ? parsed.showFps : DEFAULT_SETTINGS.showFps,
       trafficMode: parsed.trafficMode === 'two_way' || parsed.trafficMode === 'one_way' ? parsed.trafficMode : DEFAULT_SETTINGS.trafficMode,
       musicEnabled: typeof parsed.musicEnabled === 'boolean' ? parsed.musicEnabled : DEFAULT_SETTINGS.musicEnabled,
@@ -170,7 +176,7 @@ export const CAR_CATALOG: Record<CarId, CarSpec> = {
     id: 'phantom_hyperion',
     name: 'PHANTOM HYPERION',
     subtitle: 'Cybernetic Low-Drag Wedge',
-    price: 150,
+    price: 850,
     topSpeedKmh: 408,
     handling: 9,
     acceleration: 9,
@@ -184,7 +190,7 @@ export const CAR_CATALOG: Record<CarId, CarSpec> = {
     id: 'titan_vulcan',
     name: 'TITAN VULCAN',
     subtitle: 'Reinforced GT Heavyweight',
-    price: 300,
+    price: 2400,
     topSpeedKmh: 396,
     handling: 6,
     acceleration: 10,
@@ -198,7 +204,7 @@ export const CAR_CATALOG: Record<CarId, CarSpec> = {
     id: 'spectre_v12',
     name: 'SPECTRE V12',
     subtitle: 'Aero-Draft V12 Hypercar',
-    price: 450,
+    price: 5500,
     topSpeedKmh: 422,
     handling: 10,
     acceleration: 9,
@@ -212,7 +218,7 @@ export const CAR_CATALOG: Record<CarId, CarSpec> = {
     id: 'valkyrie_xr',
     name: 'VALKYRIE X-R',
     subtitle: 'Cryo-Turbine Track Hypercar',
-    price: 600,
+    price: 12000,
     topSpeedKmh: 434,
     handling: 9,
     acceleration: 10,
@@ -1545,12 +1551,12 @@ export class RaceSimulation {
       events.shieldRecharged = true;
     }
 
-    // Checkpoint: every 1km award 500 points + 10 coins (and fallback 2km even-checkpoint recharge if shield was depleted externally)
+    // Checkpoint: every 1km award 500 points + 5 coins (and fallback 2km even-checkpoint recharge if shield was depleted externally)
     if (this.distanceMeters >= this.nextCheckpointMeters) {
       this.nextCheckpointMeters += 1000;
       this.checkpointCount += 1;
       this.score += 500;
-      this.coinsCollectedInRun += 10;
+      this.coinsCollectedInRun += 5;
       events.checkpointReached = true;
       if (
         this.selectedCar === 'titan_vulcan' &&
@@ -1572,7 +1578,7 @@ export class RaceSimulation {
       this.nextSpeedTrapMeters += 1500;
 
       if (passed) {
-        const coinReward = 25;
+        const coinReward = 12;
         const scoreReward = Math.round(2500 * this.multiplier);
         this.speedTrapsCleared += 1;
         this.coinsCollectedInRun += coinReward;

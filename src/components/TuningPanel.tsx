@@ -144,7 +144,7 @@ export const TuningPanel: React.FC<TuningPanelProps> = ({
                   ) : (
                     <>
                       <Coins className="w-3 h-3 shrink-0" aria-hidden="true" />
-                      <span className="font-mono-num">{cost}</span>
+                      <span className="font-mono-num">{cost.toLocaleString()}</span>
                     </>
                   )}
                 </button>

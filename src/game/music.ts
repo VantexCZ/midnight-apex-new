@@ -103,40 +103,40 @@ export function computeAdaptiveMusicMix(
 
   if (telemetry.paused) {
     return {
-      gain: vol * 0.24,
-      cutoffHz: 1150,
-      q: 0.85,
+      gain: vol * 0.48,
+      cutoffHz: 1450,
+      q: 0.82,
     };
   }
 
   if (!telemetry.playing) {
     return {
-      gain: vol * 0.4,
-      cutoffHz: 9200,
+      gain: vol * 0.82,
+      cutoffHz: 12000,
       q: 0.707,
     };
   }
 
   const speedNorm = Math.max(0, Math.min(1, (telemetry.speedKmh - 140) / 220));
   const energyLift =
-    speedNorm * 0.05 +
-    (telemetry.overdrive ? 0.06 : 0) +
-    (telemetry.nitrousActive ? 0.04 : 0) +
-    (telemetry.rivalActive ? 0.03 : 0);
+    speedNorm * 0.06 +
+    (telemetry.overdrive ? 0.08 : 0) +
+    (telemetry.nitrousActive ? 0.05 : 0) +
+    (telemetry.rivalActive ? 0.04 : 0);
 
   if (telemetry.inTunnel) {
     return {
-      gain: vol * Math.min(0.76, 0.56 + energyLift * 0.6),
-      cutoffHz: 2600 + speedNorm * 650,
-      q: 1.55,
+      gain: vol * Math.min(1.12, 0.92 + energyLift * 0.6),
+      cutoffHz: 2900 + speedNorm * 700,
+      q: 1.45,
     };
   }
 
   return {
-    gain: vol * Math.min(0.78, 0.6 + energyLift),
+    gain: vol * Math.min(1.22, 1.0 + energyLift),
     cutoffHz: Math.min(
       20000,
-      15500 + speedNorm * 3500 + (telemetry.overdrive || telemetry.nitrousActive ? 1000 : 0),
+      16500 + speedNorm * 2800 + (telemetry.overdrive || telemetry.nitrousActive ? 1000 : 0),
     ),
     q: 0.707,
   };
@@ -209,7 +209,7 @@ export class AdaptiveMusicEngine {
   private usingDirectVolume = false;
 
   private enabled = true;
-  private userVolume = 0.55;
+  private userVolume = 0.85;
   private trackIndex = 0;
   private disposed = false;
 

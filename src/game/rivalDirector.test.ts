@@ -48,7 +48,7 @@ test('normalizeRivalProfile validates fields, clamps coin/score rewards, and rep
   assert.equal(normalized.crewTag, '[NIGHT OWLS]');
   assert.equal(normalized.raceTitle, 'HARBOR MIDNIGHT SHOWDOWN');
   assert.equal(normalized.accentHex, fallback.accentHex);
-  assert.equal(normalized.coinReward, 150);
+  assert.equal(normalized.coinReward, 90);
   assert.equal(normalized.scoreReward, 15000);
   assert.equal(normalized.source, 'gemini');
 });
@@ -72,7 +72,7 @@ test('RivalStoryDirector prefetches structured Gemini story asynchronously and s
             whatItsAbout: 'Drop Fujimoto by 150m across four lanes of wet expressway traffic.',
             whyItStarted: 'Your prototype out-dragged his crew’s flagship outside the docks last week.',
             whatsBehindIt: 'An underground sponsor is scouting the fastest midnight runner.',
-            coinReward: 120,
+            coinReward: 72,
             scoreReward: 24000,
           },
         }),
@@ -89,7 +89,7 @@ test('RivalStoryDirector prefetches structured Gemini story asynchronously and s
   const consumed = director.consumeNext(SAMPLE_CONTEXT);
   assert.equal(consumed.driverName, 'AKIRA "SHADE" FUJIMOTO');
   assert.equal(consumed.accentHex, '#22d3ee');
-  assert.equal(consumed.coinReward, 120);
+  assert.equal(consumed.coinReward, 72);
   assert.equal(consumed.scoreReward, 24000);
   assert.equal(director.hasBufferedProfile(), false);
 });

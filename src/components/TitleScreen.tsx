@@ -368,7 +368,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         }`}
                       >
                         <Coins className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                        <span>{spec.price}</span>
+                        <span>{spec.price.toLocaleString()}</span>
                       </span>
                     )}
                     <span className="text-slate-400">{spec.topSpeedKmh}</span>
@@ -453,7 +453,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   >
                     <span>Buy</span>
                     <Coins className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="font-mono-num">{activeCarSpec.price}</span>
+                    <span className="font-mono-num">{activeCarSpec.price.toLocaleString()}</span>
                   </button>
                 ) : selectedCar !== activeCarSpec.id ? (
                   <button

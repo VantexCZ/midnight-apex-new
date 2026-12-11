@@ -34,7 +34,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Hold a 150m midnight lead before the bridge tollgates or forfeit street rights to the bay.',
     whyItStarted: 'Takahashi held the unbroken 3:00 AM expressway record until your telemetry tripped his crew’s speed traps last week. He swore no outsider leaves Neo-Tokyo faster than a Syndicate twin-turbo.',
     whatsBehindIt: 'High-stakes underground brokers placed a six-figure side bet that his titanium-sleeved RB26 cannot be dropped in heavy rain.',
-    coinReward: 90,
+    coinReward: 45,
     scoreReward: 18000,
   },
   {
@@ -46,7 +46,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Outrun Kovacs across four rain-slick lanes and break her sensor lock at +150m.',
     whyItStarted: 'An experimental active-aero ECU vanished from Obsidian’s private test track three nights ago. Kovacs traced its encrypted exhaust signature straight to your chassis.',
     whatsBehindIt: 'Obsidian’s corporate test director offered her a blank check to recover the prototype telemetry before sunrise.',
-    coinReward: 105,
+    coinReward: 55,
     scoreReward: 21000,
   },
   {
@@ -58,7 +58,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Drop Kuroda’s screaming triple-rotor machine by 150m without lifting off the throttle.',
     whyItStarted: 'After Crimson Touge lost their mountain pass to police blockades, Kuroda moved his entire crew onto the inner loop expressway. Taking down the fastest lone wolf is how he plans to claim the highway.',
     whatsBehindIt: 'Rival garage owners are watching live dashcam feeds to decide which crew gets exclusive race-fuel and tire supply.',
-    coinReward: 115,
+    coinReward: 60,
     scoreReward: 23500,
   },
   {
@@ -70,7 +70,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Beat Vance to a clean +150m separation and collect the sovereign purse on the spot.',
     whyItStarted: 'Vance bankrolls the city’s invite-only midnight sprints and treats the outer ring as his private showroom. Your uninvited speed run bruised his ego in front of his inner circle.',
     whatsBehindIt: 'He is secretly testing a black-market methanol injection kit and needs a live 350 km/h rabbit to calibrate boost pressure.',
-    coinReward: 130,
+    coinReward: 70,
     scoreReward: 26000,
   },
   {
@@ -82,7 +82,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Shake Watanabe’s relentless slipstream assault and open a decisive 150m gap.',
     whyItStarted: 'Zero Kelvin engineers build cars specifically for wet tarmac when everyone else backs off the throttle. Watanabe claims you only look fast when traffic is light.',
     whatsBehindIt: 'Her crew is scouting one final driver for an international underground grand tour—and this duel is the unannounced audition.',
-    coinReward: 120,
+    coinReward: 65,
     scoreReward: 24500,
   },
   {
@@ -94,7 +94,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Out-brake, out-draft, and leave Moretti 150m behind in your wake.',
     whyItStarted: 'Moretti shipped his track-only Italian prototype through the harbor docks strictly for nocturnal top-speed runs. He saw your taillights vanish past the gantry and chased you down on sight.',
     whatsBehindIt: 'A shadowy European collector paid him to prove the chassis can dominate Tokyo’s tightest traffic gauntlet at full boost.',
-    coinReward: 140,
+    coinReward: 75,
     scoreReward: 28000,
   },
   {
@@ -106,7 +106,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Survive Sato’s instant electric torque launches and stretch a 150m lead.',
     whyItStarted: 'Sato streams encrypted underground telemetry to thousands of midnight spectators across the skyline. Beating a rising legend live on feed would cement her crew as the undisputed city kings.',
     whatsBehindIt: 'An anonymous crypto-bookie doubled the payout pool the moment both cars entered the same sector.',
-    coinReward: 125,
+    coinReward: 65,
     scoreReward: 25000,
   },
   {
@@ -118,7 +118,7 @@ export const CURATED_FALLBACK_RIVALS: readonly Omit<RivalProfile, 'id' | 'source
     whatItsAbout: 'Break Dragov’s iron nerve in dense traffic and pull +150m clear.',
     whyItStarted: 'A former endurance champion banned for illegal boost mapping, Dragov now hunts top-tier street racers in the dead of night. He never refuses a duel once he locks onto your rear diffuser.',
     whatsBehindIt: 'Iron Apex is settling an old garage debt—win tonight, and his crew’s seized workshop keys are handed back.',
-    coinReward: 150,
+    coinReward: 85,
     scoreReward: 30000,
   },
 ];
@@ -184,7 +184,7 @@ export function normalizeRivalProfile(
   const rawCoins = typeof obj.coinReward === 'number' && Number.isFinite(obj.coinReward)
     ? Math.round(obj.coinReward)
     : fallback.coinReward;
-  const coinReward = Math.max(75, Math.min(150, rawCoins));
+  const coinReward = Math.max(40, Math.min(90, rawCoins));
 
   const rawScore = typeof obj.scoreReward === 'number' && Number.isFinite(obj.scoreReward)
     ? Math.round(obj.scoreReward / 500) * 500

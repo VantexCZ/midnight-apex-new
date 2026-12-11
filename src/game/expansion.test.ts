@@ -46,43 +46,43 @@ const NEUTRAL_INPUT: InputIntent = {
 
 test('tuning: upgrade costs, coin purchase limits, cap at level 3, and persistence', () => {
   const storage = createMemoryStorage();
-  assert.equal(getUpgradeCost(0), 75);
-  assert.equal(getUpgradeCost(1), 160);
-  assert.equal(getUpgradeCost(2), 280);
+  assert.equal(getUpgradeCost(0), 250);
+  assert.equal(getUpgradeCost(1), 650);
+  assert.equal(getUpgradeCost(2), 1400);
   assert.equal(getUpgradeCost(MAX_UPGRADE_LEVEL), null);
 
-  let coins = 600;
+  let coins = 2600;
   const saveCoins = (remaining: number) => {
     coins = remaining;
   };
 
   const r1 = purchaseUpgradeWithCoins('apex_gtr', 'engine', coins, saveCoins, storage);
   assert.equal(r1.success, true);
-  assert.equal(coins, 525);
+  assert.equal(coins, 2350);
   assert.equal(r1.tuning.apex_gtr.engine, 1);
 
   const r2 = purchaseUpgradeWithCoins('apex_gtr', 'engine', coins, saveCoins, storage);
   assert.equal(r2.success, true);
-  assert.equal(coins, 365);
+  assert.equal(coins, 1700);
   assert.equal(r2.tuning.apex_gtr.engine, 2);
 
   const r3 = purchaseUpgradeWithCoins('apex_gtr', 'engine', coins, saveCoins, storage);
   assert.equal(r3.success, true);
-  assert.equal(coins, 85);
+  assert.equal(coins, 300);
   assert.equal(r3.tuning.apex_gtr.engine, 3);
 
   const r4 = purchaseUpgradeWithCoins('apex_gtr', 'engine', coins, saveCoins, storage);
   assert.equal(r4.success, false);
-  assert.equal(coins, 85);
+  assert.equal(coins, 300);
   assert.equal(r4.tuning.apex_gtr.engine, 3);
 
   const r5 = purchaseUpgradeWithCoins('apex_gtr', 'handling', coins, saveCoins, storage);
   assert.equal(r5.success, true);
-  assert.equal(coins, 10);
+  assert.equal(coins, 50);
 
   const r6 = purchaseUpgradeWithCoins('apex_gtr', 'nitro', coins, saveCoins, storage);
   assert.equal(r6.success, false);
-  assert.equal(coins, 10);
+  assert.equal(coins, 50);
 
   const afterVisual = applyVisualTuningPatch(
     'apex_gtr',

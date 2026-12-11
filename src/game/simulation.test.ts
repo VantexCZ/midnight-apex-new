@@ -221,12 +221,12 @@ test('coin persistence and car purchasing logic', () => {
   assert.equal(failBuy.success, false);
 
   // Add coins and buy
-  saveTotalCoins(200, mockStorage);
-  assert.equal(loadTotalCoins(mockStorage), 200);
+  saveTotalCoins(900, mockStorage);
+  assert.equal(loadTotalCoins(mockStorage), 900);
 
   const okBuy = buyCar('phantom_hyperion', mockStorage);
   assert.equal(okBuy.success, true);
-  assert.equal(okBuy.coinsRemaining, 50); // 200 - 150 = 50
+  assert.equal(okBuy.coinsRemaining, 50); // 900 - 850 = 50
   assert.deepEqual(loadUnlockedCars(mockStorage), ['apex_gtr', 'phantom_hyperion']);
   assert.equal(loadSelectedCar(mockStorage), 'phantom_hyperion');
 });
@@ -313,7 +313,7 @@ test('checkpoint system triggers at 1km milestones with bonus points and coins',
   const ev = sim.step(1 / 60, IDLE_INPUT);
   assert.equal(ev.checkpointReached, true);
   assert.equal(sim.checkpointCount, 1);
-  assert.equal(sim.coinsCollectedInRun, initialCoins + 10);
+  assert.equal(sim.coinsCollectedInRun, initialCoins + 5);
   assert.ok(sim.score >= initialScore + 500);
 
   // Next step should not re-trigger checkpoint 1
@@ -368,7 +368,7 @@ test('persistent settings load defaults when empty and restore saved preferences
   };
 
   const defaults = loadSettings(mockStorage);
-  assert.equal(defaults.quality, 'ultra');
+  assert.equal(defaults.quality, 'high');
   assert.equal(defaults.timeOfDay, 'midnight');
   assert.equal(defaults.carColor, 'default');
   assert.equal(defaults.cameraMode, 'chase');
@@ -377,7 +377,7 @@ test('persistent settings load defaults when empty and restore saved preferences
 
   saveSettings(
     {
-      quality: 'high',
+      quality: 'ultra',
       timeOfDay: 'sunset',
       carColor: 'gold',
       cameraMode: 'hood',
@@ -388,7 +388,7 @@ test('persistent settings load defaults when empty and restore saved preferences
   );
 
   const reloaded = loadSettings(mockStorage);
-  assert.equal(reloaded.quality, 'high');
+  assert.equal(reloaded.quality, 'ultra');
   assert.equal(reloaded.timeOfDay, 'sunset');
   assert.equal(reloaded.carColor, 'gold');
   assert.equal(reloaded.cameraMode, 'hood');
@@ -494,7 +494,7 @@ test('slipstream drafting charges behind traffic and triggers slingshot boost on
 
 test('SPECTRE V12 catalog, purchase flow, and 2x slipstream overcharge perk', () => {
   assert.ok(CAR_CATALOG.spectre_v12);
-  assert.equal(CAR_CATALOG.spectre_v12.price, 450);
+  assert.equal(CAR_CATALOG.spectre_v12.price, 5500);
   assert.equal(CAR_CATALOG.spectre_v12.topSpeedKmh, 422);
 
   const memory = new Map<string, string>();
@@ -504,7 +504,7 @@ test('SPECTRE V12 catalog, purchase flow, and 2x slipstream overcharge perk', ()
       memory.set(k, v);
     },
   };
-  saveTotalCoins(500, mockStorage);
+  saveTotalCoins(5550, mockStorage);
   const res = buyCar('spectre_v12', mockStorage);
   assert.equal(res.success, true);
   assert.equal(res.coinsRemaining, 50);
@@ -816,7 +816,7 @@ test('returnToTitle banks earned mid-run coins without double-counting', () => {
 
 test('VALKYRIE X-R catalog, purchase flow, 3-chain Overdrive Reactor, 25% lower NOS burn & +15% INSANE NOS bonus', () => {
   assert.ok(CAR_CATALOG.valkyrie_xr);
-  assert.equal(CAR_CATALOG.valkyrie_xr.price, 600);
+  assert.equal(CAR_CATALOG.valkyrie_xr.price, 12000);
   assert.equal(CAR_CATALOG.valkyrie_xr.topSpeedKmh, 434);
 
   const memory = new Map<string, string>();
@@ -826,7 +826,7 @@ test('VALKYRIE X-R catalog, purchase flow, 3-chain Overdrive Reactor, 25% lower 
       memory.set(k, v);
     },
   };
-  saveTotalCoins(650, mockStorage);
+  saveTotalCoins(12050, mockStorage);
   const res = buyCar('valkyrie_xr', mockStorage);
   assert.equal(res.success, true);
   assert.equal(res.coinsRemaining, 50);
@@ -904,10 +904,10 @@ test('Highway Speed Trap alerts within 280m, rewards passing at target speed, an
   assert.ok(passEv.speedTrap !== null);
   assert.equal(passEv.speedTrap.passed, true);
   assert.equal(passEv.speedTrap.targetKmh, 240);
-  assert.equal(passEv.speedTrap.coinReward, 25);
+  assert.equal(passEv.speedTrap.coinReward, 12);
   assert.equal(sim.speedTrapsCleared, 1);
-  const expectedCheckpointCoins = passEv.checkpointReached ? 10 : 0;
-  assert.equal(sim.coinsCollectedInRun, coinsBefore + 25 + expectedCheckpointCoins);
+  const expectedCheckpointCoins = passEv.checkpointReached ? 5 : 0;
+  assert.equal(sim.coinsCollectedInRun, coinsBefore + 12 + expectedCheckpointCoins);
   assert.ok(sim.score >= scoreBefore + 2500);
   assert.ok(sim.player.nitrous >= 64);
 
@@ -921,7 +921,7 @@ test('Highway Speed Trap alerts within 280m, rewards passing at target speed, an
   assert.equal(missEv.speedTrap.passed, false);
   assert.equal(missEv.speedTrap.targetKmh, 270);
   assert.equal(missEv.speedTrap.coinReward, 0);
-  const missCheckpointCoins = missEv.checkpointReached ? 10 : 0;
+  const missCheckpointCoins = missEv.checkpointReached ? 5 : 0;
   assert.equal(sim.coinsCollectedInRun, coinsBeforeMiss + missCheckpointCoins);
   assert.equal(sim.speedTrapsCleared, 1);
 });
@@ -1032,6 +1032,41 @@ test('titan vulcan Aegis shield tracks exact 2.0 km recharge countdown after abs
   assert.equal(sim.getShieldRechargeRemainingKm(), null);
 });
 
+test('settings persist independent sfxVolume and musicVolume with strict 0..1 clamping', () => {
+  const memory = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => memory.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      memory.set(k, v);
+    },
+  };
 
+  const defaults = loadSettings(mockStorage);
+  assert.equal(defaults.sfxVolume, 0.85);
+  assert.equal(defaults.musicVolume, 0.85);
 
+  // Adjusting sfxVolume leaves musicVolume untouched
+  saveSettings({ sfxVolume: 0.35 }, mockStorage);
+  const afterSfx = loadSettings(mockStorage);
+  assert.equal(afterSfx.sfxVolume, 0.35);
+  assert.equal(afterSfx.musicVolume, 0.85);
 
+  // Adjusting musicVolume leaves sfxVolume untouched and clamps invalid bounds
+  saveSettings({ musicVolume: 1.5, sfxVolume: -0.4 }, mockStorage);
+  const clamped = loadSettings(mockStorage);
+  assert.equal(clamped.musicVolume, 1);
+  assert.equal(clamped.sfxVolume, 0);
+});
+
+test('rebalanced car economy enforces steep multi-run progression tiers', () => {
+  const prices = [
+    CAR_CATALOG.apex_gtr.price,
+    CAR_CATALOG.phantom_hyperion.price,
+    CAR_CATALOG.titan_vulcan.price,
+    CAR_CATALOG.spectre_v12.price,
+    CAR_CATALOG.valkyrie_xr.price,
+  ];
+  assert.deepEqual(prices, [0, 850, 2400, 5500, 12000]);
+  const totalGaragePrice = prices.reduce((sum, p) => sum + p, 0);
+  assert.ok(totalGaragePrice >= 20000);
+});

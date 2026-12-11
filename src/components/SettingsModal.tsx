@@ -32,6 +32,7 @@ export interface SettingsModalProps {
   carColor: 'default' | 'gold' | 'crimson' | 'white';
   cameraMode: CameraMode;
   muted: boolean;
+  sfxVolume: number;
   musicEnabled: boolean;
   musicVolume: number;
   musicTrackIndex: number;
@@ -44,6 +45,7 @@ export interface SettingsModalProps {
   onSetCarColor: (c: 'default' | 'gold' | 'crimson' | 'white') => void;
   onSetCameraMode: (c: CameraMode) => void;
   onToggleMute: () => void;
+  onSetSfxVolume: (volume: number) => void;
   onSetMusicEnabled: (enabled: boolean) => void;
   onSetMusicVolume: (volume: number) => void;
   onNextMusicTrack: () => void;
@@ -94,6 +96,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   carColor,
   cameraMode,
   muted,
+  sfxVolume,
   musicEnabled,
   musicVolume,
   musicTrackIndex,
@@ -106,6 +109,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSetCarColor,
   onSetCameraMode,
   onToggleMute,
+  onSetSfxVolume,
   onSetMusicEnabled,
   onSetMusicVolume,
   onNextMusicTrack,
@@ -425,39 +429,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
                   Audio & Sound Effects
                 </label>
-                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
-                      {muted ? (
-                        <VolumeX className="w-5 h-5 text-rose-300" aria-hidden="true" />
-                      ) : (
-                        <Volume2 className="w-5 h-5 text-emerald-300" aria-hidden="true" />
-                      )}
+                <div className="p-4 rounded border border-white/10 bg-white/[0.02] flex flex-col gap-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
+                        {muted ? (
+                          <VolumeX className="w-5 h-5 text-rose-300" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="w-5 h-5 text-emerald-300" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
+                          Master Sound &amp; Effects
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          Engine roar, tires, rain, nitrous, near-miss whooshes, crashes &amp; UI
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="font-display font-bold text-sm text-white uppercase tracking-wider">
-                        Master Sound & Engines
+                    <button
+                      type="button"
+                      onClick={onToggleMute}
+                      className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
+                        muted
+                          ? 'bg-rose-900/40 text-rose-300 border border-rose-500/50 hover:bg-rose-900/60'
+                          : 'bg-emerald-900/40 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/60'
+                      }`}
+                    >
+                      {muted ? 'MUTED [M]' : 'ACTIVE [M]'}
+                    </button>
+                  </div>
+
+                  {/* Dedicated Non-Music SFX & Engine Volume Slider */}
+                  <div className="p-3 rounded border border-emerald-400/25 bg-emerald-500/[0.05] flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <label
+                          htmlFor="settings-sfx-volume-slider"
+                          className="text-xs font-display font-bold tracking-wider text-white uppercase"
+                        >
+                          Effects &amp; Engine Volume
+                        </label>
+                        <span className="text-[10px] font-display font-bold tracking-wider uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/35 shrink-0">
+                          Non-Music Only
+                        </span>
                       </div>
-                      <div className="text-xs text-slate-400 mt-0.5">
-                        Engine roar, nitrous turbo hiss, near-miss brush swooshes, coin chime
-                      </div>
+                      <span
+                        data-testid="sfx-volume-value"
+                        className="font-mono-num text-sm font-bold text-emerald-300 tabular-nums shrink-0"
+                      >
+                        {`${Math.round(sfxVolume * 100)}%`}
+                      </span>
+                    </div>
+                    <input
+                      id="settings-sfx-volume-slider"
+                      type="range"
+                      data-testid="sfx-volume"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round(sfxVolume * 100)}
+                      onChange={(e) => {
+                        const pct = Number(e.target.value);
+                        onSetSfxVolume(pct / 100);
+                      }}
+                      aria-label="Sound effects and engine volume only"
+                      className="w-full h-2.5 accent-emerald-400 cursor-pointer"
+                    />
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 gap-2">
+                      <span>
+                        {muted
+                          ? 'Master sound is muted — unmute [M] to hear engines & effects'
+                          : 'Adjusts engines, weather, crashes & UI only — soundtrack stays unchanged'}
+                      </span>
+                      <span className="font-mono-num text-[10px] text-slate-500 shrink-0">0–100%</span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onToggleMute}
-                    className={`hud-chamfer-sm px-4 sm:px-5 py-2 font-display font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer shrink-0 ${
-                      muted
-                        ? 'bg-rose-900/40 text-rose-300 border border-rose-500/50 hover:bg-rose-900/60'
-                        : 'bg-emerald-900/40 text-emerald-300 border border-emerald-500/50 hover:bg-emerald-900/60'
-                    }`}
-                  >
-                    {muted ? 'MUTED [M]' : 'ACTIVE [M]'}
-                  </button>
                 </div>
 
                 {/* Midnight Max Soundtrack Playlist */}
-                <div className="mt-3 p-4 rounded border border-white/10 bg-white/[0.02] flex flex-col gap-3">
+                <div className="mt-3 p-4 rounded border border-white/10 bg-white/[0.02] flex flex-col gap-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-9 h-9 rounded bg-amber-500/15 border border-amber-400/30 flex items-center justify-center shrink-0">
@@ -508,6 +560,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Dedicated Music-Only Volume Slider */}
+                  <div className="p-3 rounded border border-amber-400/25 bg-amber-500/[0.05] flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <label
+                          htmlFor="settings-music-volume-slider"
+                          className="text-xs font-display font-bold tracking-wider text-white uppercase"
+                        >
+                          Music Volume
+                        </label>
+                        <span className="text-[10px] font-display font-bold tracking-wider uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/35 shrink-0">
+                          Music Only
+                        </span>
+                      </div>
+                      <span
+                        data-testid="music-volume-value"
+                        className="font-mono-num text-sm font-bold text-amber-300 tabular-nums shrink-0"
+                      >
+                        {musicEnabled ? `${Math.round(musicVolume * 100)}%` : '0%'}
+                      </span>
+                    </div>
+                    <input
+                      id="settings-music-volume-slider"
+                      type="range"
+                      data-testid="music-volume"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={musicEnabled ? Math.round(musicVolume * 100) : 0}
+                      onChange={(e) => {
+                        const pct = Number(e.target.value);
+                        const nextVol = pct / 100;
+                        if (pct > 0 && !musicEnabled) {
+                          onSetMusicEnabled(true);
+                        }
+                        onSetMusicVolume(nextVol);
+                      }}
+                      aria-label="Music volume only"
+                      className="w-full h-2.5 accent-amber-400 cursor-pointer"
+                    />
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 gap-2">
+                      <span>
+                        {muted
+                          ? 'Master sound is muted — unmute [M] to hear music'
+                          : 'Adjusts soundtrack only — engine & sound effects stay unchanged'}
+                      </span>
+                      <span className="font-mono-num text-[10px] text-slate-500 shrink-0">0–100%</span>
+                    </div>
+                  </div>
+
                   {/* Tracklist selector */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-white/8" data-testid="music-tracklist">
                     {SOUNDTRACK_PLAYLIST.map((track, idx) => {
@@ -536,33 +638,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
                           {isActive && (
                             <span className="text-[10px] font-display font-bold tracking-wider uppercase text-amber-300 shrink-0">
-                              {musicEnabled && !muted ? 'PLAYING' : 'SELECTED'}
+                              {musicEnabled && !muted && musicVolume > 0 ? 'PLAYING' : 'SELECTED'}
                             </span>
                           )}
                         </button>
                       );
                     })}
-                  </div>
-
-                  <div className="flex items-center gap-3 pt-2 border-t border-white/8">
-                    <span className="text-[11px] font-semibold tracking-wider text-slate-300 uppercase shrink-0">
-                      Music Volume
-                    </span>
-                    <input
-                      type="range"
-                      data-testid="music-volume"
-                      min={0}
-                      max={100}
-                      step={5}
-                      value={Math.round(musicVolume * 100)}
-                      disabled={!musicEnabled || muted}
-                      onChange={(e) => onSetMusicVolume(Number(e.target.value) / 100)}
-                      aria-label="Soundtrack volume"
-                      className="flex-1 accent-amber-400 cursor-pointer disabled:opacity-40"
-                    />
-                    <span className="font-mono-num text-xs font-semibold text-amber-300 w-10 text-right tabular-nums">
-                      {Math.round(musicVolume * 100)}%
-                    </span>
                   </div>
                 </div>
               </div>

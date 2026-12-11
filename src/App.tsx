@@ -51,6 +51,7 @@ function createInitialHud(): HudSnapshot {
     cameraMode: settings.cameraMode,
     quality: settings.quality,
     muted: settings.muted,
+    sfxVolume: settings.sfxVolume,
     musicEnabled: settings.musicEnabled,
     musicVolume: settings.musicVolume,
     musicTrackIndex: 0,
@@ -635,6 +636,9 @@ export default function App() {
   const handleSetTrafficMode = useCallback((mode: TrafficMode) => {
     engineRef.current?.setTrafficMode(mode);
   }, []);
+  const handleSetSfxVolume = useCallback((volume: number) => {
+    engineRef.current?.setSfxVolume(volume);
+  }, []);
   const handleSetMusicEnabled = useCallback((enabled: boolean) => {
     engineRef.current?.setMusicEnabled(enabled);
   }, []);
@@ -863,6 +867,7 @@ export default function App() {
             carColor={hud.carColor}
             cameraMode={hud.cameraMode}
             muted={hud.muted}
+            sfxVolume={hud.sfxVolume}
             musicEnabled={hud.musicEnabled}
             musicVolume={hud.musicVolume}
             musicTrackIndex={hud.musicTrackIndex}
@@ -875,6 +880,7 @@ export default function App() {
             onSetCarColor={handleSetCarColor}
             onSetCameraMode={handleSetCameraMode}
             onToggleMute={handleToggleMute}
+            onSetSfxVolume={handleSetSfxVolume}
             onSetMusicEnabled={handleSetMusicEnabled}
             onSetMusicVolume={handleSetMusicVolume}
             onNextMusicTrack={handleNextMusicTrack}

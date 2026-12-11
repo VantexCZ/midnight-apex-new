@@ -18,6 +18,17 @@ import {
   parseMapSeed,
   type ProceduralMapBlueprint,
 } from './proceduralMap';
+import {
+  adaptExposure,
+  computeAtmosphericLightingState,
+  computePlayerVehicleLighting,
+} from './lightingPhysics';
+import {
+  computeHighwayRelativePitch,
+  getHighwayElevation,
+  getHighwayElevationSlope,
+  sampleHighwayRelativeElevation,
+} from './horizonOptics';
 import { RIVAL_WIN_GAP_METERS, RivalStoryDirector } from './rivalDirector';
 import {
   PLAYER_MAX_X,
@@ -192,7 +203,7 @@ export class MidnightMaxEngine {
 
   // State & settings
   private cameraMode: CameraMode = 'chase';
-  private quality: QualityPreset = 'ultra';
+  private quality: QualityPreset = 'high';
   private showFps = false;
   private callout: HudCallout | null = null;
   private calloutTimer = 0;
@@ -248,6 +259,9 @@ export class MidnightMaxEngine {
   private sprayTimer = 0;
   private lightningTimer = 14;
   private lightningActive = 0;
+  private adaptedExposure = 1.22;
+  private lastWetness = 1;
+  private lastVolumetricScatter = 1;
   private fpsSampleStart = 0;
   private fpsFrameCount = 0;
   private smoothedFps = 60;
@@ -346,6 +360,7 @@ export class MidnightMaxEngine {
     this.garageTuning = loadGarageTuning();
     this.sim.setTrafficMode(this.trafficMode);
     this.sim.setGarageTuning(this.garageTuning);
+    this.sound.setSfxVolume(savedSettings.sfxVolume);
     this.sound.setMusicEnabled(savedSettings.musicEnabled);
     this.sound.setMusicVolume(savedSettings.musicVolume);
     this.sound.setOnMusicTrackChange(() => {
@@ -473,6 +488,7 @@ export class MidnightMaxEngine {
         const pJumpWorldX = pJump.x + getHighwayLateralOffset(this.sim.distanceMeters);
         const jumpClip = this.highway.getVisibleTunnelClipZ();
         this.syncPlayerVisuals(0);
+        this.syncLightingRig(0, true);
         this.syncTrafficVisuals(0);
         this.effects.update(
           0.016,
@@ -500,8 +516,32 @@ export class MidnightMaxEngine {
           this.quality,
         );
       },
+      setTimeOfDay: (mode: TimeOfDay) => {
+        this.setTimeOfDay(mode);
+        this.syncLightingRig(0, true);
+      },
       setTrafficMode: (mode: TrafficMode) => this.setTrafficMode(mode),
       setTouchControlMode: (mode: TouchControlMode) => this.setTouchControlMode(mode),
+      getLightingTelemetry: () => {
+        const dist = this.sim.distanceMeters;
+        const baseElev = getHighwayElevation(dist);
+        const baseSlope = getHighwayElevationSlope(dist);
+        return {
+          timeOfDay: this.timeOfDay,
+          tunnelPresence: this.highway.getTunnelPresence(),
+          adaptedExposure: this.adaptedExposure,
+          keyIntensity: this.keyLight.intensity,
+          hemiIntensity: this.hemiLight.intensity,
+          rimIntensity: this.rimLight.intensity,
+          headlightIntensity: this.playerRig.headlightSpot.intensity,
+          rearLightIntensity: this.playerRig.rearBounceLight.intensity,
+          wetness: this.lastWetness,
+          volumetricScatter: this.lastVolumetricScatter,
+          highwaySlope: baseSlope,
+          horizonElev180: sampleHighwayRelativeElevation(-180, dist, baseElev, baseSlope),
+          horizonElev320: sampleHighwayRelativeElevation(-320, dist, baseElev, baseSlope),
+        };
+      },
       getState: () => ({
         state: this.sim.state,
         trafficMode: this.trafficMode,
@@ -524,6 +564,7 @@ export class MidnightMaxEngine {
       this.garageTuning[this.sim.selectedCar],
     );
     this.scene.add(this.playerRig.group);
+    this.syncLightingRig(0, true);
 
     this.rivalRig = buildRivalSupercar(this.textures);
     this.scene.add(this.rivalRig.group);
@@ -1333,6 +1374,9 @@ export class MidnightMaxEngine {
     if (this.effects) {
       this.effects.setWeatherVisibility(this.highway ? this.highway.isTunnelBiome() : false, isSunset, this.quality);
     }
+    if (this.playerRig && this.highway) {
+      this.syncLightingRig(0, true);
+    }
   }
 
   public setQuality(preset: QualityPreset): void {
@@ -1358,6 +1402,14 @@ export class MidnightMaxEngine {
     const next = !this.sound.isMuted();
     this.sound.setMuted(next);
     saveSettings({ muted: next });
+    this.pushHudState(true);
+  }
+
+  public setSfxVolume(volume: number): void {
+    const clamped = clamp(volume, 0, 1);
+    this.sound.unlock();
+    this.sound.setSfxVolume(clamped);
+    saveSettings({ sfxVolume: clamped });
     this.pushHudState(true);
   }
 
@@ -1432,6 +1484,7 @@ export class MidnightMaxEngine {
     );
     this.scene.add(this.playerRig.group);
     this.syncPlayerVisuals(0.016);
+    this.syncLightingRig(0, true);
   }
 
   public setCarColor(color: 'default' | 'gold' | 'crimson' | 'white'): void {
@@ -1527,6 +1580,7 @@ export class MidnightMaxEngine {
       cameraMode: this.cameraMode,
       quality: this.quality,
       muted: this.sound.isMuted(),
+      sfxVolume: this.sound.getSfxVolume(),
       musicEnabled: this.sound.isMusicEnabled(),
       musicVolume: this.sound.getMusicVolume(),
       musicTrackIndex: this.sound.getMusicTrackIndex(),
@@ -2061,6 +2115,9 @@ export class MidnightMaxEngine {
     }
     this.highway.setLightning(this.lightningActive);
 
+    // 2b. Solve physically-based atmospheric rig, eye-adaptation exposure, tunnel occlusion & car optics
+    this.syncLightingRig(dt, false);
+
     // 3. Emit dense low-lying wet tire spray mist aligned to road curvature (wet Midnight Storm tarmac outside tunnels)
     if (isMoving) {
       const p = this.sim.player;
@@ -2163,22 +2220,18 @@ export class MidnightMaxEngine {
     this.playerRig.group.position.set(pWorldX, 0, p.z);
     this.playerRig.group.rotation.y = p.yaw;
 
-    // Keep tight GPU shadow frustum centered around player & nearby traffic
-    if (this.keyLight.castShadow) {
-      this.keyLight.position.set(pWorldX + 12, 24, p.z + 8);
-      this.keyLight.target.position.set(pWorldX, 0, p.z - 6);
-      this.keyLight.target.updateMatrixWorld();
-    }
-
     // Suspension roll & squat on bodyGroup while wheels stay planted flush on tarmac!
     this.playerRig.bodyGroup.rotation.z = p.roll;
     this.playerRig.bodyGroup.rotation.x = p.pitch;
     this.playerRig.bodyGroup.position.y =
       simDt > 0 ? Math.sin(this.elapsedTime * 28) * 0.004 * Math.min(1, p.speedKmh / 240) : 0;
 
-    // Hide exterior body parts that obstruct Bumper Cam only
+    // Hide exterior chassis in Bumper Cam while preserving physical headlight SpotLight beam projection!
     const showBody = this.cameraMode !== 'bumper' || this.sim.state === 'title';
-    this.playerRig.group.visible = showBody;
+    this.playerRig.bodyGroup.visible = showBody;
+    for (const w of this.playerRig.wheels) {
+      w.visible = showBody;
+    }
 
     // Spin wheels proportionally to distance covered
     const wheelDelta = (p.speedMs * simDt) / 0.36;
@@ -2195,7 +2248,7 @@ export class MidnightMaxEngine {
 
     // Dynamic OLED brake light surge when player applies tactical brakes
     this.playerRig.tailLightMat.emissiveIntensity = p.braking
-      ? 5.6
+      ? 5.8
       : 2.1 + this.sim.overdriveIntensity * 0.65;
 
     // Translucent 3D Kinetic Aegis energy shell around Titan Vulcan while shield is intact (stays visible on pause & rival intro)
@@ -2250,16 +2303,120 @@ export class MidnightMaxEngine {
         }
       }
     }
+  }
 
-    // Lightweight additive wet-road headlight & tail/brake/nitrous illumination planes
-    this.playerRig.headlightGroundMat.opacity = 0.22 + (p.nitrousActive ? 0.06 : 0);
-    this.playerRig.tailGroundMat.opacity = p.braking
-      ? 0.56
-      : 0.24 + this.sim.overdriveIntensity * 0.1;
-    this.playerRig.nitrousGroundMat.color.setHex(
-      isBackfire ? 0xff7020 : isSlingshot ? 0x10b981 : 0x26b8ff,
+  private syncLightingRig(dt: number, snapExposure: boolean): void {
+    const p = this.sim.player;
+    const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
+    const tunnelPresence = this.highway.getTunnelPresence();
+
+    const atmo = computeAtmosphericLightingState({
+      timeOfDay: this.timeOfDay,
+      tunnelPresence,
+      lightningIntensity: this.lightningActive,
+      overdriveIntensity: this.sim.overdriveIntensity,
+      quality: this.quality,
+    });
+
+    this.lastWetness = atmo.wetness;
+    this.lastVolumetricScatter = atmo.volumetricScatter;
+
+    // 1. Asymmetric human-eye / cinema-camera luminance auto-exposure (tunnel & lightning adaptation)
+    this.adaptedExposure = snapExposure
+      ? atmo.targetExposure
+      : adaptExposure(this.adaptedExposure, atmo.targetExposure, dt);
+    this.renderer.toneMappingExposure = this.adaptedExposure;
+
+    // 2. Physically aligned 3-point atmospheric rig (Sunset low horizon solar key vs Midnight skyline key)
+    const keyDist = 32;
+    this.keyLight.color.setHex(atmo.keyColorHex);
+    this.keyLight.intensity = atmo.keyIntensity;
+    this.keyLight.position.set(
+      pWorldX + atmo.keyDirection.x * keyDist,
+      Math.max(5.5, atmo.keyDirection.y * keyDist),
+      p.z - 6 + atmo.keyDirection.z * keyDist,
     );
-    this.playerRig.nitrousGroundMat.opacity = showFlame ? (isBackfire ? 0.28 : 0.34) : 0;
+    this.keyLight.target.position.set(pWorldX, 0, p.z - 6);
+    this.keyLight.target.updateMatrixWorld();
+
+    this.hemiLight.color.setHex(atmo.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(atmo.hemiGroundHex);
+    this.hemiLight.intensity = atmo.hemiIntensity;
+
+    this.rimLight.color.setHex(atmo.rimColorHex);
+    this.rimLight.intensity = atmo.rimIntensity;
+    this.rimLight.position.set(
+      pWorldX - atmo.keyDirection.x * 22,
+      12.5,
+      p.z - atmo.keyDirection.z * 16,
+    );
+
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.density =
+        snapExposure || dt <= 0
+          ? atmo.fogDensity
+          : damp(this.scene.fog.density, atmo.fogDensity, 3.2, dt);
+    }
+
+    // 3. Real physical vehicle optics (decay = 2 SpotLight with pitch aim + rear brake/nitrous/underglow PointLight)
+    const isSlingshot = p.slingshotTimer > 0 && !p.nitrousActive;
+    const isBackfire = !p.nitrousActive && !isSlingshot && p.backfireTimer > 0;
+    const veh = computePlayerVehicleLighting({
+      pitch: p.pitch,
+      roll: p.roll,
+      braking: p.braking,
+      nitrousActive: p.nitrousActive,
+      slingshotActive: isSlingshot,
+      backfireActive: isBackfire,
+      nitrousLevel: p.nitrous,
+      overdriveIntensity: this.sim.overdriveIntensity,
+      underglowHex: this.playerRig.getUnderglowHex(),
+      wetness: atmo.wetness,
+      tunnelPresence,
+      timeOfDay: this.timeOfDay,
+      volumetricScatter: atmo.volumetricScatter,
+    });
+
+    this.playerRig.headlightSpot.intensity = veh.headlightIntensity;
+    this.playerRig.headlightSpot.distance = veh.headlightDistance;
+    this.playerRig.headlightTarget.position.set(
+      veh.headlightTargetX,
+      veh.headlightTargetY,
+      veh.headlightTargetZ,
+    );
+    this.playerRig.headlightTarget.updateMatrixWorld();
+
+    this.playerRig.rearBounceLight.color.setHex(veh.rearLightColorHex);
+    this.playerRig.rearBounceLight.intensity = veh.rearLightIntensity;
+    this.playerRig.rearBounceLight.distance = veh.rearLightDistance;
+
+    // Update volumetric Mie headlight cones + wet-tarmac specular bounce planes
+    for (let i = 0; i < this.playerRig.headlightCones.length; i++) {
+      const mat = this.playerRig.headlightCones[i].material as THREE.ShaderMaterial;
+      if (mat.uniforms?.uOpacity) mat.uniforms.uOpacity.value = veh.headlightConeOpacity;
+      if (mat.uniforms?.uScatter) mat.uniforms.uScatter.value = atmo.volumetricScatter;
+    }
+    this.playerRig.headlightGroundMat.opacity = veh.headlightGroundOpacity;
+    this.playerRig.tailGroundMat.opacity = veh.tailGroundOpacity;
+    this.playerRig.nitrousGroundMat.color.setHex(veh.nitrousGroundColorHex);
+    this.playerRig.nitrousGroundMat.opacity = veh.nitrousGroundOpacity;
+    if (this.playerRig.underglowGroup.visible) {
+      this.playerRig.underglowGroundMat.opacity = veh.underglowGroundOpacity;
+    }
+
+    // Scale car clearcoat IBL inside tunnels so bodywork reflects tunnel lights rather than open sky
+    this.playerRig.setEnvIntensityScale(atmo.envMapIntensityScale);
+
+    // 4. Push real-time wet-road clearcoat, Fresnel streak & streetlamp scatter parameters to highway shaders
+    this.highway.syncLightingPhysics({
+      wetness: atmo.wetness,
+      roadEnvIntensity: atmo.roadEnvIntensity,
+      volumetricScatter: atmo.volumetricScatter,
+      playerWorldX: pWorldX,
+      playerZ: p.z,
+      rearLightHex: veh.rearLightColorHex,
+      rearLightIntensity: Math.min(2.2, veh.rearLightIntensity / 11),
+    });
   }
 
   private syncTrafficVisuals(simDt: number): void {
@@ -2267,6 +2424,9 @@ export class MidnightMaxEngine {
     activeIds.clear();
     const blinkOn = Math.floor(this.elapsedTime * 6.5) % 2 === 0;
     const traffic = this.sim.traffic;
+    const dist = this.sim.distanceMeters;
+    const baseElev = getHighwayElevation(dist);
+    const baseSlope = getHighwayElevationSlope(dist);
 
     for (let i = 0; i < traffic.length; i++) {
       const car = traffic[i];
@@ -2277,10 +2437,14 @@ export class MidnightMaxEngine {
         this.trafficMeshes.set(car.id, rig);
       }
 
-      const curve = sampleHighwayCurvature(this.sim.distanceMeters - car.z, this._curveScratch);
+      const curve = sampleHighwayCurvature(dist - car.z, this._curveScratch);
       const isOncoming = car.direction === -1;
-      rig.group.position.set(car.x + curve.lateralOffset, 0, car.z);
+      const elevY = sampleHighwayRelativeElevation(car.z, dist, baseElev, baseSlope);
+      const pitch = computeHighwayRelativePitch(car.z, dist, baseElev, baseSlope);
+      rig.group.position.set(car.x + curve.lateralOffset, elevY, car.z);
+      rig.group.rotation.order = 'YXZ';
       rig.group.rotation.y = (isOncoming ? Math.PI : 0) + car.yaw - curve.curvature * 0.015;
+      rig.group.rotation.x = isOncoming ? -pitch : pitch;
       rig.oncomingBeams.visible = isOncoming;
 
       const wheelSpin = (car.speedMs * simDt) / 0.36;
@@ -2323,9 +2487,16 @@ export class MidnightMaxEngine {
     }
 
     this.rivalRig.group.visible = true;
-    const curve = sampleHighwayCurvature(this.sim.distanceMeters - rival.z, this._curveScratch);
-    this.rivalRig.group.position.set(rival.x + curve.lateralOffset, 0, rival.z);
+    const dist = this.sim.distanceMeters;
+    const baseElev = getHighwayElevation(dist);
+    const baseSlope = getHighwayElevationSlope(dist);
+    const curve = sampleHighwayCurvature(dist - rival.z, this._curveScratch);
+    const elevY = sampleHighwayRelativeElevation(rival.z, dist, baseElev, baseSlope);
+    const pitch = computeHighwayRelativePitch(rival.z, dist, baseElev, baseSlope);
+    this.rivalRig.group.position.set(rival.x + curve.lateralOffset, elevY, rival.z);
+    this.rivalRig.group.rotation.order = 'YXZ';
     this.rivalRig.group.rotation.y = rival.yaw - curve.curvature * 0.015;
+    this.rivalRig.group.rotation.x = pitch;
     this.rivalRig.bodyGroup.rotation.z = rival.roll;
 
     const wheelSpin = (rival.speedMs * simDt) / 0.36;
@@ -2391,18 +2562,22 @@ export class MidnightMaxEngine {
       // Dramatic Rival Dossier freeze-frame: tighten FOV & frame Rival Supercar cleanly
       // beside the desktop Dossier card or above the mobile Dossier sheet.
       const r = this.sim.activeRival;
-      const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
-      const rWorldX = r.x + getHighwayLateralOffset(this.sim.distanceMeters - r.z);
+      const dist = this.sim.distanceMeters;
+      const baseElev = getHighwayElevation(dist);
+      const baseSlope = getHighwayElevationSlope(dist);
+      const rivalY = sampleHighwayRelativeElevation(r.z, dist, baseElev, baseSlope);
+      const pWorldX = p.x + getHighwayLateralOffset(dist);
+      const rWorldX = r.x + getHighwayLateralOffset(dist - r.z);
       const sway = Math.sin(this.elapsedTime * 0.85) * 0.24;
 
       this._desiredCamPos.set(
         pWorldX * 0.55 + rWorldX * 0.45 - 2.25 * camAdj.titleLookOffsetScale + sway,
-        1.52 + camAdj.titleLiftY * 0.6,
+        1.52 + camAdj.titleLiftY * 0.6 + rivalY * 0.25,
         -2.4 + camAdj.rivalPullBack,
       );
       this._desiredCamLook.set(
         rWorldX - 2.4 * camAdj.titleLookOffsetScale,
-        0.82 + camAdj.titleLookOffsetY * 0.5,
+        0.82 + camAdj.titleLookOffsetY * 0.5 + rivalY,
         r.z,
       );
       this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-6.5 * dt));
@@ -2411,8 +2586,14 @@ export class MidnightMaxEngine {
       this.camRoll = damp(this.camRoll, -0.025, 6, dt);
     } else {
       // Active driving cameras: Tight Chase, Rain-Streaked Hood, or Low Bumper
-      const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
-      const lookWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters + 35);
+      const dist = this.sim.distanceMeters;
+      const pWorldX = p.x + getHighwayLateralOffset(dist);
+      const lookWorldX = p.x + getHighwayLateralOffset(dist + 35);
+      // Anticipate upcoming highway crest/dip smoothly so traffic over hills stays cleanly framed
+      const baseElev = getHighwayElevation(dist);
+      const baseSlope = getHighwayElevationSlope(dist);
+      const aheadY = sampleHighwayRelativeElevation(-46, dist, baseElev, baseSlope);
+      const lookAheadElevY = clamp(aheadY * 0.34, -1.25, 1.25);
 
       let targetFov =
         60 +
@@ -2434,21 +2615,25 @@ export class MidnightMaxEngine {
           2.08 + camAdj.chaseLiftY - (p.nitrousActive ? 0.08 : 0),
           pullBack,
         );
-        this._desiredCamLook.set(lookWorldX + p.vx * 0.16, 0.95 - camAdj.chaseLiftY * 0.18, -24);
+        this._desiredCamLook.set(
+          lookWorldX + p.vx * 0.16,
+          0.95 - camAdj.chaseLiftY * 0.18 + lookAheadElevY,
+          -24,
+        );
       } else if (this.cameraMode === 'hood') {
         targetFov += 6;
         this._desiredCamPos.set(pWorldX, 1.05, -0.98);
-        this._desiredCamLook.set(lookWorldX + p.vx * 0.22, 0.78, -38);
+        this._desiredCamLook.set(lookWorldX + p.vx * 0.22, 0.78 + lookAheadElevY * 0.85, -38);
       } else if (this.cameraMode === 'bumper') {
         // Low Bumper Cam (maximum speed sensation)
         targetFov += 11;
         this._desiredCamPos.set(pWorldX, 0.64, -2.28);
-        this._desiredCamLook.set(lookWorldX + p.vx * 0.25, 0.62, -40);
+        this._desiredCamLook.set(lookWorldX + p.vx * 0.25, 0.62 + lookAheadElevY * 0.8, -40);
       } else {
         // Bird's eye / Drone cam
         targetFov = 55 + camAdj.extraFov * 0.45;
         this._desiredCamPos.set(pWorldX * 0.5, 32, 4);
-        this._desiredCamLook.set(lookWorldX * 0.3, 0, -18);
+        this._desiredCamLook.set(lookWorldX * 0.3, lookAheadElevY * 0.4, -18);
       }
 
       const posLambda = this.cameraMode === 'chase' ? 11.5 : 22;

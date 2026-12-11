@@ -13,6 +13,8 @@ export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private musicOutGain: GainNode | null = null;
+  private musicLimiter: DynamicsCompressorNode | null = null;
   private music: AdaptiveMusicEngine | null = null;
   private engineGain: GainNode | null = null;
   private engineOsc1: OscillatorNode | null = null;
@@ -28,8 +30,9 @@ export class SoundEngine {
 
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private sfxVolume = 0.85;
   private musicEnabled = true;
-  private musicVolume = 0.55;
+  private musicVolume = 0.85;
   private musicTrackIndex = 0;
   private onTrackChange?: (index: number) => void;
   private initialized = false;
@@ -37,6 +40,10 @@ export class SoundEngine {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public getSfxVolume(): number {
+    return this.sfxVolume;
   }
 
   public isMusicEnabled(): boolean {
@@ -57,6 +64,18 @@ export class SoundEngine {
       this.musicTrackIndex = idx;
       this.onTrackChange?.(idx);
     });
+  }
+
+  public setSfxVolume(volume: number): void {
+    this.sfxVolume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.85));
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.setTargetAtTime(this.getEffectiveSfxMasterGain(), now, 0.035);
+    }
+  }
+
+  private getEffectiveSfxMasterGain(): number {
+    return this.muted ? 0 : 0.82 * this.sfxVolume;
   }
 
   public setMusicEnabled(enabled: boolean): void {
@@ -146,7 +165,7 @@ export class SoundEngine {
     this.noiseBuffer = this.createNoiseBuffer(ctx);
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : 0.72;
+    this.masterGain.gain.value = this.getEffectiveSfxMasterGain();
     this.masterGain.connect(ctx.destination);
 
     // Separate SFX bus so pausing silences engine/rain/tire loops while music softly ducks
@@ -154,8 +173,26 @@ export class SoundEngine {
     this.sfxGain.gain.value = this.paused ? 0 : 1.0;
     this.sfxGain.connect(this.masterGain);
 
-    // MP3 playlist soundtrack routed through masterGain
-    this.music = new AdaptiveMusicEngine(ctx, this.masterGain, this.musicTrackIndex, (idx) => {
+    // Dedicated full-headroom music output bus with gentle limiter so soundtrack hits loud & clean independently of SFX
+    this.musicOutGain = ctx.createGain();
+    this.musicOutGain.gain.value = this.muted ? 0 : 1.0;
+    this.musicOutGain.connect(ctx.destination);
+
+    let musicDestination: AudioNode = this.musicOutGain;
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2.0;
+      limiter.knee.value = 6.0;
+      limiter.ratio.value = 6.0;
+      limiter.attack.value = 0.004;
+      limiter.release.value = 0.12;
+      limiter.connect(this.musicOutGain);
+      this.musicLimiter = limiter;
+      musicDestination = limiter;
+    }
+
+    // MP3 playlist soundtrack routed through dedicated music output bus
+    this.music = new AdaptiveMusicEngine(ctx, musicDestination, this.musicTrackIndex, (idx) => {
       this.musicTrackIndex = idx;
       this.onTrackChange?.(idx);
     });
@@ -274,9 +311,14 @@ export class SoundEngine {
 
   public setMuted(mute: boolean): void {
     this.muted = mute;
-    if (this.ctx && this.masterGain) {
+    if (this.ctx) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.72, now, 0.04);
+      if (this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(this.getEffectiveSfxMasterGain(), now, 0.04);
+      }
+      if (this.musicOutGain) {
+        this.musicOutGain.gain.setTargetAtTime(mute ? 0 : 1.0, now, 0.04);
+      }
     }
   }
 
@@ -1017,6 +1059,8 @@ export class SoundEngine {
     }
     this.masterGain = null;
     this.sfxGain = null;
+    this.musicOutGain = null;
+    this.musicLimiter = null;
     this.engineGain = null;
     this.engineOsc1 = null;
     this.engineOsc2 = null;

@@ -248,6 +248,7 @@ export interface HudSnapshot {
   cameraMode: CameraMode;
   quality: QualityPreset;
   muted: boolean;
+  sfxVolume: number;
   musicEnabled: boolean;
   musicVolume: number;
   musicTrackIndex: number;

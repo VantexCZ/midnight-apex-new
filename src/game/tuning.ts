@@ -13,7 +13,7 @@ import type {
 export const STORAGE_KEY_TUNING = 'midnight_max_tuning_v1';
 export const MAX_UPGRADE_LEVEL = 3;
 
-export const UPGRADE_COSTS: readonly [number, number, number] = [75, 160, 280];
+export const UPGRADE_COSTS: readonly [number, number, number] = [250, 650, 1400];
 
 export const ALL_CAR_IDS: readonly CarId[] = [
   'apex_gtr',

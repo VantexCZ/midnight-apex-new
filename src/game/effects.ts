@@ -159,9 +159,9 @@ const CinematicRainLensShader = {
       // Delicate refractive rim highlight on edge lens droplets
       col += vec3(0.14, 0.20, 0.30) * clamp(dropData.z, 0.0, 0.10);
 
-      // Atmospheric distant lightning flash lift
+      // Subtle optical atmospheric scatter lift during outdoor lightning discharges (3D lights provide real surface irradiance)
       if (uLightning > 0.001) {
-        col += vec3(0.12, 0.16, 0.28) * uLightning;
+        col += vec3(0.038, 0.056, 0.10) * uLightning;
       }
 
       // 6. Linear HDR Exposure -> ACES Filmic Tone Mapping -> sRGB Display Space
@@ -788,7 +788,7 @@ export class WeatherAndEffects {
       const dryFactor = isSunset ? 0 : Math.max(0, 1 - effectiveTunnelPresence);
       const baseRainLens = quality === 'ultra' ? 0.25 + overdriveIntensity * 0.06 : 0.12;
       this.lensPass.uniforms.uRainStrength.value = baseRainLens * dryFactor;
-      this.lensPass.uniforms.uLightning.value = isSunset ? 0 : lightningIntensity;
+      this.lensPass.uniforms.uLightning.value = isSunset ? 0 : lightningIntensity * dryFactor;
       this.lensPass.uniforms.uStreakTaps.value = quality === 'ultra' ? 3.0 : 2.0;
     }
   }

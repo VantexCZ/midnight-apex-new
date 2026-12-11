@@ -24,6 +24,14 @@ import {
   type ProceduralBiomeStyle,
   type ProceduralMapBlueprint,
 } from './proceduralMap';
+import { computeOverheadLampPhotometry } from './lightingPhysics';
+import {
+  computeHorizonBackdropParallax,
+  computeHorizonEmergenceSink,
+  getHighwayElevation,
+  getHighwayElevationSlope,
+  sampleHighwayRelativeElevation,
+} from './horizonOptics';
 import {
   createAcousticWallBayGeometries,
   createBillboardFrameGeometry,
@@ -108,6 +116,7 @@ interface CurveSliceLut {
   uniqueWorldZ: Float32Array;
   vertexSliceIdx: Uint16Array;
   sliceOffsets: Float32Array;
+  sliceElevs: Float32Array;
   sliceMappedZ: Float32Array;
 }
 
@@ -137,6 +146,7 @@ function buildCurveSliceLut(geo: THREE.BufferGeometry, zShift = 0): CurveSliceLu
     uniqueWorldZ: new Float32Array(uniqueZs),
     vertexSliceIdx,
     sliceOffsets: new Float32Array(uniqueZs.length),
+    sliceElevs: new Float32Array(uniqueZs.length),
     sliceMappedZ: new Float32Array(uniqueZs.length),
   };
 }
@@ -145,12 +155,17 @@ function applyCurveSliceLut(
   geo: THREE.BufferGeometry,
   lut: CurveSliceLut,
   currentDistanceMeters: number,
+  baseElev: number,
+  baseSlope: number,
 ): void {
   const uniqueWorldZ = lut.uniqueWorldZ;
   const sliceOffsets = lut.sliceOffsets;
+  const sliceElevs = lut.sliceElevs;
   const sliceCount = uniqueWorldZ.length;
   for (let s = 0; s < sliceCount; s++) {
-    sliceOffsets[s] = getHighwayLateralOffset(currentDistanceMeters - uniqueWorldZ[s]);
+    const z = uniqueWorldZ[s];
+    sliceOffsets[s] = getHighwayLateralOffset(currentDistanceMeters - z);
+    sliceElevs[s] = sampleHighwayRelativeElevation(z, currentDistanceMeters, baseElev, baseSlope);
   }
 
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
@@ -159,8 +174,10 @@ function applyCurveSliceLut(
   const vMap = lut.vertexSliceIdx;
   const count = posAttr.count;
   for (let v = 0; v < count; v++) {
+    const sIdx = vMap[v];
     const idx = v * 3;
-    arr[idx] = base[idx] + sliceOffsets[vMap[v]];
+    arr[idx] = base[idx] + sliceOffsets[sIdx];
+    arr[idx + 1] = base[idx + 1] + sliceElevs[sIdx];
   }
   posAttr.needsUpdate = true;
 }
@@ -175,11 +192,14 @@ function applyCurveSliceLutBounded(
   geo: THREE.BufferGeometry,
   lut: CurveSliceLut,
   currentDistanceMeters: number,
+  baseElev: number,
+  baseSlope: number,
   visMinZ: number,
   visMaxZ: number,
 ): void {
   const uniqueWorldZ = lut.uniqueWorldZ;
   const sliceOffsets = lut.sliceOffsets;
+  const sliceElevs = lut.sliceElevs;
   const sliceMappedZ = lut.sliceMappedZ;
   const sliceCount = uniqueWorldZ.length;
   for (let s = 0; s < sliceCount; s++) {
@@ -187,6 +207,7 @@ function applyCurveSliceLutBounded(
     const mappedZ = rawZ < visMinZ ? visMinZ : rawZ > visMaxZ ? visMaxZ : rawZ;
     sliceMappedZ[s] = mappedZ;
     sliceOffsets[s] = getHighwayLateralOffset(currentDistanceMeters - mappedZ);
+    sliceElevs[s] = sampleHighwayRelativeElevation(mappedZ, currentDistanceMeters, baseElev, baseSlope);
   }
 
   const posAttr = geo.attributes.position as THREE.BufferAttribute;
@@ -198,39 +219,50 @@ function applyCurveSliceLutBounded(
     const sIdx = vMap[v];
     const idx = v * 3;
     arr[idx] = base[idx] + sliceOffsets[sIdx];
+    arr[idx + 1] = base[idx + 1] + sliceElevs[sIdx];
     arr[idx + 2] = sliceMappedZ[sIdx];
   }
   posAttr.needsUpdate = true;
 }
 
-/** Updates a 4-vertex horizontal ground quad to span [zMin, zMax] at height y with world-locked UVs. */
+const GROUND_Z_SEGMENTS = 20;
+
+/**
+ * Updates a segmented horizontal ground deck (21 Z-rows = 42 verts) to span [zMin, zMax]
+ * at exact depth `y` below the curved/rolling highway deck with world-locked UVs.
+ */
 function updateGroundQuad(
   geo: THREE.BufferGeometry,
   zMin: number,
   zMax: number,
   y: number,
+  currentDistanceMeters = 0,
+  baseElev = 0,
+  baseSlope = 0,
 ): void {
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const uv = geo.attributes.uv as THREE.BufferAttribute;
   const pArr = pos.array as Float32Array;
   const uvArr = uv.array as Float32Array;
-  const vFar = (VISIBLE_Z_NEAR - zMin) / ROAD_LENGTH;
-  const vNear = (VISIBLE_Z_NEAR - zMax) / ROAD_LENGTH;
+  const rows = GROUND_Z_SEGMENTS + 1;
 
-  // Vertex 0: (-270, y, zMin), 1: (+270, y, zMin), 2: (-270, y, zMax), 3: (+270, y, zMax)
-  pArr[1] = y;
-  pArr[2] = zMin;
-  pArr[4] = y;
-  pArr[5] = zMin;
-  pArr[7] = y;
-  pArr[8] = zMax;
-  pArr[10] = y;
-  pArr[11] = zMax;
+  for (let r = 0; r < rows; r++) {
+    const t = r / GROUND_Z_SEGMENTS;
+    const z = zMin + (zMax - zMin) * t;
+    const elevY =
+      y + sampleHighwayRelativeElevation(z, currentDistanceMeters, baseElev, baseSlope);
+    const vCoord = (VISIBLE_Z_NEAR - z) / ROAD_LENGTH;
+    const vLeft = r * 2;
+    const vRight = vLeft + 1;
 
-  uvArr[1] = vFar;
-  uvArr[3] = vFar;
-  uvArr[5] = vNear;
-  uvArr[7] = vNear;
+    pArr[vLeft * 3 + 1] = elevY;
+    pArr[vLeft * 3 + 2] = z;
+    pArr[vRight * 3 + 1] = elevY;
+    pArr[vRight * 3 + 2] = z;
+
+    uvArr[vLeft * 2 + 1] = vCoord;
+    uvArr[vRight * 2 + 1] = vCoord;
+  }
 
   pos.needsUpdate = true;
   uv.needsUpdate = true;
@@ -562,7 +594,9 @@ export class HighwayEnvironment {
   private lampWarmPoolInstanced!: THREE.InstancedMesh;
   private lampCoolPoolInstanced!: THREE.InstancedMesh;
   private coolLensMat!: THREE.MeshStandardMaterial;
+  private amberConeMat!: THREE.ShaderMaterial;
   private coolConeMat!: THREE.ShaderMaterial;
+  private amberRoadPoolMat!: THREE.MeshBasicMaterial;
   private coolRoadPoolMat!: THREE.MeshBasicMaterial;
 
   // Instanced overhead steel lattice gantries
@@ -729,6 +763,8 @@ export class HighwayEnvironment {
   private distantBridgeOffsetX = ROAD_HALF_WIDTH + 92;
   private distantBridgeZ = -255;
   private currentDistanceMeters = 0;
+  private currentBaseElev = 0;
+  private currentBaseSlope = 0;
 
   private studScroll = 0;
   private postScroll = 0;
@@ -736,12 +772,16 @@ export class HighwayEnvironment {
   private cityGroundScroll = 0;
   private concreteScroll = 0;
   private steelScroll = 0;
-  private roadMat: THREE.MeshStandardMaterial;
+  private roadMat: THREE.MeshPhysicalMaterial;
   private roadUniforms = {
     uRainTime: { value: 0 },
     uRoadScroll: { value: 0 },
     uInTunnel: { value: 0 },
     uRainIntensity: { value: 1 },
+    uWetness: { value: 1 },
+    uPlayerPos: { value: new THREE.Vector3(0, 0, 0) },
+    uRearLightColor: { value: new THREE.Color(0xe11d2e) },
+    uRearLightIntensity: { value: 0.45 },
   };
   private roadGeo: THREE.PlaneGeometry;
   private roadCurveLut!: CurveSliceLut;
@@ -913,23 +953,44 @@ export class HighwayEnvironment {
     this.roadCurveLut = buildCurveSliceLut(roadGeo, -ROAD_LENGTH / 2 + 44);
 
     this.roadMat = this.track(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         map: textures.road.map,
         roughnessMap: textures.road.roughnessMap,
         normalMap: textures.road.normalMap,
-        normalScale: new THREE.Vector2(0.42, 0.42),
+        normalScale: new THREE.Vector2(0.44, 0.44),
         roughness: 1.0,
-        metalness: 0.20,
-        envMapIntensity: 2.6,
+        metalness: 0.0, // True dielectric bitumen & standing water (zero metallic fake wash)
+        ior: 1.333, // Exact refractive index of water film
+        clearcoat: 0.92,
+        clearcoatRoughness: 0.045,
+        envMapIntensity: 2.45,
       }),
     );
-    // Inject animated concentric raindrop splash ripples inside mirror puddles (pure PBR lighting preserved!)
+    // Physically-based wet-asphalt optics: porous wet darkening, raindrop splash ripples,
+    // dielectric grazing-angle Schlick Fresnel water-film boost & anisotropic wet specular ribbons
     this.roadMat.onBeforeCompile = (shader) => {
       shader.uniforms.uRainTime = this.roadUniforms.uRainTime;
       shader.uniforms.uRoadScroll = this.roadUniforms.uRoadScroll;
       shader.uniforms.uInTunnel = this.roadUniforms.uInTunnel;
       shader.uniforms.uRainIntensity = this.roadUniforms.uRainIntensity;
+      shader.uniforms.uWetness = this.roadUniforms.uWetness;
+      shader.uniforms.uPlayerPos = this.roadUniforms.uPlayerPos;
+      shader.uniforms.uRearLightColor = this.roadUniforms.uRearLightColor;
+      shader.uniforms.uRearLightIntensity = this.roadUniforms.uRearLightIntensity;
+
+      shader.vertexShader =
+        `
+        varying vec3 vRoadWorldPos;
+        ` + shader.vertexShader;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `
+        #include <worldpos_vertex>
+        vRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        `,
+      );
 
       shader.fragmentShader =
         `
@@ -937,6 +998,11 @@ export class HighwayEnvironment {
         uniform float uRoadScroll;
         uniform float uInTunnel;
         uniform float uRainIntensity;
+        uniform float uWetness;
+        uniform vec3 uPlayerPos;
+        uniform vec3 uRearLightColor;
+        uniform float uRearLightIntensity;
+        varying vec3 vRoadWorldPos;
         float roadHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
@@ -958,7 +1024,11 @@ export class HighwayEnvironment {
         '#include <roughnessmap_fragment>',
         `
         #include <roughnessmap_fragment>
-        roughnessFactor = mix(max(roughnessFactor, 0.58), roughnessFactor, uRainIntensity);
+        // Dry asphalt stays matte; wet film drops micro-roughness & darkens porous bitumen via internal reflection
+        float dryRough = max(roughnessFactor, 0.64);
+        roughnessFactor = mix(dryRough, roughnessFactor, uWetness);
+        float wetPorousMask = smoothstep(0.58, 0.08, roughnessFactor) * uWetness;
+        diffuseColor.rgb *= mix(1.0, 0.62, wetPorousMask);
         `,
       );
 
@@ -971,26 +1041,47 @@ export class HighwayEnvironment {
           if (puddleMask > 0.01) {
             vec2 ripUv = vRoughnessMapUv * vec2(22.0, 26.0);
             vec2 rip = rainRippleGrad(ripUv, uRainTime) + rainRippleGrad(ripUv * 1.65 + 4.3, uRainTime * 1.18) * 0.65;
-            normal = normalize(normal + vec3(rip.x, rip.y, 0.0) * 0.085 * puddleMask);
+            normal = normalize(normal + vec3(rip.x, rip.y, 0.0) * 0.088 * puddleMask);
           }
         #endif
         `,
       );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        `
+        #include <lights_fragment_end>
+        // Grazing-angle dielectric Schlick Fresnel water-film reflection boost (F0 = 0.02037)
+        float ndvRoad = clamp(dot(normalize(geometryNormal), normalize(geometryViewDir)), 0.0, 1.0);
+        float schlickWater = 0.02037 + 0.97963 * pow(1.0 - ndvRoad, 5.0);
+        float puddleSheen = smoothstep(0.45, 0.06, roughnessFactor) * uWetness;
+        reflectedLight.indirectSpecular *= (1.0 + schlickWater * puddleSheen * 1.35);
+
+        // Anisotropic vertical wet-tarmac specular streak trailing the player's rear OLED brake / nitrous / underglow
+        vec2 relRear = vec2(vRoadWorldPos.x - uPlayerPos.x, vRoadWorldPos.z - (uPlayerPos.z + 2.2));
+        if (relRear.y > -1.5 && relRear.y < 14.0 && abs(relRear.x) < 4.5 && uWetness > 0.04) {
+          float latStreak = exp(-pow(relRear.x / (0.85 + relRear.y * 0.09), 2.0));
+          float longFalloff = exp(-max(0.0, relRear.y) * 0.28) * smoothstep(-1.5, 0.25, relRear.y);
+          float streakSpec = latStreak * longFalloff * (0.22 + 0.78 * puddleSheen) * (0.35 + schlickWater * 1.4);
+          reflectedLight.directSpecular += uRearLightColor * uRearLightIntensity * streakSpec * uWetness * 0.24;
+        }
+        `,
+      );
     };
-    this.roadMat.customProgramCacheKey = () => 'midnight-max-wet-puddle-ripples-v3';
+    this.roadMat.customProgramCacheKey = () => 'midnight-max-wet-puddle-optics-v4';
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
     roadMesh.position.set(0, 0, -ROAD_LENGTH / 2 + 44);
     roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
 
-    // Dual Z-bounded lower-level ground decks (enables seamless city <-> ocean <-> industrial <-> abyss transitions)
+    // Dual Z-bounded lower-level ground decks curved smoothly along highway elevation & horizon drop
     const createDynamicGroundQuad = () => {
-      const g = this.track(new THREE.PlaneGeometry(540, ROAD_LENGTH, 1, 1));
+      const g = this.track(new THREE.PlaneGeometry(540, ROAD_LENGTH, 1, GROUND_Z_SEGMENTS));
       g.rotateX(-Math.PI / 2);
       (g.attributes.position as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
       (g.attributes.uv as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
-      updateGroundQuad(g, VISIBLE_Z_FAR, VISIBLE_Z_NEAR, -5.4);
+      updateGroundQuad(g, VISIBLE_Z_FAR, VISIBLE_Z_NEAR, -5.4, 0, 0, 0);
       return g;
     };
     const createGroundUniforms = (): GroundShaderUniforms => ({
@@ -1527,6 +1618,7 @@ export class HighwayEnvironment {
           uniforms: {
             uColor: { value: new THREE.Color(hex) },
             uOpacity: { value: opacity },
+            uScatter: { value: 1.0 },
           },
           vertexShader: `
             varying vec2 vUv;
@@ -1549,20 +1641,27 @@ export class HighwayEnvironment {
           fragmentShader: `
             uniform vec3 uColor;
             uniform float uOpacity;
+            uniform float uScatter;
             varying vec2 vUv;
             varying vec3 vNormalView;
             varying vec3 vViewPos;
             void main() {
-              float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.5);
-              float vertFade = smoothstep(0.0, 0.72, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
-              gl_FragColor = vec4(uColor, fresnel * vertFade * uOpacity);
+              // Inverse-square axial drop from luminaire lens (vUv.y = 1) down to asphalt (vUv.y = 0)
+              float distDown = clamp(1.0 - vUv.y, 0.0, 1.0) * 9.2;
+              float invSq = 1.0 / (1.0 + distDown * distDown * 0.085);
+              float extinction = exp(-distDown * 0.06);
+              float fresnel = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 2.4);
+              float vertFade = smoothstep(0.0, 0.45, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+              float scatterScale = 0.25 + 0.75 * uScatter;
+              gl_FragColor = vec4(uColor, clamp(fresnel * vertFade * invSq * extinction * scatterScale * uOpacity * 2.1, 0.0, 0.34));
             }
           `,
         }),
       );
 
-    const amberConeMat = createInstancedConeMat(0xffa444, 0.11);
-    const coolConeMat = createInstancedConeMat(0xa6d4ff, 0.095);
+    const amberConeMat = createInstancedConeMat(0xffa444, 0.115);
+    const coolConeMat = createInstancedConeMat(0xa6d4ff, 0.10);
+    this.amberConeMat = amberConeMat;
     this.coolConeMat = coolConeMat;
 
     const amberRoadPoolMat = this.track(
@@ -1570,7 +1669,7 @@ export class HighwayEnvironment {
         map: this.textures.softGlowMap,
         color: 0xffa042,
         transparent: true,
-        opacity: 0.15,
+        opacity: 0.14,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
@@ -1580,11 +1679,12 @@ export class HighwayEnvironment {
         map: this.textures.softGlowMap,
         color: 0x9acaff,
         transparent: true,
-        opacity: 0.13,
+        opacity: 0.12,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
     );
+    this.amberRoadPoolMat = amberRoadPoolMat;
     this.coolRoadPoolMat = coolRoadPoolMat;
 
     const totalUnits = LAMP_COUNT * 2;
@@ -1622,10 +1722,10 @@ export class HighwayEnvironment {
     }
     this.updateLampInstances();
 
-    // 2 pooled leapfrogging overhead PointLights
+    // 2 pooled leapfrogging overhead PointLights with physical inverse-square decay = 2
     for (let k = 0; k < 2; k++) {
-      const pl = new THREE.PointLight(0xffb45c, 34, 44, 1.5);
-      pl.position.set(0, 9.4, -k * LAMP_SPACING);
+      const pl = new THREE.PointLight(0xffb45c, 180, 48, 2);
+      pl.position.set(0, 9.2, -k * LAMP_SPACING);
       this.group.add(pl);
       this.overheadLampLights.push(pl);
     }
@@ -1646,6 +1746,7 @@ export class HighwayEnvironment {
       }
       const mode = slice.style.lampColorMode;
       const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const ey = this.elevY(lamp.z);
       const curveRotY = -curve.curvature * 0.015;
       const cos0 = Math.cos(curveRotY);
       const sin0 = Math.sin(curveRotY);
@@ -1661,19 +1762,19 @@ export class HighwayEnvironment {
         const c = sideIdx === 0 ? cos0 : -cos0;
         const s = sideIdx === 0 ? sin0 : -sin0;
 
-        writeYRotScaleMat(this.lampSteelInstanced, allIdx, curve.lateralOffset, 0, lamp.z, c, s);
-        writeYRotScaleMat(this.lampHousingInstanced, allIdx, curve.lateralOffset, 0, lamp.z, c, s);
+        writeYRotScaleMat(this.lampSteelInstanced, allIdx, curve.lateralOffset, ey, lamp.z, c, s);
+        writeYRotScaleMat(this.lampHousingInstanced, allIdx, curve.lateralOffset, ey, lamp.z, c, s);
         allIdx++;
 
         if (useWarm) {
-          writeYRotScaleMat(this.lampWarmLensInstanced, warmIdx, curve.lateralOffset, 0, lamp.z, c, s);
-          writeYRotScaleMat(this.lampWarmConeInstanced, warmIdx, curve.lateralOffset, 0, lamp.z, c, s);
-          writeYRotScaleMat(this.lampWarmPoolInstanced, warmIdx, curve.lateralOffset, 0, lamp.z, c, s);
+          writeYRotScaleMat(this.lampWarmLensInstanced, warmIdx, curve.lateralOffset, ey, lamp.z, c, s);
+          writeYRotScaleMat(this.lampWarmConeInstanced, warmIdx, curve.lateralOffset, ey, lamp.z, c, s);
+          writeYRotScaleMat(this.lampWarmPoolInstanced, warmIdx, curve.lateralOffset, ey, lamp.z, c, s);
           warmIdx++;
         } else {
-          writeYRotScaleMat(this.lampCoolLensInstanced, coolIdx, curve.lateralOffset, 0, lamp.z, c, s);
-          writeYRotScaleMat(this.lampCoolConeInstanced, coolIdx, curve.lateralOffset, 0, lamp.z, c, s);
-          writeYRotScaleMat(this.lampCoolPoolInstanced, coolIdx, curve.lateralOffset, 0, lamp.z, c, s);
+          writeYRotScaleMat(this.lampCoolLensInstanced, coolIdx, curve.lateralOffset, ey, lamp.z, c, s);
+          writeYRotScaleMat(this.lampCoolConeInstanced, coolIdx, curve.lateralOffset, ey, lamp.z, c, s);
+          writeYRotScaleMat(this.lampCoolPoolInstanced, coolIdx, curve.lateralOffset, ey, lamp.z, c, s);
           coolIdx++;
         }
       }
@@ -1889,14 +1990,15 @@ export class HighwayEnvironment {
       if (hidden) continue;
 
       const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.gantrySteelInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.gantryLedInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.gantryLaneLeftInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.gantryLaneRightInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
-      this.gantrySigns[i].position.set(curve.lateralOffset, 7.82, z + 0.50);
+      writeYRotScaleMat(this.gantrySteelInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.gantryLedInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.gantryLaneLeftInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.gantryLaneRightInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
+      this.gantrySigns[i].position.set(curve.lateralOffset, 7.82 + ey, z + 0.50);
       this.gantrySigns[i].rotation.y = rotY;
       activeIdx++;
     }
@@ -2082,12 +2184,13 @@ export class HighwayEnvironment {
         continue;
       }
       const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.overpassConcreteInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.overpassSteelInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.overpassLightInstanced, activeIdx, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.overpassConcreteInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.overpassSteelInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.overpassLightInstanced, activeIdx, curve.lateralOffset, ey, z, c, s);
       activeIdx++;
     }
     const vis = activeIdx > 0;
@@ -2122,12 +2225,13 @@ export class HighwayEnvironment {
         continue;
       }
       const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const ey = this.elevY(m.z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       const x = curve.lateralOffset + m.side * wallXOffset;
-      writeYRotScaleMat(this.acousticFrameInstanced, activeIdx, x, 1.04, m.z, c, s);
-      writeYRotScaleMat(this.acousticGlassInstanced, activeIdx, x, 1.04, m.z, c, s);
+      writeYRotScaleMat(this.acousticFrameInstanced, activeIdx, x, 1.04 + ey, m.z, c, s);
+      writeYRotScaleMat(this.acousticGlassInstanced, activeIdx, x, 1.04 + ey, m.z, c, s);
       activeIdx++;
     }
     const vis = activeIdx > 0;
@@ -2154,13 +2258,14 @@ export class HighwayEnvironment {
       }
       const side = i % 2 === 0 ? -1 : 1;
       const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       const x = curve.lateralOffset + side * signXOffset;
-      writeYRotScaleMat(this.signPostInstanced, activeIdx, x, 0.22, z, c, s);
-      writeYRotScaleMat(this.signBoardInstanced, activeIdx, x, 0.22, z, c, s);
-      writeYRotScaleMat(this.signSosInstanced, activeIdx, x, 0.22, z, c, s);
+      writeYRotScaleMat(this.signPostInstanced, activeIdx, x, 0.22 + ey, z, c, s);
+      writeYRotScaleMat(this.signBoardInstanced, activeIdx, x, 0.22 + ey, z, c, s);
+      writeYRotScaleMat(this.signSosInstanced, activeIdx, x, 0.22 + ey, z, c, s);
       activeIdx++;
     }
     const vis = activeIdx > 0;
@@ -2193,11 +2298,12 @@ export class HighwayEnvironment {
         continue;
       }
       const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.viaductPiersInstanced, idx++, -pierX + curve.lateralOffset, -1.0, z, c, s);
-      writeYRotScaleMat(this.viaductPiersInstanced, idx++, pierX + curve.lateralOffset, -1.0, z, c, s);
+      writeYRotScaleMat(this.viaductPiersInstanced, idx++, -pierX + curve.lateralOffset, -1.0 + ey, z, c, s);
+      writeYRotScaleMat(this.viaductPiersInstanced, idx++, pierX + curve.lateralOffset, -1.0 + ey, z, c, s);
     }
     this.viaductPiersInstanced.count = idx;
     this.viaductPiersInstanced.visible = idx > 0;
@@ -2626,12 +2732,13 @@ export class HighwayEnvironment {
     for (let i = 0; i < count; i++) {
       const z = this.bridgeSpanZ[i];
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.bridgeTowerInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.bridgeCableInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.bridgeLightInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.bridgeTowerInstanced, i, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.bridgeCableInstanced, i, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.bridgeLightInstanced, i, curve.lateralOffset, ey, z, c, s);
     }
     const vis = count > 0;
     this.bridgeTowerInstanced.count = count;
@@ -2671,11 +2778,12 @@ export class HighwayEnvironment {
     for (let i = 0; i < count; i++) {
       const z = this.skyArchZ[i];
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
-      writeYRotScaleMat(this.skyArchFrameInstanced, i, curve.lateralOffset, 0, z, c, s);
-      writeYRotScaleMat(this.skyArchGlowInstanced, i, curve.lateralOffset, 0, z, c, s);
+      writeYRotScaleMat(this.skyArchFrameInstanced, i, curve.lateralOffset, ey, z, c, s);
+      writeYRotScaleMat(this.skyArchGlowInstanced, i, curve.lateralOffset, ey, z, c, s);
     }
     const vis = count > 0;
     this.skyArchFrameInstanced.count = count;
@@ -3582,6 +3690,15 @@ export class HighwayEnvironment {
     }
   }
 
+  private elevY(z: number): number {
+    return sampleHighwayRelativeElevation(
+      z,
+      this.currentDistanceMeters,
+      this.currentBaseElev,
+      this.currentBaseSlope,
+    );
+  }
+
   public updateCoins(coins: CoinEntity[], elapsedTime: number): void {
     const len = Math.min(coins.length, 72);
     let activeCount = 0;
@@ -3590,7 +3707,8 @@ export class HighwayEnvironment {
       if (c.collected) continue;
       const bob = Math.sin(elapsedTime * 6.0 + c.id * 1.5) * 0.08;
       const latOffset = getHighwayLateralOffset(this.currentDistanceMeters - c.z);
-      this._dummy.position.set(c.x + latOffset, 0.55 + bob, c.z);
+      const ey = this.elevY(c.z);
+      this._dummy.position.set(c.x + latOffset, 0.55 + bob + ey, c.z);
       this._dummy.rotation.set(0, elapsedTime * 4.2 + c.id * 0.8, 0.12);
       this._dummy.scale.set(1, 1, 1);
       this._dummy.updateMatrix();
@@ -3623,11 +3741,12 @@ export class HighwayEnvironment {
           continue;
         }
         const latOffset = getHighwayLateralOffset(worldDist);
+        const ey = this.elevY(t.z) + computeHorizonEmergenceSink(t.z, 10);
         const c = Math.cos(t.rotY);
         const s = Math.sin(t.rotY);
         const x = t.x + latOffset;
-        writeYRotScaleMat(this.treeTrunksInstanced, treeCount, x, -5.2, t.z, c, s, t.scale, t.scale, t.scale);
-        writeYRotScaleMat(this.treeFoliageInstanced, treeCount, x, -5.2, t.z, c, s, t.scale, t.scale, t.scale);
+        writeYRotScaleMat(this.treeTrunksInstanced, treeCount, x, -5.2 + ey, t.z, c, s, t.scale, t.scale, t.scale);
+        writeYRotScaleMat(this.treeFoliageInstanced, treeCount, x, -5.2 + ey, t.z, c, s, t.scale, t.scale, t.scale);
         treeCount++;
       }
     }
@@ -3660,14 +3779,15 @@ export class HighwayEnvironment {
         const wMul = st.midriseIndustrial ? 1.24 : 1.0;
         const dMul = st.midriseIndustrial ? 1.15 : 1.0;
         const latOffset = getHighwayLateralOffset(worldDist);
+        const ey = this.elevY(mb.z) + computeHorizonEmergenceSink(mb.z, 18);
         const c = Math.cos(mb.rotY);
         const s = Math.sin(mb.rotY);
         const x = mb.x + latOffset;
         const sx = mb.width * wMul;
         const sy = mb.height * hMul;
         const sz = mb.depth * dMul;
-        writeYRotScaleMat(this.midriseFacadesInstanced, midCount, x, -5.4, mb.z, c, s, sx, sy, sz);
-        writeYRotScaleMat(this.midriseRoofsInstanced, midCount, x, -5.4, mb.z, c, s, sx, sy, sz);
+        writeYRotScaleMat(this.midriseFacadesInstanced, midCount, x, -5.4 + ey, mb.z, c, s, sx, sy, sz);
+        writeYRotScaleMat(this.midriseRoofsInstanced, midCount, x, -5.4 + ey, mb.z, c, s, sx, sy, sz);
         midCount++;
       }
     }
@@ -3718,7 +3838,8 @@ export class HighwayEnvironment {
         const latOffset = getHighwayLateralOffset(worldDist);
         const bldgX = m.x + m.side * st.skylineLateralPush + latOffset;
         const scaledHeight = m.height * st.skylineHeightScale;
-        const baseY = st.skylineElevationY;
+        const baseY =
+          st.skylineElevationY + this.elevY(m.z) + computeHorizonEmergenceSink(m.z, 38);
 
         // Enforce glassTowerRatio strictly (e.g. 0 glass towers in industrial refinery ports)
         let useGlass = false;
@@ -3845,11 +3966,13 @@ export class HighwayEnvironment {
           const latOffset = getHighwayLateralOffset(worldDist);
           const bldgX = m.x + m.side * st.skylineLateralPush + latOffset;
           const scaledHeight = m.height * st.skylineHeightScale;
+          const crownBaseY =
+            st.skylineElevationY + this.elevY(m.z) + computeHorizonEmergenceSink(m.z, 38);
           writeNoRotScaleMat(
             this.towerCrownsInstanced,
             crownCount++,
             bldgX,
-            st.skylineElevationY,
+            crownBaseY,
             m.z,
             m.width,
             scaledHeight,
@@ -3886,13 +4009,14 @@ export class HighwayEnvironment {
           if (c.side !== preferredCoastSide) continue;
         }
         const latOffset = getHighwayLateralOffset(worldDist);
+        const craneY = -5.4 + this.elevY(c.z) + computeHorizonEmergenceSink(c.z, 26);
         const lateralPush = isBridgeCoast ? c.side * (st.skylineLateralPush * 0.72) : 0;
         const rotY = (c.side === -1 ? Math.PI : 0) + c.yawOffset;
         writeYRotScaleMat(
           this.cranesInstanced,
           craneCount,
           c.x + lateralPush + latOffset,
-          -5.4,
+          craneY,
           c.z,
           Math.cos(rotY),
           Math.sin(rotY),
@@ -3926,12 +4050,13 @@ export class HighwayEnvironment {
           continue;
         }
         const latOffset = getHighwayLateralOffset(worldDist);
+        const siloY = -5.4 + this.elevY(s.z) + computeHorizonEmergenceSink(s.z, 24);
         const cosY = Math.cos(s.rotY);
         const sinY = Math.sin(s.rotY);
         const x = s.x + latOffset;
-        writeYRotScaleMat(this.siloTankInstanced, siloCount, x, -5.4, s.z, cosY, sinY, s.scale, s.scale, s.scale);
-        writeYRotScaleMat(this.siloStackInstanced, siloCount, x, -5.4, s.z, cosY, sinY, s.scale, s.scale, s.scale);
-        writeYRotScaleMat(this.siloBeaconInstanced, siloCount, x, -5.4, s.z, cosY, sinY, s.scale, s.scale, s.scale);
+        writeYRotScaleMat(this.siloTankInstanced, siloCount, x, siloY, s.z, cosY, sinY, s.scale, s.scale, s.scale);
+        writeYRotScaleMat(this.siloStackInstanced, siloCount, x, siloY, s.z, cosY, sinY, s.scale, s.scale, s.scale);
+        writeYRotScaleMat(this.siloBeaconInstanced, siloCount, x, siloY, s.z, cosY, sinY, s.scale, s.scale, s.scale);
 
         const flare = 0.55 + 0.45 * Math.sin(elapsedTime * 5.2 + s.beaconPhase);
         _tempColor.setRGB(1.8 * flare, 0.56 * flare, 0.12 * flare);
@@ -3964,7 +4089,11 @@ export class HighwayEnvironment {
         const slice = getSliceAtWorldDistance(win, worldDist);
         if (slice.biome !== 'bridge' || slice.style.groundMode !== 'ocean') continue;
         const latOffset = getHighwayLateralOffset(worldDist);
-        const bobY = -5.4 + Math.sin(elapsedTime * 1.15 + sh.phase) * 0.24;
+        const bobY =
+          -5.4 +
+          this.elevY(sh.z) +
+          computeHorizonEmergenceSink(sh.z, 18) +
+          Math.sin(elapsedTime * 1.15 + sh.phase) * 0.24;
         const swayX = Math.sin(elapsedTime * 0.12 * sh.driftSpeed + sh.phase) * 9.0;
         const cosY = Math.cos(sh.rotY);
         const sinY = Math.sin(sh.rotY);
@@ -3980,7 +4109,7 @@ export class HighwayEnvironment {
         const slice = getSliceAtWorldDistance(win, worldDist);
         if (slice.biome !== 'bridge' || slice.style.groundMode !== 'ocean') continue;
         const latOffset = getHighwayLateralOffset(worldDist);
-        const bobY = -5.45 + Math.sin(elapsedTime * 2.1 + by.phase) * 0.22;
+        const bobY = -5.45 + this.elevY(by.z) + Math.sin(elapsedTime * 2.1 + by.phase) * 0.22;
         const x = by.x + latOffset;
         writeNoRotScaleMat(this.buoyBodyInstanced, buoyCount, x, bobY, by.z, 1, 1, 1);
         writeNoRotScaleMat(this.buoyBeaconInstanced, buoyCount, x, bobY, by.z, 1, 1, 1);
@@ -4029,11 +4158,12 @@ export class HighwayEnvironment {
           continue;
         }
         const latOffset = getHighwayLateralOffset(worldDist);
+        const ctY = -5.4 + this.elevY(ct.z) + computeHorizonEmergenceSink(ct.z, 14);
         writeYRotScaleMat(
           this.containersInstanced,
           containerCount++,
           ct.x + latOffset,
-          -5.4,
+          ctY,
           ct.z,
           Math.cos(ct.rotY),
           Math.sin(ct.rotY),
@@ -4054,11 +4184,12 @@ export class HighwayEnvironment {
           continue;
         }
         const latOffset = getHighwayLateralOffset(worldDist);
+        const flY = -5.4 + this.elevY(fl.z) + computeHorizonEmergenceSink(fl.z, 18);
         const c = Math.cos(fl.rotY);
         const s = Math.sin(fl.rotY);
         const x = fl.x + latOffset;
-        writeYRotScaleMat(this.floodMastInstanced, floodCount, x, -5.4, fl.z, c, s);
-        writeYRotScaleMat(this.floodLampInstanced, floodCount, x, -5.4, fl.z, c, s);
+        writeYRotScaleMat(this.floodMastInstanced, floodCount, x, flY, fl.z, c, s);
+        writeYRotScaleMat(this.floodLampInstanced, floodCount, x, flY, fl.z, c, s);
         floodCount++;
       }
     }
@@ -4090,7 +4221,7 @@ export class HighwayEnvironment {
           this.skylineCloudsInstanced,
           cloudCount++,
           cl.x + driftX + latOffset,
-          cl.y,
+          cl.y + this.elevY(cl.z),
           cl.z,
           cl.sx,
           cl.sy,
@@ -4116,7 +4247,7 @@ export class HighwayEnvironment {
         const latOffset = getHighwayLateralOffset(worldDist);
         const swayZ = Math.sin(elapsedTime * sl.speed + sl.phase) * sl.tiltAmp;
         const swayX = Math.cos(elapsedTime * sl.speed * 0.72 + sl.phase) * sl.tiltAmp * 0.7;
-        this._dummy.position.set(sl.x + latOffset, 18, sl.z);
+        this._dummy.position.set(sl.x + latOffset, 18 + this.elevY(sl.z), sl.z);
         this._dummy.rotation.set(swayX, 0, swayZ);
         this._dummy.scale.set(1, 1, 1);
         this._dummy.updateMatrix();
@@ -4137,18 +4268,19 @@ export class HighwayEnvironment {
     for (let r = 0; r < GUARDPOST_ROWS; r++) {
       const z = 36 - r * GUARDPOST_SPACING + this.postScroll;
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       const lat = curve.lateralOffset;
 
       // Left post + amber delineator reflector
-      writeYRotScaleMat(this.guardPostsInstanced, idx, -xPos + lat, 0.42, z, c, s);
-      writeYRotScaleMat(this.delineatorsInstanced, idx++, -delinX + lat, 0.88, z, c, s);
+      writeYRotScaleMat(this.guardPostsInstanced, idx, -xPos + lat, 0.42 + ey, z, c, s);
+      writeYRotScaleMat(this.delineatorsInstanced, idx++, -delinX + lat, 0.88 + ey, z, c, s);
 
       // Right post + red delineator reflector
-      writeYRotScaleMat(this.guardPostsInstanced, idx, xPos + lat, 0.42, z, c, s);
-      writeYRotScaleMat(this.delineatorsInstanced, idx++, delinX + lat, 0.88, z, c, s);
+      writeYRotScaleMat(this.guardPostsInstanced, idx, xPos + lat, 0.42 + ey, z, c, s);
+      writeYRotScaleMat(this.delineatorsInstanced, idx++, delinX + lat, 0.88 + ey, z, c, s);
     }
     this.guardPostsInstanced.instanceMatrix.needsUpdate = true;
     this.delineatorsInstanced.instanceMatrix.needsUpdate = true;
@@ -4159,13 +4291,14 @@ export class HighwayEnvironment {
     for (let r = 0; r < STUD_ROWS; r++) {
       const z = 32 - r * STUD_SPACING + this.studScroll;
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
+      const ey = this.elevY(z);
       const rotY = -curve.curvature * 0.015;
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       const lat = curve.lateralOffset;
 
       for (let col = 0; col < STUD_XS.length; col++) {
-        writeYRotScaleMat(this.studsInstanced, idx++, STUD_XS[col] + lat, 0.016, z, c, s);
+        writeYRotScaleMat(this.studsInstanced, idx++, STUD_XS[col] + lat, 0.016 + ey, z, c, s);
       }
     }
     this.studsInstanced.instanceMatrix.needsUpdate = true;
@@ -4241,6 +4374,35 @@ export class HighwayEnvironment {
     this.skyDomeMat.uniforms.uLightning.value = val;
   }
 
+  public syncLightingPhysics(params: {
+    wetness: number;
+    roadEnvIntensity: number;
+    volumetricScatter: number;
+    playerWorldX: number;
+    playerZ: number;
+    rearLightHex: number;
+    rearLightIntensity: number;
+  }): void {
+    this.roadUniforms.uWetness.value = params.wetness;
+    this.roadUniforms.uPlayerPos.value.set(params.playerWorldX, 0, params.playerZ);
+    this.roadUniforms.uRearLightColor.value.setHex(params.rearLightHex);
+    this.roadUniforms.uRearLightIntensity.value = params.rearLightIntensity;
+
+    // Physically tie clearcoat water film & normal relief to surface wetness (dry sunset -> velvety matte, wet rain -> mirror puddles)
+    this.roadMat.clearcoat = params.wetness * 0.94;
+    this.roadMat.clearcoatRoughness = 0.045 + (1 - params.wetness) * 0.38;
+    const roadNorm = 0.24 + params.wetness * 0.20;
+    this.roadMat.normalScale.set(roadNorm, roadNorm);
+    this.roadMat.envMapIntensity = params.roadEnvIntensity;
+
+    // Scale volumetric streetlamp Mie cones & wet tarmac pools cleanly with weather & wetness
+    this.amberConeMat.uniforms.uScatter.value = params.volumetricScatter;
+    this.coolConeMat.uniforms.uScatter.value = params.volumetricScatter;
+    const poolWetScale = 0.42 + params.wetness * 0.58;
+    this.amberRoadPoolMat.opacity = 0.14 * poolWetScale;
+    this.coolRoadPoolMat.opacity = 0.12 * poolWetScale;
+  }
+
   public update(
     speedMs: number,
     dt: number,
@@ -4249,6 +4411,8 @@ export class HighwayEnvironment {
     distanceMeters = 0,
   ): void {
     this.currentDistanceMeters = distanceMeters;
+    this.currentBaseElev = getHighwayElevation(distanceMeters);
+    this.currentBaseSlope = getHighwayElevationSlope(distanceMeters);
     const dz = speedMs * dt;
 
     // Resolve the exact 1- or 2-zone spatial biome window across [VISIBLE_Z_FAR, VISIBLE_Z_NEAR]
@@ -4299,9 +4463,28 @@ export class HighwayEnvironment {
     this.groundFarUniforms.uScrollZ.value = this.currentDistanceMeters;
 
     // 1b. Deform road asphalt, NJ concrete barriers, W-beam guardrails & visible bounded tunnel shell
-    applyCurveSliceLut(this.roadGeo, this.roadCurveLut, this.currentDistanceMeters);
-    applyCurveSliceLut(this.concreteMesh.geometry, this.concreteCurveLut, this.currentDistanceMeters);
-    applyCurveSliceLut(this.railMesh.geometry, this.railCurveLut, this.currentDistanceMeters);
+    // in BOTH lateral X curvature and rolling vertical elevation + planetary horizon curvature!
+    applyCurveSliceLut(
+      this.roadGeo,
+      this.roadCurveLut,
+      this.currentDistanceMeters,
+      this.currentBaseElev,
+      this.currentBaseSlope,
+    );
+    applyCurveSliceLut(
+      this.concreteMesh.geometry,
+      this.concreteCurveLut,
+      this.currentDistanceMeters,
+      this.currentBaseElev,
+      this.currentBaseSlope,
+    );
+    applyCurveSliceLut(
+      this.railMesh.geometry,
+      this.railCurveLut,
+      this.currentDistanceMeters,
+      this.currentBaseElev,
+      this.currentBaseSlope,
+    );
 
     const tun = win.tunnel;
     if (tun.visible) {
@@ -4309,6 +4492,8 @@ export class HighwayEnvironment {
         this.tunnelShellMesh.geometry,
         this.tunnelCurveLut,
         this.currentDistanceMeters,
+        this.currentBaseElev,
+        this.currentBaseSlope,
         tun.visMinZ,
         tun.visMaxZ,
       );
@@ -4362,26 +4547,21 @@ export class HighwayEnvironment {
       const lightStyle = lightSlice.style;
 
       const normZ = (lz + 46) / lightSpan;
-      const fade = Math.max(0, Math.sin(Math.max(0, Math.min(1, normZ)) * Math.PI));
+      const photo = computeOverheadLampPhotometry({
+        normZ,
+        inTunnel: lightInTunnel,
+        tunnelLightHex: lightStyle.tunnelLightHex,
+        lampColorMode: lightStyle.lampColorMode,
+        lampIndex: k,
+        sunsetVal: this.sunsetVal,
+      });
       const pl = this.overheadLampLights[k];
       const latOffset = getHighwayLateralOffset(worldDist);
-      pl.position.set(latOffset, lightInTunnel ? 7.8 : 9.4, lz);
-      if (lightInTunnel) {
-        pl.color.setHex(lightStyle.tunnelLightHex);
-        pl.intensity = 34.0 * fade;
-      } else if (lightStyle.lampColorMode === 'warm_sodium') {
-        pl.color.setHex(0xffa63d);
-        pl.intensity = 38.0 * fade;
-      } else if (lightStyle.lampColorMode === 'cyan_orbital') {
-        pl.color.setHex(k === 0 ? 0x38bdf8 : 0x9cd8ff);
-        pl.intensity = 35.0 * fade;
-      } else if (lightStyle.lampColorMode === 'cool_led') {
-        pl.color.setHex(0xb8ddff);
-        pl.intensity = 34.0 * fade;
-      } else {
-        pl.color.setHex(k === 0 ? 0xffba55 : 0xb2daff);
-        pl.intensity = (k === 0 ? 38.0 : 32.0) * fade;
-      }
+      const ey = this.elevY(lz);
+      pl.position.set(latOffset, photo.height + ey, lz);
+      pl.distance = photo.distance;
+      pl.color.setHex(photo.colorHex);
+      pl.intensity = photo.intensity;
     }
 
     // 4. Recycle overhead space-frame gantries, cross-street overpasses, acoustic walls & roadside signs
@@ -4468,13 +4648,14 @@ export class HighwayEnvironment {
         const z = this.tunnelLightZ[i];
         const worldDist = this.currentDistanceMeters - z;
         const curve = sampleHighwayCurvature(worldDist, _curveScratch);
+        const ey = this.elevY(z);
         const rotY = -curve.curvature * 0.015;
         const c = Math.cos(rotY);
         const s = Math.sin(rotY);
-        writeYRotScaleMat(this.tunnelLightInstanced, i, curve.lateralOffset, 0, z, c, s);
-        writeYRotScaleMat(this.tunnelRibInstanced, i, curve.lateralOffset, 0, z, c, s);
+        writeYRotScaleMat(this.tunnelLightInstanced, i, curve.lateralOffset, ey, z, c, s);
+        writeYRotScaleMat(this.tunnelRibInstanced, i, curve.lateralOffset, ey, z, c, s);
         if (Math.floor(worldDist / baySpacing) % 2 === 0) {
-          writeYRotScaleMat(this.tunnelExitSignInstanced, exitCount++, curve.lateralOffset, 0, z, c, s);
+          writeYRotScaleMat(this.tunnelExitSignInstanced, exitCount++, curve.lateralOffset, ey, z, c, s);
         }
       }
       const hasBays = bayCount > 0;
@@ -4498,7 +4679,11 @@ export class HighwayEnvironment {
       this.tunnelEntryPortal.visible = showEntry;
       if (showEntry) {
         const cEntry = sampleHighwayCurvature(tun.rawStartMeters, _curveScratch);
-        this.tunnelEntryPortal.position.set(cEntry.lateralOffset, 0, tun.portalEntryZ);
+        this.tunnelEntryPortal.position.set(
+          cEntry.lateralOffset,
+          this.elevY(tun.portalEntryZ),
+          tun.portalEntryZ,
+        );
         this.tunnelEntryPortal.rotation.set(0, -cEntry.curvature * 0.015, 0);
       }
 
@@ -4507,7 +4692,11 @@ export class HighwayEnvironment {
       this.tunnelExitPortal.visible = showExit;
       if (showExit) {
         const cExit = sampleHighwayCurvature(tun.endMeters, _curveScratch);
-        this.tunnelExitPortal.position.set(cExit.lateralOffset, 0, tun.portalExitZ);
+        this.tunnelExitPortal.position.set(
+          cExit.lateralOffset,
+          this.elevY(tun.portalExitZ),
+          tun.portalExitZ,
+        );
         this.tunnelExitPortal.rotation.set(0, -cExit.curvature * 0.015 + Math.PI, 0);
       }
     } else {
@@ -4523,6 +4712,16 @@ export class HighwayEnvironment {
     const showSky = !tun.deepInside;
     this.skyDomeMesh.visible = showSky;
     this.horizonMesh.visible = showSky;
+    if (showSky) {
+      const playerCurve = sampleHighwayCurvature(this.currentDistanceMeters, _curveScratch);
+      const hParallax = computeHorizonBackdropParallax(
+        this.currentDistanceMeters,
+        this.currentBaseSlope,
+        playerCurve.curvature,
+      );
+      this.horizonMesh.position.y = -4 + hParallax.yOffset;
+      this.horizonMesh.rotation.y = hParallax.yawRad;
+    }
 
     // 6. Dual-zone seamless ground planes (city streets <-> bay ocean <-> industrial <-> skyline abyss)
     const gr = win.ground;
@@ -4557,18 +4756,42 @@ export class HighwayEnvironment {
     } else if (gr.hasSplit) {
       this.groundMesh.visible = true;
       this.groundMeshFar.visible = true;
-      updateGroundQuad(this.groundMesh.geometry, gr.splitZ, VISIBLE_Z_NEAR, this.nearGroundY);
-      updateGroundQuad(this.groundMeshFar.geometry, VISIBLE_Z_FAR, gr.splitZ, this.farGroundY);
+      updateGroundQuad(
+        this.groundMesh.geometry,
+        gr.splitZ,
+        VISIBLE_Z_NEAR,
+        this.nearGroundY,
+        this.currentDistanceMeters,
+        this.currentBaseElev,
+        this.currentBaseSlope,
+      );
+      updateGroundQuad(
+        this.groundMeshFar.geometry,
+        VISIBLE_Z_FAR,
+        gr.splitZ,
+        this.farGroundY,
+        this.currentDistanceMeters,
+        this.currentBaseElev,
+        this.currentBaseSlope,
+      );
       this.coastBulkheadGroup.visible = gr.needsCoastBulkhead;
       if (gr.needsCoastBulkhead) {
         const coastLat = getHighwayLateralOffset(win.boundaryMeters);
-        this.coastBulkheadGroup.position.set(coastLat, 0, gr.splitZ);
+        this.coastBulkheadGroup.position.set(coastLat, this.elevY(gr.splitZ), gr.splitZ);
       }
     } else {
       this.groundMesh.visible = true;
       this.groundMeshFar.visible = false;
       this.coastBulkheadGroup.visible = false;
-      updateGroundQuad(this.groundMesh.geometry, VISIBLE_Z_FAR, VISIBLE_Z_NEAR, this.nearGroundY);
+      updateGroundQuad(
+        this.groundMesh.geometry,
+        VISIBLE_Z_FAR,
+        VISIBLE_Z_NEAR,
+        this.nearGroundY,
+        this.currentDistanceMeters,
+        this.currentBaseElev,
+        this.currentBaseSlope,
+      );
     }
 
     // 6b. Location-exclusive palettes (apply immediately when biome enters 440m sight window!)
@@ -4721,7 +4944,8 @@ export class HighwayEnvironment {
       this.bridgeGroup.visible = inZone && inView;
       if (this.bridgeGroup.visible) {
         const bridgeLat = getHighwayLateralOffset(anchorDist);
-        this.bridgeGroup.position.set(this.distantBridgeOffsetX + bridgeLat, 0, bz);
+        const bridgeY = this.elevY(bz) + computeHorizonEmergenceSink(bz, 24);
+        this.bridgeGroup.position.set(this.distantBridgeOffsetX + bridgeLat, bridgeY, bz);
       }
     } else {
       this.bridgeGroup.visible = false;
@@ -4746,8 +4970,6 @@ export class HighwayEnvironment {
 
     this.skyDomeMat.uniforms.uOverdrive.value = overdriveIntensity;
     this.skyDomeMat.uniforms.uTime.value = elapsedTime;
-    this.roadMat.envMapIntensity =
-      Math.max(1.4, 2.4 - this.sunsetVal * 0.65) + overdriveIntensity * 0.45 + this.lightningVal * 1.4;
   }
 
   private buildSpeedTrapGate(steelMat: THREE.MeshStandardMaterial): void {
@@ -4844,7 +5066,7 @@ export class HighwayEnvironment {
 
     const curve = sampleHighwayCurvature(gateDistanceMeters, _curveScratch);
     this.speedTrapGroup.visible = true;
-    this.speedTrapGroup.position.set(curve.lateralOffset, 0, z);
+    this.speedTrapGroup.position.set(curve.lateralOffset, this.elevY(z), z);
     this.speedTrapGroup.rotation.set(0, -curve.curvature * 0.015, 0);
 
     const pulse = 0.72 + 0.28 * Math.sin(elapsedTime * 11.0);

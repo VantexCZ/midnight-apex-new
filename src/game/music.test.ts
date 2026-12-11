@@ -121,6 +121,9 @@ test('computeAdaptiveMusicMix adapts gain and filter across driving states', () 
   assert.ok(paused.gain < title.gain, 'Paused mix should be quieter than title screen');
   assert.ok(title.gain < cruising.gain, 'Title screen mix should be quieter than active racing');
   assert.ok(cruising.gain < overdrive.gain, 'Overdrive + Nitrous should gently lift energy');
+  assert.ok(title.gain >= 0.65, 'Title screen music should play loud and clear at 80% volume');
+  assert.ok(cruising.gain >= 0.8, 'Active racing music should play at full punchy presence');
+  assert.ok(overdrive.gain > 0.9, 'Overdrive music should deliver strong energy lift');
   assert.ok(paused.cutoffHz < tunnel.cutoffHz, 'Pause filter should be warmer/more muffled than tunnel');
   assert.ok(tunnel.cutoffHz < cruising.cutoffHz, 'Tunnel filter should low-pass the soundtrack');
   assert.ok(tunnel.q > cruising.q, 'Tunnel acoustics should add subtle resonance');
