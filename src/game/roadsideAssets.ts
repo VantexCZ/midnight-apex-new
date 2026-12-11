@@ -1,3 +1,4 @@
+import { bar, panel } from './modelParts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -85,7 +86,10 @@ export function createRoadsideTreeGeometries(): {
 
   // 36 layered botanical foliage bough cards arranged organically across 3 crown tiers
   const foliageParts: THREE.BufferGeometry[] = [];
-  const rawCard = new THREE.PlaneGeometry(1, 1, 1, 1);
+  // Fold each leaf cluster along its spine so edge-on branches keep volume.
+  const rawCard = new THREE.PlaneGeometry(1, 1, 2, 1);
+  rawCard.attributes.position.setZ(1, 0.19);
+  rawCard.attributes.position.setZ(4, 0.12);
 
   const crownCenterY = 6.95;
   const tiers: Array<{ count: number; yBase: number; yJitter: number; radius: number; cardSize: number }> = [
@@ -158,7 +162,10 @@ export function createMidriseBuildingGeometries(): {
   roofGeo: THREE.BufferGeometry;
 } {
   const facadeRaw = new THREE.BoxGeometry(1, 1, 1);
-  const facadeGeo = bake(facadeRaw, 0, 0.5, 0);
+  const facadeGeo = mergeList([
+    bake(facadeRaw, 0, 0.10, 0, 0, 0, 0, 0.94, 0.2, 0.94),
+    bake(facadeRaw, 0, 0.60, 0, 0, 0, 0, 1, 0.80, 1),
+  ]);
   facadeRaw.dispose();
 
   const roofParts: THREE.BufferGeometry[] = [];
@@ -183,6 +190,12 @@ export function createMidriseBuildingGeometries(): {
     bake(hvacA, 0.22, 1.038, 0.18),
     bake(hvacB, 0.24, 1.032, -0.18),
     bake(waterTank, -0.22, 1.18, 0.22),
+    bake(waterTank, -0.22, 1.055, 0.22, 0, 0, 0, 0.56, 0.86, 0.56),
+    bake(awning, 0, 0.58, 0, 0, 0, 0, 0.98, 0.48, 0.98),
+    bake(awning, 0, 0.93, 0, 0, 0, 0, 0.98, 0.48, 0.98),
+    ...[-1, 1].flatMap(side => [-0.38, 0.38].map(z =>
+      bar([side * 0.48, 0, z], [side * 0.48, 0.2, z], 0.055))),
+
   );
 
   parapetX.dispose();
@@ -214,8 +227,8 @@ export function createSteppedGlassTowerGeometries(): {
 
   facadeParts.push(
     bake(lower, 0, 0.31, 0),
-    bake(upper, 0, 0.76, 0),
-    bake(crown, 0, 0.96, 0),
+    bake(upper, 0.067, 0.76, -0.067),
+    bake(crown, 0.145, 0.96, -0.145),
   );
   lower.dispose();
   upper.dispose();
@@ -229,11 +242,15 @@ export function createSteppedGlassTowerGeometries(): {
 
   detailParts.push(
     bake(bandLower, 0, 0.62, 0),
-    bake(bandUpper, 0, 0.90, 0),
-    bake(penthouse, 0, 1.045, 0),
-    bake(mast, -0.09, 1.14, 0.06),
+    bake(bandUpper, 0.067, 0.90, -0.067),
+    bake(penthouse, 0.125, 1.045, -0.125),
+    bake(mast, 0.04, 1.14, -0.04),
     bake(mast, 0.10, 1.11, -0.07, 0, 0, 0, 0.8, 0.72, 0.8),
   );
+  for (const z of [-0.41, 0.04]) {
+    detailParts.push(bar([0.497, 0, z], [0.497, 1.03, z], 0.036));
+    detailParts.push(bar([-z, 0, -0.497], [-z, 1.03, -0.497], 0.036));
+  }
   bandLower.dispose();
   bandUpper.dispose();
   penthouse.dispose();
@@ -254,7 +271,11 @@ export function createRibbedTowerGeometries(): {
   detailGeo: THREE.BufferGeometry;
 } {
   const facadeRaw = new THREE.BoxGeometry(0.94, 0.98, 0.94);
-  const facadeGeo = bake(facadeRaw, 0, 0.49, 0);
+  const facadeGeo = mergeList([
+    bake(facadeRaw, 0, 0.24, 0, 0, 0, 0, 1, 0.49, 1),
+    bake(facadeRaw, 0, 0.50, 0, 0, 0, 0, 0.80, 0.05, 0.80),
+    bake(facadeRaw, 0, 0.75, 0, 0, 0, 0, 1, 0.47, 1),
+  ]);
   facadeRaw.dispose();
 
   const detailParts: THREE.BufferGeometry[] = [];
@@ -274,7 +295,8 @@ export function createRibbedTowerGeometries(): {
   }
   detailParts.push(
     bake(cornice, 0, 0.995, 0),
-    bake(cornice, 0, 0.52, 0),
+    bake(cornice, 0, 0.52, 0, 0, 0, 0, 1, 0.55, 1),
+    bake(cornice, 0, 0.48, 0, 0, 0, 0, 1, 0.55, 1),
     bake(helipad, 0, 1.025, 0),
   );
 
@@ -326,6 +348,9 @@ export function createOverpassBridgeGeometries(roadWidth: number): {
       bake(abutment, side * (span * 0.5 + 2.6), (deckY - 5.6) * 0.5, 0),
     );
   }
+  for (const z of [-3.1, -1.55, 0, 1.55, 3.1]) {
+    concParts.push(bake(soffitBeam, 0, deckY - 1.11, z, 0, 0, 0, 1, 0.64, 0.07));
+  }
   mainDeck.dispose();
   soffitBeam.dispose();
   parapetWall.dispose();
@@ -348,7 +373,8 @@ export function createOverpassBridgeGeometries(roadWidth: number): {
     }
   }
   for (const lx of [-10, 0, 10]) {
-    steelParts.push(bake(deckLampPole, lx, deckY + 3.4, -3.6));
+    steelParts.push(bake(deckLampPole, lx, deckY + 3.4, -3.6),
+      bar([lx, deckY + 5.94, -3.6], [lx, deckY + 6.08, -3.2], 0.12));
   }
   railBar.dispose();
   fencePost.dispose();
@@ -361,7 +387,7 @@ export function createOverpassBridgeGeometries(roadWidth: number): {
     lightParts.push(bake(lampHead, lx, deckY + 6.0, -3.2));
   }
   for (const ux of [-4.5, 0, 4.5]) {
-    lightParts.push(bake(underStrip, ux, deckY - 1.06, 0));
+    for (const z of [-3.1, 3.1]) lightParts.push(bake(underStrip, ux, deckY - 1.26, z));
   }
   lampHead.dispose();
   underStrip.dispose();
@@ -391,6 +417,9 @@ export function createAcousticWallBayGeometries(): {
     bake(hPost, 0, 1.22, -2.0),
     bake(hPost, 0, 1.22, 2.0),
     bake(topRail, 0, 2.42, 0),
+    bake(topRail, 0.17, 2.82, 0),
+    ...[-2, 2].map(z => bar([0, 2.4, z], [0.17, 2.82, z], 0.12)),
+    bake(midRail, 0, 0.47, 0),
     bake(midRail, 0, 1.28, 0),
     bake(baseCurb, 0, 0.12, 0),
   );
@@ -400,7 +429,10 @@ export function createAcousticWallBayGeometries(): {
   baseCurb.dispose();
 
   const paneRaw = new THREE.BoxGeometry(0.04, 2.18, 3.84);
-  const paneGeo = bake(paneRaw, 0, 1.32, 0);
+  const paneGeo = mergeList([
+    bake(paneRaw, 0, 1.32, 0),
+    bake(paneRaw, 0.085, 2.62, 0, 0, 0, -0.40, 1, 0.2, 1),
+  ]);
   paneRaw.dispose();
 
   return {
@@ -427,6 +459,9 @@ export function createRoadsideSignPostGeometries(): {
     bake(bracket, 0, 3.85, 0.04),
     bake(bracket, 0, 3.25, 0.04),
     bake(flange, 0, 0.04, 0),
+    bake(flange, 0, 1.76, 0.15, 0.16, 0, 0, 1.32, 0.58, 1.28),
+    bake(flange, 0, 1.48, 0.25, 0, 0, 0, 0.62, 2.6, 0.08),
+    bake(bracket, 0, 4.24, 0.07, 0, 0, 0, 1.31, 1.4, 2.4),
   );
   pole.dispose();
   bracket.dispose();
@@ -460,6 +495,7 @@ export function createViaductPierGeometry(): THREE.BufferGeometry {
 
   parts.push(
     bake(col, 0, -3.5, 0),
+    ...[-1, 1].map(side => bar([0, -3.6, 0], [side * 1.46, -0.95, 0], 0.63, 1.78)),
     bake(cap, 0, -0.55, 0),
     bake(baseFoot, 0, -6.5, 0),
   );
@@ -508,7 +544,6 @@ export function createIndustrialCraneGeometry(): THREE.BufferGeometry {
   const beam = new THREE.BoxGeometry(16, 1.4, 1.6);
   const boom = new THREE.BoxGeometry(44, 1.8, 2.2);
   const cab = new THREE.BoxGeometry(3.8, 2.8, 2.6);
-  const stay = new THREE.CylinderGeometry(0.22, 0.22, 22, 5);
 
   parts.push(
     bake(leg, -6.5, 17, -4.5, 0, 0, -0.06),
@@ -521,14 +556,17 @@ export function createIndustrialCraneGeometry(): THREE.BufferGeometry {
     bake(beam, 0, 29, 4.5, 0, 0, 0, 0.72, 1, 1),
     bake(boom, -6, 28, 0),
     bake(cab, -12, 25.5, 0),
-    bake(stay, -12, 34, 0, 0, 0, 0.82),
-    bake(stay, 8, 34, 0, 0, 0, -0.82),
+    bar([0, 28, 0], [0, 41, 0], 1.1),
+    ...[-5.7, 5.7].map(x => bar([x, 28.5, -4.5], [x, 28.5, 4.5], 1.3)),
+    ...[-27, -16, 15].map(x => bar([0, 41, 0], [x, 28, 0], 0.29)),
+    ...[-22, -19].map(x => bar([x, 15, 0], [x, 28, 0], 0.13)),
+    bar([-23, 15, 0], [-18, 15, 0], 1.25, 0.7),
   );
   leg.dispose();
   beam.dispose();
   boom.dispose();
   cab.dispose();
-  stay.dispose();
+
   return mergeList(parts);
 }
 
@@ -611,7 +649,7 @@ export function createBridgeSuspensionSpanGeometries(
   const mainLeg = new THREE.BoxGeometry(1.55, towerHeight + 10, 2.2);
   const legCap = new THREE.BoxGeometry(2.05, 1.4, 2.7);
   const crossPortal = new THREE.BoxGeometry(halfSpanX * 2 + 1.2, 1.85, 1.65);
-  const crossBrace = new THREE.BoxGeometry(halfSpanX * 1.12, 0.58, 0.58);
+
   const saddle = new THREE.BoxGeometry(1.6, 1.15, 3.2);
   const pierFoot = new THREE.BoxGeometry(3.2, 9.0, 5.4);
 
@@ -619,7 +657,7 @@ export function createBridgeSuspensionSpanGeometries(
     const px = side * halfSpanX;
     // Slight inward architectural taper via subtle Z-roll + lower ocean pier footing
     towerParts.push(
-      bake(mainLeg, px, towerHeight * 0.5 - 5.0, 0, 0, 0, -side * 0.022),
+      bake(mainLeg, px, towerHeight * 0.5 - 5.0, 0, 0, 0, side * 0.022),
       bake(legCap, px * 0.96, towerHeight - 0.5, 0),
       bake(saddle, px * 0.96, towerHeight + 0.55, 0),
       bake(pierFoot, px * 1.03, -5.5, 0),
@@ -631,21 +669,24 @@ export function createBridgeSuspensionSpanGeometries(
     bake(crossPortal, 0, 14.5, 0),
     bake(crossPortal, 0, 27.5, 0, 0, 0, 0, 0.97, 0.92, 0.92),
     bake(crossPortal, 0, 40.2, 0, 0, 0, 0, 0.94, 0.95, 0.95),
-    bake(crossBrace, 0, 21.0, 0, 0, 0, 0.42),
-    bake(crossBrace, 0, 21.0, 0, 0, 0, -0.42),
-    bake(crossBrace, 0, 33.8, 0, 0, 0, 0.40),
-    bake(crossBrace, 0, 33.8, 0, 0, 0, -0.40),
+    ...[-1, 1].flatMap(side => [
+      bar([side * halfSpanX, 14.5, 0], [0, 27.5, 0], 0.72),
+      bar([0, 27.5, 0], [side * halfSpanX * 0.94, 40.2, 0], 0.72),
+      bar([side * halfSpanX, 10.1, 0], [side * (halfSpanX - 4.4), 14.5, 0], 1.02),
+    ]),
   );
 
   mainLeg.dispose();
   legCap.dispose();
   crossPortal.dispose();
-  crossBrace.dispose();
+
   saddle.dispose();
   pierFoot.dispose();
 
   // Catenary main suspension cables (TubeGeometry) + vertical steel suspender ropes along both flanks
   const cableParts: THREE.BufferGeometry[] = [];
+  const lightParts: THREE.BufferGeometry[] = [];
+  const cableLamp = new THREE.OctahedronGeometry(0.31);
   const cableSagLowY = 10.5;
   const cablePeakY = towerHeight + 0.3;
 
@@ -666,6 +707,12 @@ export function createBridgeSuspensionSpanGeometries(
     cableParts.push(bake(mainCable, 0, 0, 0));
     mainCable.dispose();
 
+    // Follow the same spline as the catenary, with lenses facing the road.
+    for (let j = 0; j < 32; j++) {
+      const pt = cableCurve.getPointAt((j + 0.5) / 32);
+      lightParts.push(bake(cableLamp, pt.x - side * 0.35, pt.y - 0.16, pt.z));
+    }
+
     // Vertical suspender hanger cables every ~11.5m anchoring the main cable down to the bridge deck
     const hangerStep = spanLength / 8;
     const unitHanger = new THREE.CylinderGeometry(0.065, 0.065, 1, 5);
@@ -681,14 +728,14 @@ export function createBridgeSuspensionSpanGeometries(
   }
 
   // Structural steel outer deck girders anchoring the suspender ropes along both bridge flanks
-  const deckGirder = new THREE.BoxGeometry(0.46, 0.85, spanLength);
+  const deckGirder = new THREE.BoxGeometry(0.46, 0.85, spanLength, 1, 1, 8);
   for (const side of [-1, 1]) {
     towerParts.push(bake(deckGirder, side * (halfSpanX - 0.12), 0.36, 0));
   }
   deckGirder.dispose();
 
   // Illuminated summit aviation beacons + sleek pylon accent strips + spaced hanger-anchor marker LEDs
-  const lightParts: THREE.BufferGeometry[] = [];
+  cableLamp.dispose();
   const beacon = new THREE.SphereGeometry(0.68, 8, 6);
   const pylonStrip = new THREE.BoxGeometry(0.18, 22, 0.22);
   const anchorLed = new THREE.BoxGeometry(0.16, 0.22, 0.95);
@@ -697,7 +744,8 @@ export function createBridgeSuspensionSpanGeometries(
     const px = side * (halfSpanX - 0.68);
     lightParts.push(
       bake(beacon, side * (halfSpanX * 0.96), towerHeight + 1.65, 0),
-      bake(pylonStrip, px, 24.5, 0),
+      bake(pylonStrip, px, 24.5, 1.1, 0, 0, side * 0.022),
+      bake(pylonStrip, px, 24.5, -1.1, 0, 0, side * 0.022),
     );
     for (let h = -3; h <= 3; h++) {
       if (h === 0) continue;
@@ -832,8 +880,8 @@ export function createSkywayPortalArchGeometries(roadWidth: number): {
   // Cross-ties joining twin swept ribs + tapered wing-like base stanchions
   const tie = new THREE.BoxGeometry(0.28, 0.26, 1.35);
   const finBase = new THREE.BoxGeometry(0.95, 4.6, 2.4);
-  for (let i = 1; i <= 5; i++) {
-    const p = archCurve.getPoint(i / 6);
+  for (let i = 1; i <= 13; i++) {
+    const p = archCurve.getPoint(i / 14);
     frameParts.push(bake(tie, p.x, p.y, 0));
   }
   frameParts.push(
@@ -849,7 +897,17 @@ export function createSkywayPortalArchGeometries(roadWidth: number): {
   );
   const innerCurve = new THREE.CatmullRomCurve3(innerPts);
   const glowTube = new THREE.TubeGeometry(innerCurve, 24, 0.13, 6, false);
-  const glowGeo = bake(glowTube, 0, 0, 0);
+  const glowParts = [bake(glowTube)];
+  for (let i = 1; i <= 13; i++) {
+    const a = archCurve.getPoint(i / 14);
+    const b = innerCurve.getPoint(i / 14);
+    frameParts.push(bar(a.toArray(), b.toArray(), 0.19));
+    if (i > 2 && i < 12) {
+      const c = archCurve.getPoint((i + 0.65) / 14);
+      glowParts.push(bar([a.x, a.y, 0.967], [c.x, c.y, 0.967], 0.085));
+    }
+  }
+  const glowGeo = mergeList(glowParts);
   glowTube.dispose();
 
   return {
@@ -978,7 +1036,7 @@ export function createTunnelPortalMassifGeometries(roadWidth: number): {
   const ledParts: THREE.BufferGeometry[] = [];
   const rawLintelLed = new THREE.BoxGeometry(roadWidth + 2.2, 0.28, 0.20);
   const rawSideStrip = new THREE.BoxGeometry(0.24, 4.4, 0.20);
-  const rawLaneLamp = new THREE.BoxGeometry(0.95, 0.42, 0.22);
+
   ledParts.push(
     bake(rawLintelLed, 0, hCeil + 0.32, 2.14),
     bake(rawLintelLed, 0, hCeil + 0.32, -2.14),
@@ -988,11 +1046,12 @@ export function createTunnelPortalMassifGeometries(roadWidth: number): {
   const laneStep = roadWidth / 4;
   for (let l = 0; l < 4; l++) {
     const lx = -roadWidth * 0.5 + laneStep * (l + 0.5);
-    ledParts.push(bake(rawLaneLamp, lx, hCeil + 1.85, 2.16));
+    for (const side of [-1, 1]) {
+      ledParts.push(bar([lx, hCeil + 1.58, 2.22], [lx + side * 0.47, hCeil + 2.02, 2.22], 0.14));
+    }
   }
   rawLintelLed.dispose();
   rawSideStrip.dispose();
-  rawLaneLamp.dispose();
 
   return {
     rockGeo: mergeList(rockParts),
@@ -1012,10 +1071,14 @@ export function createMaritimeShipGeometries(): {
   lightGeo: THREE.BufferGeometry;
 } {
   const hullParts: THREE.BufferGeometry[] = [];
-  const mainHull = new THREE.BoxGeometry(10.5, 4.6, 46.0);
-  const bowWedge = new THREE.ConeGeometry(6.8, 12.5, 4);
-  bowWedge.rotateY(Math.PI / 4);
-  bowWedge.rotateX(-Math.PI / 2);
+  const hull = panel([[-4.5, 23], [-5.25, 19], [-5.25, -19], [-4.3, -25],
+    [-2.4, -30], [0, -33], [2.4, -30], [4.3, -25], [5.25, -19], [5.25, 19], [4.5, 23]], 0, 4.6);
+  hull.rotateX(Math.PI / 2).translate(0, 2.3, 0);
+  const points = hull.attributes.position;
+  for (let i = 0; i < points.count; i++) {
+    if (points.getY(i) < 1) points.setXYZ(i, points.getX(i) * 0.82, 0, points.getZ(i) * 0.94);
+  }
+  hull.computeVertexNormals();
   const deckHouse1 = new THREE.BoxGeometry(9.2, 5.2, 9.6);
   const deckHouse2 = new THREE.BoxGeometry(8.4, 3.2, 6.2);
   const bridgeWing = new THREE.BoxGeometry(11.6, 1.8, 3.4);
@@ -1024,8 +1087,10 @@ export function createMaritimeShipGeometries(): {
   const cargoBlock = new THREE.BoxGeometry(7.8, 3.6, 11.2);
 
   hullParts.push(
-    bake(mainHull, 0, 2.3, 0),
-    bake(bowWedge, 0, 2.4, -27.5, 0, 0, 0, 1.05, 0.52, 1.0),
+    hull,
+    bar([0, 4.6, -29], [0, 6.4, -29], 0.25),
+    bar([-2.2, 18.7, 15.6], [2.2, 18.7, 15.6], 0.33),
+    ...[-4.76, 4.76].map(x => bar([x, 4.72, -21], [x, 4.72, 20], 0.36, 0.42)),
     bake(deckHouse1, 0, 7.1, 15.2),
     bake(deckHouse2, 0, 11.1, 16.0),
     bake(bridgeWing, 0, 12.6, 15.6),
@@ -1035,8 +1100,7 @@ export function createMaritimeShipGeometries(): {
     bake(cargoBlock, 0, 6.2, 1.8, 0, 0, 0, 0.96, 1.15, 0.95),
     bake(cargoBlock, 0, 9.6, -10.5, 0, 0, 0, 0.82, 0.68, 0.78),
   );
-  mainHull.dispose();
-  bowWedge.dispose();
+
   deckHouse1.dispose();
   deckHouse2.dispose();
   bridgeWing.dispose();
@@ -1134,6 +1198,7 @@ export function createContainerStackGeometries(): THREE.BufferGeometry {
     parts.push(
       bake(rib, x, y, z - 5.85),
       bake(rib, x, y, z + 5.85),
+      ...[-0.58, 0.58].map(dx => bar([x + dx, y - 1.22, z + 6], [x + dx, y + 1.22, z + 6], 0.085)),
     );
   }
   unitBox.dispose();
@@ -1212,3 +1277,22 @@ export function createTowerCrownGeometry(): THREE.BufferGeometry {
   return mergeList(parts);
 }
 
+/** One instanced pickup, with a recessed field and raised apex on both faces. */
+export function createCoinGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  function tint(g: THREE.BufferGeometry, color: number) {
+    const rgb = new THREE.Color(color);
+    const colors = new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3), 3);
+    for (let i = 0; i < colors.count; i++) colors.setXYZ(i, rgb.r, rgb.g, rgb.b);
+    g.setAttribute('color', colors);
+    parts.push(g);
+  }
+  tint(new THREE.CylinderGeometry(0.35, 0.35, 0.075, 32).rotateX(Math.PI / 2).toNonIndexed(), 0x96500a);
+  for (const sign of [-1, 1]) {
+    const z = sign * 0.043;
+    tint(new THREE.TorusGeometry(0.327, 0.033, 6, 32).translate(0, 0, z).toNonIndexed(), 0xffcb37);
+    tint(panel([[-0.22, -0.13], [0, 0.222], [0.22, -0.13], [0.107, -0.13], [0, 0.05], [-0.107, -0.13]], z, 0.026, 0.007), 0xffed78);
+    tint(panel([[-0.06, -0.14], [0, -0.035], [0.06, -0.14]], z, 0.026), 0xffcb37);
+  }
+  return mergeList(parts);
+}

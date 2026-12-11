@@ -1006,6 +1006,7 @@ export class RaceSimulation {
     }
     this.state = 'playing';
     this.activeRival.phase = 'racing';
+    this.activeRival.lane = this.activeRival.targetLane;
     this.activeRival.introLockRemaining = 0;
     // Give the rival an assertive launch pace just above player's current speed so the duel is immediately tense
     this.activeRival.speedMs = Math.max(this.player.speedMs + 5.5, 246 / 3.6);
@@ -2004,72 +2005,64 @@ export class RaceSimulation {
     );
   }
 
-  private isRivalLaneClear(lane: number, rivalZ: number, lookAheadMeters: number): boolean {
-    for (const car of this.traffic) {
-      if (car.crashed) continue;
-      if (car.lane === lane || car.targetLane === lane) {
-        // Oncoming traffic closes ~2x faster than same-direction traffic; extend lookahead so rival weaves early
-        const effectiveLookAhead =
-          car.direction === -1 ? Math.max(lookAheadMeters, 118) : lookAheadMeters;
-        // Negative z is further ahead; check from slightly behind rival to effectiveLookAhead ahead
-        if (car.z <= rivalZ + 9 && car.z >= rivalZ - effectiveLookAhead) {
-          return false;
-        }
+  // Score usable headway in seconds. A merge needs a clear swept gap
+  // both ahead and behind for the entire lateral manoeuvre.
+  private rivalLaneScore(rival: RivalEntity, lane: number): number {
+    const merging = lane !== rival.lane;
+    const x = LANE_CENTERS[lane];
+    let headway = 2.2;
+    for (let i = -1; i < this.traffic.length; i++) {
+      const car = i < 0 ? undefined : this.traffic[i];
+      if (car?.crashed) continue;
+      const vehicle = car ?? this.player;
+      const width = rival.halfWidth + (car?.halfWidth ?? PLAYER_HALF_WIDTH) + 0.3;
+      const endX = car ? LANE_CENTERS[car.targetLane] : clamp(vehicle.x + this.player.vx * 0.5, -PLAYER_MAX_X, PLAYER_MAX_X);
+      if (x < Math.min(vehicle.x, endX) - width || x > Math.max(vehicle.x, endX) + width) continue;
+      const gap = rival.z - vehicle.z;
+      const buffer = rival.halfLength + (car?.halfLength ?? PLAYER_HALF_LENGTH) + 3;
+      const closing = rival.speedMs - vehicle.speedMs * (car?.direction ?? 1);
+      const projected = gap - closing * 0.85;
+      if (merging && Math.min(gap, projected) <= buffer && Math.max(gap, projected) >= -buffer) {
+        return -Infinity;
+      }
+      if (gap > 0) {
+        headway = Math.min(headway, (gap - buffer) / Math.max(12, closing));
       }
     }
-    return true;
+    return headway;
   }
 
   private chooseBestRivalLane(rival: RivalEntity): number {
-    const lookAhead = 62;
-    const isTwoWay = this.trafficMode === 'two_way';
-    // In two-way mode, if rival is in an oncoming lane, actively look to return to a clear same-direction lane
-    const preferKeepCurrent =
-      this.isRivalLaneClear(rival.targetLane, rival.z, lookAhead) &&
-      (!isTwoWay || rival.targetLane >= 2);
-    if (preferKeepCurrent) {
-      return rival.targetLane;
-    }
-
-    // Score each lane by effective time-weighted clearance ahead + oncoming awareness + proximity
-    let bestLane = rival.targetLane;
-    let bestScore = -Infinity;
-    for (let lane = 0; lane < LANE_COUNT; lane++) {
-      let nearestEffectiveAhead = 220;
-      let sideBlocked = false;
-      for (const car of this.traffic) {
-        if (car.crashed) continue;
-        if (car.lane === lane || car.targetLane === lane) {
-          const dzAhead = rival.z - car.z; // positive when car is ahead of rival
-          if (dzAhead > -7 && dzAhead < (car.direction === -1 ? 16 : 8)) {
-            sideBlocked = true;
-          }
-          if (dzAhead > 0) {
-            // Discount oncoming distance by half because closing speed is ~2x higher
-            const effectiveDz = car.direction === -1 ? dzAhead * 0.48 : dzAhead;
-            if (effectiveDz < nearestEffectiveAhead) {
-              nearestEffectiveAhead = effectiveDz;
-            }
-          }
-        }
-      }
-
-      // Bonus for passing canSpawnInLane safety check at rival's Z
-      const spawnSafeBonus = this.canSpawnInLane(lane, rival.z, rival.halfLength) ? 18 : 0;
-      const laneMovePenalty = Math.abs(lane - rival.lane) * 9;
-      const oncomingLanePenalty = isTwoWay && lane < 2 ? 32 : 0;
-      const score =
-        nearestEffectiveAhead +
-        spawnSafeBonus -
-        laneMovePenalty -
-        oncomingLanePenalty -
-        (sideBlocked ? 180 : 0);
-      if (score > bestScore) {
-        bestScore = score;
-        bestLane = lane;
+    let best = rival.lane;
+    let score = this.rivalLaneScore(rival, best);
+    const wrongWay = this.trafficMode === 'two_way' && best < 2;
+    if (!wrongWay && score >= 1.8) return best;
+    for (const lane of [rival.lane - 1, rival.lane + 1]) {
+      if (lane < 0 || lane >= LANE_COUNT) continue;
+      if (this.trafficMode === 'two_way' && lane < 2 && lane <= rival.lane) continue;
+      const next = this.rivalLaneScore(rival, lane);
+      if (next > score + 0.3 || (wrongWay && next >= 1.2)) {
+        best = lane;
+        score = next;
       }
     }
-    return bestLane;
+    return best;
+  }
+
+  private rivalFollowingSpeed(rival: RivalEntity, cruise: number): number {
+    let limit = cruise;
+    for (let i = -1; i < this.traffic.length; i++) {
+      const car = i < 0 ? undefined : this.traffic[i];
+      if (car?.crashed) continue;
+      const lead = car ?? this.player;
+      if (lead.z >= rival.z) continue;
+      if (Math.abs(lead.x - rival.x) > rival.halfWidth + (car?.halfWidth ?? PLAYER_HALF_WIDTH) + 0.2) continue;
+      const gap = rival.z - lead.z - rival.halfLength - (car?.halfLength ?? PLAYER_HALF_LENGTH);
+      const leadSpeed = lead.speedMs * (car?.direction ?? 1);
+      // Match the leader at a short racing gap and brake earlier at high closing speeds.
+      limit = Math.min(limit, leadSpeed + (gap - 4) / 1.25);
+    }
+    return Math.max(0, limit);
   }
 
   private advanceRival(simDt: number, events: SimTickEvents): void {
@@ -2129,15 +2122,24 @@ export class RaceSimulation {
     if (rival.phase === 'racing') {
       // Intelligent traffic-weaving lane selector
       rival.laneSwitchCooldown -= simDt;
-      if (rival.laneSwitchCooldown <= 0) {
+      if (rival.lane === rival.targetLane && rival.laneSwitchCooldown <= 0) {
         rival.laneSwitchCooldown = 0.16;
         rival.targetLane = this.chooseBestRivalLane(rival);
       }
 
       const targetX = LANE_CENTERS[rival.targetLane];
       const prevX = rival.x;
-      rival.x = damp(rival.x, targetX, 5.6, simDt);
-      if (Math.abs(rival.x - targetX) < 0.25) {
+      // Recheck the gap before crossing the stripe if another car cuts in.
+      if (rival.lane !== rival.targetLane && Math.abs(prevX - targetX) > LANE_WIDTH / 2 &&
+          this.rivalLaneScore(rival, rival.targetLane) === -Infinity) {
+        rival.targetLane = rival.lane;
+        rival.laneSwitchCooldown = 0.36;
+      }
+      const remaining = LANE_CENTERS[rival.targetLane] - prevX;
+      const lateralSpeed = 2.8 + 5.2 * Math.sin(Math.PI * Math.min(1, Math.abs(remaining) / LANE_WIDTH));
+      rival.x += clamp(remaining, -lateralSpeed * simDt, lateralSpeed * simDt);
+      if (rival.lane !== rival.targetLane && Math.abs(rival.x - targetX) < 0.12) {
+        rival.laneSwitchCooldown = 0.18;
         rival.lane = rival.targetLane;
       }
       const latVel = (rival.x - prevX) / Math.max(simDt, 0.0001);
@@ -2162,15 +2164,14 @@ export class RaceSimulation {
         rubberBandKmh = 9;
       }
 
-      // If rival is boxed closely behind traffic while changing lanes, bleed speed realistically
-      const blockedClose = !this.isRivalLaneClear(rival.lane, rival.z, 18);
-      const targetRivalKmh = clamp(
-        (baseCruiseKmh + 8 + rubberBandKmh) * difficultyScale - (blockedClose ? 22 : 0),
+      const cruise = clamp(
+        (baseCruiseKmh + 8 + rubberBandKmh) * difficultyScale,
         175,
         carSpec.topSpeedKmh - 14,
-      );
-
-      rival.speedMs = damp(rival.speedMs, targetRivalKmh / 3.6, 2.2, simDt);
+      ) / 3.6;
+      const safeSpeed = this.rivalFollowingSpeed(rival, cruise);
+      const rate = safeSpeed < rival.speedMs ? 5 : 2.2;
+      rival.speedMs = damp(rival.speedMs, safeSpeed, rate, simDt);
       rival.z += (this.player.speedMs - rival.speedMs) * simDt;
       rival.gapMeters = rival.z;
 

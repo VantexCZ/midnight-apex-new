@@ -478,7 +478,7 @@ function range(rng: () => number, min: number, max: number): number {
  */
 export function createBiomeStyle(biome: HighwayBiome, rng: () => number): ProceduralBiomeStyle {
   if (biome === 'metropolis') {
-    const fogOptions = [0x040812, 0x050a18, 0x060916, 0x040b15];
+    const fogOptions = [0x152043, 0x23193d, 0x191d42, 0x092237];
     const accentOptions = [0x38bdf8, 0xf59e0b, 0xe11d48, 0x60a5fa];
     const lampModes: LampColorMode[] = ['alternating', 'alternating', 'cool_led', 'warm_sodium'];
     return {
@@ -518,10 +518,10 @@ export function createBiomeStyle(biome: HighwayBiome, rng: () => number): Proced
     // Authentic ocean/bay suspension bridge: zero trees, zero storefronts, zero overpasses;
     // soaring suspension pylons & cables over dark glossy water + distant bay city on one coast
     const bridgePalettes = [
-      { paint: 0x1c314a, cable: 0x7ab4e8, fog: 0x051122, accent: 0x38bdf8 }, // Steel Marine Blue
-      { paint: 0x6e2418, cable: 0xffc068, fog: 0x080f1d, accent: 0xf59e0b }, // International Vermilion
-      { paint: 0x2b3646, cable: 0xd6eeff, fog: 0x040d1a, accent: 0x93c5fd }, // Silver Graphite
-      { paint: 0x15363d, cable: 0x5eead4, fog: 0x04121c, accent: 0x2dd4bf }, // Harbor Teal
+      { paint: 0x1c314a, cable: 0x7ab4e8, fog: 0x0d2f4d, accent: 0x38bdf8 }, // Steel Marine Blue
+      { paint: 0x6e2418, cable: 0xffc068, fog: 0x1b263e, accent: 0xf59e0b }, // International Vermilion
+      { paint: 0x2b3646, cable: 0xd6eeff, fog: 0x112844, accent: 0x93c5fd }, // Silver Graphite
+      { paint: 0x15363d, cable: 0x5eead4, fog: 0x092e38, accent: 0x2dd4bf }, // Harbor Teal
     ];
     const pal = pick(rng, bridgePalettes);
     const coastSide = rng() > 0.5 ? 1 : -1;
@@ -561,10 +561,10 @@ export function createBiomeStyle(biome: HighwayBiome, rng: () => number): Proced
   if (biome === 'tunnel') {
     // Subterranean enclosed expressway bore: zero outdoor sky/trees/buildings/overpasses
     const tunnelPalettes = [
-      { light: 0xff9412, wall: 0x161b26, fog: 0x0a0806, accent: 0xf59e0b }, // Classic Sodium Amber
-      { light: 0xcce8ff, wall: 0x181e28, fog: 0x060a12, accent: 0x38bdf8 }, // Modern Crisp White LED
-      { light: 0x22d3ee, wall: 0x111c24, fog: 0x040d14, accent: 0x22d3ee }, // Aqua-Line Subsea Cyan
-      { light: 0xffb44c, wall: 0x1c1917, fog: 0x0b0907, accent: 0xfbbf24 }, // Warm Halogen Concrete
+      { light: 0xff9412, wall: 0x161b26, fog: 0x291b12, accent: 0xf59e0b }, // Classic Sodium Amber
+      { light: 0xcce8ff, wall: 0x181e28, fog: 0x19273e, accent: 0x38bdf8 }, // Modern Crisp White LED
+      { light: 0x22d3ee, wall: 0x111c24, fog: 0x0b3141, accent: 0x22d3ee }, // Aqua-Line Subsea Cyan
+      { light: 0xffb44c, wall: 0x1c1917, fog: 0x251b13, accent: 0xfbbf24 }, // Warm Halogen Concrete
     ];
     const pal = pick(rng, tunnelPalettes);
     return {
@@ -604,9 +604,9 @@ export function createBiomeStyle(biome: HighwayBiome, rng: () => number): Proced
     // Heavy cargo waterfront & petrochemical port: gantry cranes, storage silos, flare stacks,
     // low dark warehouses, sodium vapor lighting; strictly zero boulevard trees, zero corporate glass towers, zero fashion billboards
     const indPalettes = [
-      { fog: 0x0e0a09, accent: 0xf97316, skyGlow: 0x422414 }, // Sodium Refinery Haze
-      { fog: 0x0c0b0e, accent: 0xf59e0b, skyGlow: 0x3b2818 }, // Amber Dockyard Fog
-      { fog: 0x090d11, accent: 0xea580c, skyGlow: 0x2e231c }, // Steel Shipyard Mist
+      { fog: 0x392123, accent: 0xf97316, skyGlow: 0x422414 }, // Sodium Refinery Haze
+      { fog: 0x302229, accent: 0xf59e0b, skyGlow: 0x3b2818 }, // Amber Dockyard Fog
+      { fog: 0x221e2a, accent: 0xea580c, skyGlow: 0x2e231c }, // Steel Shipyard Mist
     ];
     const pal = pick(rng, indPalettes);
     return {
@@ -646,10 +646,10 @@ export function createBiomeStyle(biome: HighwayBiome, rng: () => number): Proced
   // High-altitude deck weaving between megatower peaks with sleek portal sky-arches;
   // zero street trees, zero ground storefronts, zero low cross-street overpasses
   const skyPalettes = [
-    { fog: 0x04091a, accent: 0x38bdf8, arch: 0x38bdf8, glow: 0x1b345c }, // Electric Cyan Stratosphere
-    { fog: 0x07081c, accent: 0x818cf8, arch: 0x818cf8, glow: 0x2b2862 }, // Midnight Cobalt Viaduct
-    { fog: 0x04101a, accent: 0x2dd4bf, arch: 0x2dd4bf, glow: 0x153a4a }, // Arctic Teal Skyway
-    { fog: 0x0d0718, accent: 0xf43f5e, arch: 0xf43f5e, glow: 0x451a36 }, // Apex Crimson Spire Deck
+    { fog: 0x19245b, accent: 0x38bdf8, arch: 0x38bdf8, glow: 0x1b345c }, // Electric Cyan Stratosphere
+    { fog: 0x241951, accent: 0x818cf8, arch: 0x818cf8, glow: 0x2b2862 }, // Midnight Cobalt Viaduct
+    { fog: 0x0d3450, accent: 0x2dd4bf, arch: 0x2dd4bf, glow: 0x153a4a }, // Arctic Teal Skyway
+    { fog: 0x361640, accent: 0xf43f5e, arch: 0xf43f5e, glow: 0x451a36 }, // Apex Crimson Spire Deck
   ];
   const pal = pick(rng, skyPalettes);
   return {

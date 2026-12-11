@@ -601,27 +601,13 @@ export class MidnightMaxEngine {
     const pWorldX0 = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
     const camAdj0 = computeResponsiveCameraAdjustment(this.camera.aspect);
     if (this.sim.state === 'title') {
-      const portraitFactor0 = 1 - camAdj0.titleLookOffsetScale;
-      const titleDx0 = -2.45 * (0.86 + 0.14 * camAdj0.titleLookOffsetScale);
-      const titleLookZ0 = -6.5 * camAdj0.titleLookOffsetScale - 0.8 * portraitFactor0;
-      const titleLookX0 =
-        pWorldX0 - 1.15 * camAdj0.titleLookOffsetScale + 0.25 * portraitFactor0;
-      this._camPos.set(
-        pWorldX0 + titleDx0,
-        1.56 + camAdj0.titleLiftY,
-        5.85 + camAdj0.titleExtraDistZ,
-      );
-      this._camLook.set(
-        titleLookX0,
-        0.72 + camAdj0.titleLookOffsetY,
-        titleLookZ0,
-      );
+      this.frameGarage(pWorldX0, 0, this._camPos, this._camLook);
       this.camFov = 50 + camAdj0.extraFov * 0.45;
     } else {
       this._camPos.set(
         pWorldX0 * 0.94,
         2.08 + camAdj0.chaseLiftY,
-        5.45 + camAdj0.chasePullBack,
+        6.14 + camAdj0.chasePullBack,
       );
       this._camLook.set(pWorldX0, 0.95 - camAdj0.chaseLiftY * 0.18, -24);
       this.camFov = 62 + camAdj0.extraFov;
@@ -2129,28 +2115,16 @@ export class MidnightMaxEngine {
         if (this.sprayTimer >= 0.022) {
           this.sprayTimer = 0;
           if (tunnelPresence < 0.5) {
-            this.effects.emitTireSpray(pWorldX - 0.88, 2.05, p.speedMs, 2, true);
-            this.effects.emitTireSpray(pWorldX + 0.88, 2.05, p.speedMs, 2, true);
+            this.emitRearSpray(this.playerRig, p.speedMs, 2, true, clipMinZ, clipMaxZ);
           }
           for (const car of this.sim.traffic) {
-            if (car.z > -75 && car.z < 12) {
-              // Oncoming cars face +Z (rotated PI), so their rear wheels sit at car.z - car.halfLength with neutral mist spray
-              const isOncoming = car.direction === -1;
-              const rearZ = isOncoming ? car.z - car.halfLength : car.z + car.halfLength;
-              if (tunnelClip.active && rearZ < clipMaxZ && rearZ > clipMinZ) continue;
-              const cx = car.x + getHighwayLateralOffset(this.sim.distanceMeters - car.z);
-              this.effects.emitTireSpray(cx - car.halfWidth * 0.78, rearZ, car.speedMs, 1, !isOncoming);
-              this.effects.emitTireSpray(cx + car.halfWidth * 0.78, rearZ, car.speedMs, 1, !isOncoming);
-            }
+            if (car.z <= -75 || car.z >= 12) continue;
+            const rig = this.trafficMeshes.get(car.id);
+            if (rig) this.emitRearSpray(rig, car.speedMs, 1, car.direction !== -1, clipMinZ, clipMaxZ);
           }
           const rival = this.sim.activeRival;
           if (rival && rival.z > -75 && rival.z < 24) {
-            const rivalRearZ = rival.z + rival.halfLength;
-            if (!(tunnelClip.active && rivalRearZ < clipMaxZ && rivalRearZ > clipMinZ)) {
-              const rx = rival.x + getHighwayLateralOffset(this.sim.distanceMeters - rival.z);
-              this.effects.emitTireSpray(rx - rival.halfWidth * 0.82, rivalRearZ, rival.speedMs, 2, true);
-              this.effects.emitTireSpray(rx + rival.halfWidth * 0.82, rivalRearZ, rival.speedMs, 2, true);
-            }
+            this.emitRearSpray(this.rivalRig, rival.speedMs, 2, true, clipMinZ, clipMaxZ);
           }
         }
       }
@@ -2214,6 +2188,30 @@ export class MidnightMaxEngine {
     this.scheduleNextFrame();
   }
 
+  // Rigs list wheels from front to back. Use the actual last axle, including
+  // a single rear wheel for bikes and the third axle of the truck.
+  private emitRearSpray(
+    rig: PlayerVehicleRig | TrafficVehicleRig | RivalVehicleRig,
+    speed: number,
+    count: number,
+    tint: boolean,
+    tunnelStart: number,
+    tunnelEnd: number,
+  ): void {
+    const { wheels, group } = rig;
+    const axleZ = wheels[wheels.length - 1].position.z;
+    const sin = Math.sin(group.rotation.y), cos = Math.cos(group.rotation.y);
+    for (let i = wheels.length - 1; i >= 0; i--) {
+      const wheel = wheels[i].position;
+      if (wheel.z !== axleZ) break;
+      const trail = axleZ + wheel.y;
+      const z = group.position.z + cos * trail - sin * wheel.x;
+      if (z > tunnelStart && z < tunnelEnd) continue;
+      const x = group.position.x + cos * wheel.x + sin * trail;
+      this.effects.emitTireSpray(x, z, speed, count, tint);
+    }
+  }
+
   private syncPlayerVisuals(simDt: number): void {
     const p = this.sim.player;
     const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
@@ -2221,27 +2219,27 @@ export class MidnightMaxEngine {
     this.playerRig.group.rotation.y = p.yaw;
 
     // Suspension roll & squat on bodyGroup while wheels stay planted flush on tarmac!
-    this.playerRig.bodyGroup.rotation.z = p.roll;
-    this.playerRig.bodyGroup.rotation.x = p.pitch;
+    // Limit compression at the outer tire to the wheel-arch clearance.
+    // Forward is -Z, so a nose dive needs a negative X rotation.
+    this.playerRig.bodyGroup.rotation.z = p.roll * 0.22;
+    this.playerRig.bodyGroup.rotation.x = -p.pitch * 0.55;
     this.playerRig.bodyGroup.position.y =
       simDt > 0 ? Math.sin(this.elapsedTime * 28) * 0.004 * Math.min(1, p.speedKmh / 240) : 0;
 
     // Hide exterior chassis in Bumper Cam while preserving physical headlight SpotLight beam projection!
     const showBody = this.cameraMode !== 'bumper' || this.sim.state === 'title';
     this.playerRig.bodyGroup.visible = showBody;
-    for (const w of this.playerRig.wheels) {
-      w.visible = showBody;
-    }
+    this.playerRig.hubs.visible = showBody;
 
     // Spin wheels proportionally to distance covered
-    const wheelDelta = (p.speedMs * simDt) / 0.36;
+    const wheelDistance = p.speedMs * simDt;
     for (const w of this.playerRig.wheels) {
-      w.rotation.x -= wheelDelta;
+      w.rotation.x -= wheelDistance / w.position.y;
     }
 
     // Heated brake rotors glow hotter at extreme speeds, overdrive, or active braking
     this.playerRig.brakeDiscMat.emissiveIntensity =
-      1.1 +
+      0.08 +
       clamp((p.speedKmh - 160) / 180, 0, 1.8) +
       this.sim.overdriveIntensity * 0.9 +
       (p.braking ? 2.4 : 0);
@@ -2447,10 +2445,10 @@ export class MidnightMaxEngine {
       rig.group.rotation.x = isOncoming ? -pitch : pitch;
       rig.oncomingBeams.visible = isOncoming;
 
-      const wheelSpin = (car.speedMs * simDt) / 0.36;
+      const wheelDistance = car.speedMs * simDt;
       const wheels = rig.wheels;
       for (let w = 0; w < wheels.length; w++) {
-        wheels[w].rotation.x -= wheelSpin;
+        wheels[w].rotation.x -= wheelDistance / wheels[w].position.y;
       }
 
       // Shared material reference swap for blinkers (zero per-car material cloning!)
@@ -2497,11 +2495,10 @@ export class MidnightMaxEngine {
     this.rivalRig.group.rotation.order = 'YXZ';
     this.rivalRig.group.rotation.y = rival.yaw - curve.curvature * 0.015;
     this.rivalRig.group.rotation.x = pitch;
-    this.rivalRig.bodyGroup.rotation.z = rival.roll;
+    this.rivalRig.bodyGroup.rotation.z = rival.roll * 0.22;
 
-    const wheelSpin = (rival.speedMs * simDt) / 0.36;
-    for (let i = 0; i < this.rivalRig.wheels.length; i++) {
-      this.rivalRig.wheels[i].rotation.x -= wheelSpin;
+    for (const wheel of this.rivalRig.wheels) {
+      wheel.rotation.x -= rival.speedMs * simDt / wheel.position.y;
     }
 
     // Pulse twin-turbo exhaust flames & underglow dramatically (even subtly during freeze-frame intro)
@@ -2520,44 +2517,45 @@ export class MidnightMaxEngine {
     }
   }
 
+  // Keep the entire wheelbase and rear aero above the garage controls.
+  // At side-on angles a portrait viewport needs room for the full car length.
+  private frameGarage(x: number, yaw: number, position: THREE.Vector3, look: THREE.Vector3): void {
+    const adj = computeResponsiveCameraAdjustment(this.camera.aspect);
+    const portrait = 1 - adj.titleLookOffsetScale;
+    const angle = yaw - 0.62 + 0.31 * portrait + Math.sin(this.elapsedTime * 0.36) * 0.055;
+    const dx = Math.sin(angle), dz = Math.cos(angle);
+    const halfWidth = 1.24 * Math.abs(dz) + 2.64 * Math.abs(dx);
+    const halfFov = THREE.MathUtils.degToRad(25 + adj.extraFov * 0.225);
+    // Below the TitleScreen desktop breakpoint the controls stack across
+    // the whole width. Leave room for both rows on short landscape screens.
+    const height = this.renderer.domElement.height / this.renderer.getPixelRatio();
+    const stacked = height * this.camera.aspect < 1024;
+    const compact = stacked ? clamp((840 - height) / 240, 0, 1) : 0;
+    const distance = Math.max(
+      7.05 + adj.titleExtraDistZ + compact * 1.45,
+      1.55 + halfWidth / (0.91 * Math.tan(halfFov) * this.camera.aspect),
+    );
+    const orbit = clamp(Math.abs(yaw) * 2, 0, 1);
+    const offset = stacked ? 0 : clamp((this.camera.aspect - 1) * 2.2, 0, 1.34) * (1 - orbit);
+    const lift = Math.min(adj.titleLookOffsetY, stacked ? -1.16 - compact * 0.85 : 0);
+    position.set(x + dx * distance, 2.02 + adj.titleLiftY, dz * distance);
+    look.set(x - dz * offset, 0.46 + lift * distance / 9, dx * offset);
+  }
+
   private updateCamera(dt: number): void {
     const p = this.sim.player;
     const speedNorm = clamp((p.speedKmh - 140) / 230, 0, 1);
     const camAdj = computeResponsiveCameraAdjustment(this.camera.aspect);
 
     if (this.sim.state === 'title') {
-      // Sweeping low cinematic showcase framing the full sculpted hypercar cleanly on the right-center
-      // on desktop, and centered cleanly above the bottom garage dock on portrait mobile viewports.
       const pWorldX = p.x + getHighwayLateralOffset(this.sim.distanceMeters);
       const sway = Math.sin(this.elapsedTime * 0.36);
-      const portraitFactor = 1 - camAdj.titleLookOffsetScale;
       this.titleOrbitYaw = damp(this.titleOrbitYaw, this.titleOrbitTargetYaw, 8, dt);
-      const baseDx =
-        -2.45 * (0.86 + 0.14 * camAdj.titleLookOffsetScale) + sway * 0.38;
-      const baseDz = 5.85 + camAdj.titleExtraDistZ;
-      const cosY = Math.cos(this.titleOrbitYaw);
-      const sinY = Math.sin(this.titleOrbitYaw);
-      const orbitDx = baseDx * cosY + baseDz * sinY;
-      const orbitDz = -baseDx * sinY + baseDz * cosY;
-      const orbitBlend = clamp(Math.abs(this.titleOrbitYaw) * 2.2, 0, 1);
-      const titleLookZ = -6.5 * camAdj.titleLookOffsetScale - 0.8 * portraitFactor;
-      const titleLookXOffset =
-        -1.15 * camAdj.titleLookOffsetScale + 0.25 * portraitFactor;
-
-      this._desiredCamPos.set(
-        pWorldX + orbitDx,
-        1.56 + camAdj.titleLiftY + Math.cos(this.elapsedTime * 0.31) * 0.12 + orbitBlend * 0.14,
-        orbitDz,
-      );
-      this._desiredCamLook.set(
-        pWorldX + titleLookXOffset * (1 - orbitBlend),
-        0.72 + camAdj.titleLookOffsetY + orbitBlend * 0.06,
-        titleLookZ * (1 - orbitBlend),
-      );
+      this.frameGarage(pWorldX, this.titleOrbitYaw, this._desiredCamPos, this._desiredCamLook);
       this._camPos.lerp(this._desiredCamPos, 1 - Math.exp(-5.5 * dt));
       this._camLook.lerp(this._desiredCamLook, 1 - Math.exp(-5.5 * dt));
       this.camFov = damp(this.camFov, 50 + camAdj.extraFov * 0.45, 4, dt);
-      this.camRoll = damp(this.camRoll, 0.01 * sway * (1 - orbitBlend), 4, dt);
+      this.camRoll = damp(this.camRoll, 0.006 * sway, 4, dt);
     } else if (this.sim.state === 'rival_intro' && this.sim.activeRival) {
       // Dramatic Rival Dossier freeze-frame: tighten FOV & frame Rival Supercar cleanly
       // beside the desktop Dossier card or above the mobile Dossier sheet.
@@ -2605,11 +2603,11 @@ export class MidnightMaxEngine {
         this.sim.overdriveIntensity * 3;
       if (this.cameraMode === 'chase') {
         const pullBack =
-          5.45 +
+          6.14 +
           camAdj.chasePullBack +
           (p.nitrousActive ? 0.55 : 0) +
           (p.slingshotTimer > 0 ? 0.32 : 0) -
-          (p.braking ? 0.38 : 0);
+          (p.braking ? 0.14 : 0);
         this._desiredCamPos.set(
           pWorldX * 0.94 - p.vx * 0.045,
           2.08 + camAdj.chaseLiftY - (p.nitrousActive ? 0.08 : 0),
@@ -2632,8 +2630,8 @@ export class MidnightMaxEngine {
       } else {
         // Bird's eye / Drone cam
         targetFov = 55 + camAdj.extraFov * 0.45;
-        this._desiredCamPos.set(pWorldX * 0.5, 32, 4);
-        this._desiredCamLook.set(lookWorldX * 0.3, lookAheadElevY * 0.4, -18);
+        this._desiredCamPos.set(pWorldX * 0.7, 32, 4);
+        this._desiredCamLook.set(lookWorldX * 0.5, lookAheadElevY * 0.4, -10.5);
       }
 
       const posLambda = this.cameraMode === 'chase' ? 11.5 : 22;

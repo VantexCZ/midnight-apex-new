@@ -280,7 +280,11 @@ export function createLatheTireGeometry(
     new THREE.Vector2(innerR + (radius - innerR) * 0.62, -bulgeW),
     new THREE.Vector2(shoulderR, -hw * 0.94),
     new THREE.Vector2(radius, -hw * 0.72),
-    new THREE.Vector2(radius, 0),
+    ...(radialSegments >= 28 ? [-0.39, 0, 0.39].flatMap(t => [
+      new THREE.Vector2(radius, hw * (t - 0.05)),
+      new THREE.Vector2(radius - 0.008, hw * t),
+      new THREE.Vector2(radius, hw * (t + 0.05)),
+    ]) : []),
     new THREE.Vector2(radius, hw * 0.72),
     new THREE.Vector2(shoulderR, hw * 0.94),
     new THREE.Vector2(innerR + (radius - innerR) * 0.62, bulgeW),
@@ -293,7 +297,6 @@ export function createLatheTireGeometry(
   lathe.rotateZ(Math.PI / 2);
   const nonIndexed = lathe.index ? lathe.toNonIndexed() : lathe;
   if (nonIndexed !== lathe) lathe.dispose();
-  nonIndexed.computeVertexNormals();
   return nonIndexed;
 }
 
@@ -359,7 +362,7 @@ export function createSculptedWheelBundle(
   isHero: boolean,
   style: WheelSpokeStyle = 'y_spoke',
 ): SculptedWheelBundle {
-  const tireGeo = createLatheTireGeometry(radius, width, isHero ? 28 : 18);
+  const tireGeo = createLatheTireGeometry(radius, width, isHero ? 36 : 20);
 
   const rimR = radius * 0.70;
   const hw = width * 0.5;
@@ -376,104 +379,57 @@ export function createSculptedWheelBundle(
     new THREE.Vector2(rimR * 1.02, hw * 0.76),
     new THREE.Vector2(rimR * 1.02, -hw * 0.76),
   ];
-  const barrelRaw = new THREE.LatheGeometry(barrelProfile, isHero ? 26 : 16);
+  const barrelRaw = new THREE.LatheGeometry(barrelProfile.reverse(), isHero ? 36 : 16);
   barrelRaw.rotateZ(Math.PI / 2);
   rimParts.push(transformCopy(barrelRaw));
   barrelRaw.dispose();
 
-  // Concave center hub cap + lug nut ring
-  const hubRaw = new THREE.CylinderGeometry(rimR * 0.24, rimR * 0.28, width * 0.62, 12);
-  hubRaw.rotateZ(Math.PI / 2);
-  rimParts.push(transformCopy(hubRaw, 0, 0, 0));
-  hubRaw.dispose();
+  // Offset the forged face toward the outside of the wheel. The left rim
+  // is mirrored by the rig. Traffic wheels use a through-spoke for both faces.
+  const hub = new THREE.CylinderGeometry(rimR * 0.245, rimR * 0.27, width * 0.7, 12);
+  rimParts.push(transformCopy(hub, 0, 0, 0, 0, 0, Math.PI / 2));
+  hub.dispose();
 
-  // Sculpted spokes per wheel style (concave dish angle on both outer faces)
-  const spokeThickX = width * 0.72;
-  if (style === 'y_spoke' || style === 'center_lock') {
-    const pairs = style === 'center_lock' ? 7 : 5;
-    const armRaw = new THREE.BoxGeometry(spokeThickX, rimR * 0.78, rimR * 0.082);
-    for (let i = 0; i < pairs; i++) {
-      const baseAngle = (i / pairs) * Math.PI * 2;
-      for (const branch of [-1, 1]) {
-        const a = baseAngle + branch * 0.16;
-        const rMid = rimR * 0.54;
-        rimParts.push(
-          transformCopy(
-            armRaw,
-            0,
-            Math.cos(baseAngle + branch * 0.09) * rMid,
-            Math.sin(baseAngle + branch * 0.09) * rMid,
-            a,
-            0,
-            0,
-          ),
-        );
-      }
-    }
-    armRaw.dispose();
-  } else if (style === 'aero_blade') {
-    // 5 directional forged twin-fin aero fan blades with center ring accent (VALKYRIE X-R)
-    const blades = 5;
-    const mainBlade = new THREE.BoxGeometry(spokeThickX, rimR * 0.84, rimR * 0.13);
-    const subStrut = new THREE.BoxGeometry(spokeThickX * 0.84, rimR * 0.78, rimR * 0.068);
-    for (let i = 0; i < blades; i++) {
-      const angle = (i / blades) * Math.PI * 2;
-      const rMid = rimR * 0.52;
-      rimParts.push(
-        transformCopy(
-          mainBlade,
-          0,
-          Math.cos(angle) * rMid,
-          Math.sin(angle) * rMid,
-          angle + 0.22,
-          0.12,
-          0,
-        ),
-        transformCopy(
-          subStrut,
-          0,
-          Math.cos(angle + 0.26) * rMid,
-          Math.sin(angle + 0.26) * rMid,
-          angle + 0.08,
-          -0.08,
-          0,
-        ),
-      );
-    }
-    mainBlade.dispose();
-    subStrut.dispose();
-  } else if (style === 'turbine') {
-    const blades = 10;
-    const bladeRaw = new THREE.BoxGeometry(spokeThickX, rimR * 0.82, rimR * 0.11);
-    for (let i = 0; i < blades; i++) {
-      const angle = (i / blades) * Math.PI * 2;
-      const rMid = rimR * 0.52;
-      rimParts.push(
-        transformCopy(
-          bladeRaw,
-          0,
-          Math.cos(angle) * rMid,
-          Math.sin(angle) * rMid,
-          angle + 0.34,
-          0.16,
-          0,
-        ),
-      );
-    }
-    bladeRaw.dispose();
-  } else {
-    const count = style === 'deep_six' ? 6 : 5;
-    const spokeW = style === 'deep_six' ? rimR * 0.145 : rimR * 0.115;
-    const spokeRaw = new THREE.BoxGeometry(spokeThickX, rimR * 0.82, spokeW);
-    for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2;
-      const rMid = rimR * 0.52;
-      rimParts.push(
-        transformCopy(spokeRaw, 0, Math.cos(angle) * rMid, Math.sin(angle) * rMid, angle, 0, 0),
-      );
-    }
-    spokeRaw.dispose();
+  const count = { y_spoke: 5, turbine: 10, deep_six: 6, center_lock: 7, aero_blade: 5, standard: 5 }[style];
+  const split = style === 'y_spoke' || style === 'center_lock' || style === 'aero_blade';
+  const sweep = style === 'turbine' ? 0.27 : style === 'aero_blade' ? 0.22 : 0;
+  const stem = style === 'deep_six' ? 0.092 : 0.071;
+  const thickness = isHero ? 0.028 : width * 0.68;
+  // XY profile in units of rim radius. Forked spokes meet at the hub.
+  const shape = new THREE.Shape();
+  shape.moveTo(-stem, 0.18);
+  shape.lineTo(stem, 0.18);
+  shape.lineTo(sweep + (split ? 0.215 : 0.098), 0.91);
+  if (split) {
+    shape.lineTo(sweep + 0.107, 0.91);
+    shape.lineTo(sweep * 0.34, 0.46);
+    shape.lineTo(sweep - 0.107, 0.91);
   }
+  shape.lineTo(sweep - (split ? 0.215 : 0.056), 0.91);
+  shape.closePath();
+  const spoke = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness, bevelEnabled: isHero, bevelSize: 0.012, bevelThickness: 0.003, bevelSegments: 1,
+  });
+  spoke.scale(rimR, rimR, 1).translate(0, 0, -thickness / 2).rotateY(Math.PI / 2);
+  if (isHero) {
+    const pos = spoke.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const t = pos.getY(i) / rimR;
+      pos.setX(i, pos.getX(i) + hw * (0.53 + 0.34 * t));
+    }
+    computeCreasedNormals(spoke, 35);
+    const lip = new THREE.TorusGeometry(rimR * 0.958, 0.008, 5, 36);
+    rimParts.push(transformCopy(lip, hw * 0.87, 0, 0, 0, Math.PI / 2));
+    lip.dispose();
+    const nut = new THREE.CylinderGeometry(0.009, 0.012, 0.018, 6);
+    for (let i = 0; i < 5; i++) {
+      const a = i * Math.PI * 0.4;
+      rimParts.push(transformCopy(nut, hw * 0.72, 0.04 * Math.cos(a), 0.04 * Math.sin(a), 0, 0, Math.PI / 2));
+    }
+    nut.dispose();
+  }
+  for (let i = 0; i < count; i++) rimParts.push(transformCopy(spoke, 0, 0, 0, i * 2 * Math.PI / count));
+  spoke.dispose();
 
   const rimGeo = mergeGeometries(rimParts, false);
   for (const p of rimParts) p.dispose();
