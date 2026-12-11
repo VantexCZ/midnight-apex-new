@@ -7,6 +7,7 @@ import {
   createBridgeSuspensionSpanGeometries,
   createChannelBuoyGeometries,
   createContainerStackGeometries,
+  createCoinGeometry,
   createHorizonSilhouetteGeometry,
   createIndustrialCraneGeometry,
   createIndustrialSiloClusterGeometries,
@@ -197,4 +198,31 @@ test('createHorizonSilhouetteGeometry varies mountain/skyline ridge profile per 
   assert.ok(maxDeltaY > 4.0, `Expected seeded horizon profiles to differ clearly, got maxDeltaY=${maxDeltaY}`);
   h1.dispose();
   h2.dispose();
+});
+
+
+test('coin has a raised emblem on both sides within the existing pickup radius', () => {
+  const geo = createCoinGeometry();
+  assertFiniteGeometry(geo, 'coin');
+  const box = geo.boundingBox!;
+  assert.ok(Math.abs(box.max.x - 0.36) < 0.003);
+  assert.ok(box.min.z < -0.05 && box.max.z > 0.05);
+  assert.equal(geo.attributes.color.count, geo.attributes.position.count);
+  geo.dispose();
+});
+
+test('overhead landmarks keep both shoulders clear below the bridge deck', () => {
+  const width = 14.8;
+  const geometries = [
+    ...Object.values(createOverpassBridgeGeometries(width)),
+    ...Object.values(createBridgeSuspensionSpanGeometries(width)),
+    ...Object.values(createSkywayPortalArchGeometries(width)),
+  ];
+  for (const geo of geometries) {
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getY(i) < 5) assert.ok(Math.abs(pos.getX(i)) > width / 2);
+    }
+    geo.dispose();
+  }
 });

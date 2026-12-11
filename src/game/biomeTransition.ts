@@ -387,3 +387,15 @@ export function fillWorldLockedSpanZs(
   }
   return count;
 }
+
+// A prop belongs to one surface in its entirety, including its rotated footprint.
+export function fitsZone(slice: ResolvedZoneSlice, meters: number, radius: number): boolean {
+  return (slice.startMeters === 0 || meters - radius >= slice.startMeters) &&
+    meters + radius <= slice.endMeters;
+}
+
+export function coastSide(style: ProceduralBiomeStyle): number {
+  return style.sideAsymmetry > 0 ? 1 : -1;
+}
+
+export const QUAY_Y = -3.2;

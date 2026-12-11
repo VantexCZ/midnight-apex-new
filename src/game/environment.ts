@@ -1,6 +1,12 @@
+import { DistrictScenery } from './districtScenery';
+import { ROAD_DECK_WIDTH } from './roadLayout';
+import { bar } from './modelParts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
+  coastSide,
+  fitsZone,
+  QUAY_Y,
   createVisibleBiomeWindow,
   FALLBACK_BIOME_STYLES,
   fillWorldLockedSpanZs,
@@ -37,6 +43,7 @@ import {
   createBillboardFrameGeometry,
   createBridgeSuspensionSpanGeometries,
   createChannelBuoyGeometries,
+  createCoinGeometry,
   createContainerStackGeometries,
   createHorizonSilhouetteGeometry,
   createIndustrialCraneGeometry,
@@ -76,6 +83,24 @@ const MIDRISE_SPAN = LAYOUT_COUNTS.MIDRISE_SPAN;
 const STUD_ROWS = 48;
 const STUD_SPACING = 9;
 const GUARDPOST_ROWS = 74;
+const GUIDE_COLORS = {
+  metropolis: [0xff4987, 0x3bdfff],
+  industrial: [0xff5d2f, 0xffb439],
+  bridge: [0x39e9df, 0xffcf7a],
+  skyline: [0xba71ff, 0x47d6ff],
+};
+
+function setGuideColors(slice: VisibleBiomeWindow['near'], left: THREE.Color, right: THREE.Color) {
+  if (slice.biome === 'tunnel') {
+    left.setHex(slice.style.tunnelLightHex);
+    right.copy(left);
+  } else {
+    const colors = GUIDE_COLORS[slice.biome];
+    left.setHex(colors[0]);
+    right.setHex(colors[1]);
+  }
+}
+
 const GUARDPOST_SPACING = 6;
 const SKYLINE_COUNT = LAYOUT_COUNTS.SKYLINE_COUNT;
 const SKYLINE_SPAN = LAYOUT_COUNTS.SKYLINE_SPAN;
@@ -401,6 +426,21 @@ function setDynamicInstanced(mesh: THREE.InstancedMesh): void {
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 }
 
+// Cut the bore and its portal open above the traffic for the drone view.
+// Use model-space height so the cut follows each section up the hill.
+function tunnelCutaway(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.vertexShader = 'varying float vTunnelHeight;\n' +
+    shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      vTunnelHeight = position.y;
+    `);
+  shader.fragmentShader = 'varying float vTunnelHeight;\n' +
+    shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+      #include <clipping_planes_fragment>
+      if (cameraPosition.y > 5.35 && vTunnelHeight > 4.65) discard;
+    `);
+}
+
 function bakeGeometry(
   geo: THREE.BufferGeometry,
   x: number,
@@ -635,6 +675,7 @@ export class HighwayEnvironment {
   private bridgeTowerMat!: THREE.MeshStandardMaterial;
   private bridgeCableMat!: THREE.MeshStandardMaterial;
   private bridgeSpanLightMat!: THREE.MeshStandardMaterial;
+  private readonly spanOffsets = new Float32Array(BRIDGE_SPAN_POOL * 9 * 2);
   private bridgeSpanZ: Float32Array = new Float32Array(BRIDGE_SPAN_POOL);
 
   // 2) Industrial Waterfront Petrochemical Silos & Refinery Flare Stacks
@@ -768,14 +809,15 @@ export class HighwayEnvironment {
 
   private studScroll = 0;
   private postScroll = 0;
-  private roadScroll = 0;
-  private cityGroundScroll = 0;
-  private concreteScroll = 0;
-  private steelScroll = 0;
+  private readonly districts = new DistrictScenery();
   private roadMat: THREE.MeshPhysicalMaterial;
   private roadUniforms = {
     uRainTime: { value: 0 },
-    uRoadScroll: { value: 0 },
+    uBoundaryZ: { value: -1000 },
+    uNearLeft: { value: new THREE.Color() },
+    uNearRight: { value: new THREE.Color() },
+    uFarLeft: { value: new THREE.Color() },
+    uFarRight: { value: new THREE.Color() },
     uInTunnel: { value: 0 },
     uRainIntensity: { value: 1 },
     uWetness: { value: 1 },
@@ -821,6 +863,7 @@ export class HighwayEnvironment {
 
   constructor(textures: MaterialTextureLibrary) {
     this.textures = textures;
+    this.group.add(this.track(this.districts).group);
 
     // 1. Atmospheric midnight/sunset sky dome with storm clouds, horizon city glow & solar scattering
     const skyGeo = this.track(new THREE.SphereGeometry(420, 28, 18));
@@ -869,14 +912,14 @@ export class HighwayEnvironment {
             float y = clamp(vDir.y, -0.2, 1.0);
 
             // Photorealistic Midnight Rain sky palette
-            vec3 zenithNight = vec3(0.008, 0.015, 0.038);
-            vec3 midNight = mix(vec3(0.018, 0.032, 0.068), vec3(0.038, 0.026, 0.078), uOverdrive);
-            vec3 horizonNight = mix(vec3(0.016, 0.024, 0.044), vec3(0.042, 0.028, 0.052), uOverdrive);
+            vec3 zenithNight = vec3(0.009, 0.015, 0.065);
+            vec3 midNight = mix(vec3(0.047, 0.083, 0.205), vec3(0.16, 0.058, 0.3), uOverdrive);
+            vec3 horizonNight = mix(vec3(0.12, 0.17, 0.3), vec3(0.29, 0.09, 0.24), uOverdrive) + 0.67 * sqrt(uBiomeGlow);
 
             // Golden-Hour Sunset palette with horizon sun halo
             vec3 zenithSunset = vec3(0.06, 0.035, 0.16);
-            vec3 midSunset = vec3(0.48, 0.16, 0.10);
-            vec3 horizonSunset = vec3(0.98, 0.44, 0.09);
+            vec3 midSunset = vec3(0.65, 0.24, 0.34);
+            vec3 horizonSunset = vec3(1.0, 0.58, 0.22);
 
             vec3 zenith = mix(zenithNight, zenithSunset, uSunset);
             vec3 mid = mix(midNight, midSunset, uSunset);
@@ -887,10 +930,12 @@ export class HighwayEnvironment {
 
             // Layered nocturnal rain clouds catching urban/location skyglow
             vec2 cloudUv = vDir.xz / (max(0.09, y + 0.14)) * 1.4 + vec2(0.0, uTime * 0.014);
-            float cloud = noise(cloudUv * 2.0) * 0.55 + noise(cloudUv * 4.6) * 0.30 + noise(cloudUv * 9.2) * 0.15;
+            float cloud = noise(cloudUv * 2.0) * 0.55 + noise(cloudUv * 4.6) * 0.30 + noise(cloudUv * 9.2) * 0.1 + noise(cloudUv * 25.0) * 0.05;
             float cloudMask = smoothstep(0.03, 0.24, y) * (1.0 - smoothstep(0.38, 0.86, y));
             vec3 cloudTint = mix(mix(vec3(0.068, 0.082, 0.122), uBiomeGlow * 0.42, 0.55), vec3(0.26, 0.11, 0.05), uSunset);
-            col += cloudTint * smoothstep(0.40, 0.84, cloud) * cloudMask;
+            float density = smoothstep(0.33, 0.74, cloud) * cloudMask;
+            col = mix(col, col * 0.28 + cloudTint * 0.27, density);
+            col += cloudTint * exp(-abs(cloud - 0.45) * 15.0) * cloudMask * 0.64;
 
             // Crisp spherical-projected upper-sky pinpoint starfield & natural moon behind rain clouds
             if (uSunset < 0.92 && y > 0.10) {
@@ -904,21 +949,28 @@ export class HighwayEnvironment {
               if (starRand > 0.968) {
                 vec2 jitter = (vec2(hash(starCell + 7.1), hash(starCell + 19.3)) - 0.5) * 0.55;
                 float dist = length(starLocal - jitter);
-                float pinpoint = smoothstep(0.11, 0.015, dist);
+                float pinpoint = (1.0 - smoothstep(0.015, 0.11, dist));
                 float twinkle = 0.62 + 0.38 * sin(uTime * (2.0 + starRand * 3.5) + starRand * 90.0);
                 col += vec3(0.76, 0.88, 1.0) * pinpoint * twinkle * smoothstep(0.12, 0.42, y) * clearSky * nightFactor * 0.72;
               }
-              vec3 moonDir = normalize(vec3(-0.34, 0.34, -0.88));
+              vec3 moonDir = normalize(vec3(-0.27, 0.29, -0.94));
               float moonDot = max(0.0, dot(nDir, moonDir));
               float moonHalo = pow(moonDot, 42.0) * 0.34 + pow(moonDot, 160.0) * 0.45;
-              float moonDisc = smoothstep(0.99942, 0.99970, moonDot);
+              float moonDisc = smoothstep(0.99872, 0.99887, moonDot);
               col += vec3(0.28, 0.42, 0.68) * moonHalo * clearSky * nightFactor;
-              col += vec3(0.88, 0.93, 1.0) * moonDisc * (0.35 + 0.65 * clearSky) * nightFactor * 0.92;
+              if (moonDisc > 0.0) {
+                vec2 lunarUv = (nDir.xy - moonDir.xy) * 20.0;
+                float maria = noise(lunarUv * 3.2) * 0.65 + noise(lunarUv * 11.0) * 0.35;
+                float detail = smoothstep(0.34, 0.62, maria) * 0.25;
+                float phase = smoothstep(-1.06, 0.18, lunarUv.x - 0.22 * lunarUv.y);
+                vec3 moon = mix(vec3(0.47, 0.6, 0.84), vec3(0.97, 0.98, 1.0), phase);
+                col = mix(col, moon * (1.0 - detail), moonDisc * (0.32 + 0.68 * clearSky) * nightFactor);
+              }
             }
 
             // Golden-hour solar disc & Mie scattering ahead on the horizon
             if (uSunset > 0.01) {
-              vec3 sunDir = normalize(vec3(0.14, 0.075, -1.0));
+              vec3 sunDir = normalize(vec3(0.14, 0.142, -1.0));
               float sunDot = max(0.0, dot(normalize(vDir), sunDir));
               col += vec3(1.6, 0.72, 0.22) * pow(sunDot, 16.0) * uSunset * 0.65;
               col += vec3(2.8, 1.8, 0.85) * smoothstep(0.9985, 0.9996, sunDot) * uSunset;
@@ -947,7 +999,7 @@ export class HighwayEnvironment {
     this.group.add(this.skyDomeMesh);
 
     // 2. Wet asphalt highway deck with real-time animated raindrop puddle ripples via onBeforeCompile!
-    const roadGeo = this.track(new THREE.PlaneGeometry(ROAD_WIDTH + 2.4, ROAD_LENGTH, 1, 140));
+    const roadGeo = this.track(new THREE.PlaneGeometry(ROAD_DECK_WIDTH, ROAD_LENGTH, 1, 140));
     roadGeo.rotateX(-Math.PI / 2);
     this.roadGeo = roadGeo;
     this.roadCurveLut = buildCurveSliceLut(roadGeo, -ROAD_LENGTH / 2 + 44);
@@ -970,17 +1022,11 @@ export class HighwayEnvironment {
     // Physically-based wet-asphalt optics: porous wet darkening, raindrop splash ripples,
     // dielectric grazing-angle Schlick Fresnel water-film boost & anisotropic wet specular ribbons
     this.roadMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uRainTime = this.roadUniforms.uRainTime;
-      shader.uniforms.uRoadScroll = this.roadUniforms.uRoadScroll;
-      shader.uniforms.uInTunnel = this.roadUniforms.uInTunnel;
-      shader.uniforms.uRainIntensity = this.roadUniforms.uRainIntensity;
-      shader.uniforms.uWetness = this.roadUniforms.uWetness;
-      shader.uniforms.uPlayerPos = this.roadUniforms.uPlayerPos;
-      shader.uniforms.uRearLightColor = this.roadUniforms.uRearLightColor;
-      shader.uniforms.uRearLightIntensity = this.roadUniforms.uRearLightIntensity;
+      Object.assign(shader.uniforms, this.roadUniforms);
 
       shader.vertexShader =
         `
+        varying float vRoadX;
         varying vec3 vRoadWorldPos;
         ` + shader.vertexShader;
 
@@ -988,6 +1034,7 @@ export class HighwayEnvironment {
         '#include <worldpos_vertex>',
         `
         #include <worldpos_vertex>
+        vRoadX = (uv.x - 0.5) * ${ROAD_DECK_WIDTH.toFixed(3)};
         vRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
         `,
       );
@@ -995,13 +1042,15 @@ export class HighwayEnvironment {
       shader.fragmentShader =
         `
         uniform float uRainTime;
-        uniform float uRoadScroll;
+        uniform float uBoundaryZ;
+        uniform vec3 uNearLeft, uNearRight, uFarLeft, uFarRight;
         uniform float uInTunnel;
         uniform float uRainIntensity;
         uniform float uWetness;
         uniform vec3 uPlayerPos;
         uniform vec3 uRearLightColor;
         uniform float uRearLightIntensity;
+        varying float vRoadX;
         varying vec3 vRoadWorldPos;
         float roadHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -1057,6 +1106,18 @@ export class HighwayEnvironment {
         float puddleSheen = smoothstep(0.45, 0.06, roughnessFactor) * uWetness;
         reflectedLight.indirectSpecular *= (1.0 + schlickWater * puddleSheen * 1.35);
 
+        // Coloured reflections from the two runs of guide lights. Use the
+        // undeformed lateral coordinate so the light follows the bends.
+        float nearMix = smoothstep(-10.0, 10.0, vRoadWorldPos.z - uBoundaryZ);
+        vec3 leftLed = mix(uFarLeft, uNearLeft, nearMix);
+        vec3 rightLed = mix(uFarRight, uNearRight, nearMix);
+        float ledX = abs(vRoadX) + 1.4 * (normal.x - nonPerturbedNormal.x);
+        float wash = exp(-abs(ledX - 6.82) * 1.35);
+        float stripe = exp(-abs(ledX - 6.6) * 8.0) + 0.3 * exp(-abs(ledX - 5.94) * 16.0);
+        float gloss = (0.25 + 0.75 * puddleSheen) * uWetness;
+        reflectedLight.indirectSpecular += mix(leftLed, rightLed, step(0.0, vRoadX))
+          * (wash * 0.13 + stripe * 0.43) * gloss;
+
         // Anisotropic vertical wet-tarmac specular streak trailing the player's rear OLED brake / nitrous / underglow
         vec2 relRear = vec2(vRoadWorldPos.x - uPlayerPos.x, vRoadWorldPos.z - (uPlayerPos.z + 2.2));
         if (relRear.y > -1.5 && relRear.y < 14.0 && abs(relRear.x) < 4.5 && uWetness > 0.04) {
@@ -1068,7 +1129,7 @@ export class HighwayEnvironment {
         `,
       );
     };
-    this.roadMat.customProgramCacheKey = () => 'midnight-max-wet-puddle-optics-v4';
+    this.roadMat.customProgramCacheKey = () => 'midnight-max-wet-puddle-optics-v5';
 
     const roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
     roadMesh.position.set(0, 0, -ROAD_LENGTH / 2 + 44);
@@ -1194,15 +1255,15 @@ export class HighwayEnvironment {
           if (uGroundMode > 0.5 && uGroundMode < 1.5) {
             // Shimmering moonlight / sunset reflection path + colored skyline/bridge glints on waves
             vec2 wPosE = vec2(vGroundWorldPos.x, vGroundWorldPos.z - uScrollZ);
-            float sparkA = gNoise(wPosE * 0.55 + vec2(uTime * 1.1, uTime * 0.7));
-            float sparkB = gNoise(wPosE * 1.15 - vec2(uTime * 0.9, -uTime * 1.2));
-            float glint = pow(clamp(sparkA * sparkB * 2.15, 0.0, 1.0), 3.6);
-            float moonBand = exp(-pow((vGroundWorldPos.x + 28.0) * 0.011, 2.0));
-            float sunBand = exp(-pow((vGroundWorldPos.x - 16.0) * 0.013, 2.0));
+            float sparkA = gNoise(wPosE * vec2(0.27, 1.4) + vec2(uTime * 1.1, uTime * 0.7));
+            float sparkB = gNoise(wPosE * vec2(0.72, 2.6) - vec2(uTime * 0.9, -uTime * 1.2));
+            float glint = pow(clamp(sparkA * sparkB * 1.65, 0.0, 1.0), 3.6);
+            float moonBand = exp(-pow((vGroundWorldPos.x + 28.0) * 0.044, 2.0));
+            float sunBand = exp(-pow((vGroundWorldPos.x - 16.0) * 0.035, 2.0));
             float bridgeGlow = exp(-abs(vGroundWorldPos.x) * 0.045);
             vec3 nightGlint = vec3(0.32, 0.58, 0.92) * moonBand * 0.95 + uAccentColor * bridgeGlow * 0.52;
             vec3 sunsetGlint = vec3(1.15, 0.52, 0.16) * sunBand * 1.25 + vec3(0.45, 0.24, 0.12) * bridgeGlow * 0.35;
-            totalEmissiveRadiance = mix(nightGlint, sunsetGlint, uSunset) * (0.12 + glint * 1.45);
+            totalEmissiveRadiance = mix(nightGlint, sunsetGlint, uSunset) * (0.045 + glint * 0.85);
           } else if (uGroundMode > 2.5) {
             // Drifting high-altitude stratospheric cloud/mist veil softening the glowing abyss megacity below
             vec2 cUv = vec2(vGroundWorldPos.x, vGroundWorldPos.z - uScrollZ * 0.55) * 0.016;
@@ -1285,7 +1346,7 @@ export class HighwayEnvironment {
     this.horizonMat = this.track(
       new THREE.MeshBasicMaterial({
         color: 0x070d1a,
-        fog: true,
+        fog: false,
       }),
     );
     this.horizonMat.onBeforeCompile = (shader) => {
@@ -1317,7 +1378,7 @@ export class HighwayEnvironment {
         #include <color_fragment>
         // Subtle horizon rim silhouette glow + twinkling distant coastal city lights along the ridge base
         float rim = smoothstep(0.55, 1.0, vHorUv.y);
-        vec3 rimCol = mix(uHorizonGlow * 0.24, vec3(0.46, 0.19, 0.08), uSunset);
+        vec3 rimCol = mix(uHorizonGlow * 0.13, vec3(0.14, 0.048, 0.027), uSunset);
         diffuseColor.rgb += rimCol * rim;
         if (vHorUv.y > 0.18 && vHorUv.y < 0.44) {
           vec2 cell = floor(vec2(vHorUv.x * 260.0, vHorUv.y * 28.0));
@@ -1344,7 +1405,7 @@ export class HighwayEnvironment {
         map: textures.concreteMap,
         roughnessMap: textures.concreteRoughness,
         normalMap: textures.concreteNormal,
-        normalScale: new THREE.Vector2(0.7, 0.7),
+        normalScale: new THREE.Vector2(0.14, 0.14),
         roughness: 0.88,
         metalness: 0.06,
       }),
@@ -1357,7 +1418,7 @@ export class HighwayEnvironment {
         map: textures.steelMap,
         roughnessMap: textures.steelRoughness,
         normalMap: textures.steelNormal,
-        normalScale: new THREE.Vector2(0.65, 0.65),
+        normalScale: new THREE.Vector2(0.1, 0.1),
         roughness: 0.36,
         metalness: 0.88,
         envMapIntensity: 1.65,
@@ -1435,25 +1496,10 @@ export class HighwayEnvironment {
     setDynamicInstanced(this.guardPostsInstanced);
     this.group.add(this.guardPostsInstanced);
 
-    const delineatorGeo = this.track(new THREE.BoxGeometry(0.05, 0.16, 0.08));
-    const delineatorMat = this.track(
-      new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        emissive: new THREE.Color(0xff5522),
-        emissiveIntensity: 2.2,
-        roughness: 0.2,
-      }),
-    );
+    const delineatorGeo = this.track(new THREE.BoxGeometry(0.064, 0.056, 3.95));
+    const delineatorMat = this.track(new THREE.MeshBasicMaterial({ toneMapped: false }));
     this.delineatorsInstanced = new THREE.InstancedMesh(delineatorGeo, delineatorMat, GUARDPOST_ROWS * 2);
     setDynamicInstanced(this.delineatorsInstanced);
-    const redDelin = new THREE.Color(0xff3838);
-    const amberDelin = new THREE.Color(0xffb428);
-    for (let i = 0; i < GUARDPOST_ROWS * 2; i++) {
-      this.delineatorsInstanced.setColorAt(i, i % 2 === 0 ? amberDelin : redDelin);
-    }
-    if (this.delineatorsInstanced.instanceColor) {
-      this.delineatorsInstanced.instanceColor.needsUpdate = true;
-    }
     this.group.add(this.delineatorsInstanced);
     this.updateGuardPostInstances();
 
@@ -1555,6 +1601,8 @@ export class HighwayEnvironment {
         bakeGeometry(rawPole, poleX, 4.8, 0),
         bakeGeometry(rawCurvedArm, 0, 0, 0),
         bakeGeometry(rawFlange, poleX, 0.78, 0),
+        bar([poleX, 8.28, 0], [lampX - 0.25, 10.15, 0], 0.078),
+        bar([poleX + 1.28, 9.12, 0], [poleX + 1.28, 10.4, 0], 0.059),
       ]),
     );
     rawPole.dispose();
@@ -1579,9 +1627,10 @@ export class HighwayEnvironment {
     rawFinTop.dispose();
     rawVisor.dispose();
 
-    const lensGeo = this.track(new THREE.PlaneGeometry(0.96, 0.34));
-    lensGeo.rotateX(Math.PI / 2);
-    lensGeo.translate(lampX, 9.99, 0);
+    const lensGeo = this.track(mergeStaticGeometries(
+      [-0.36, -0.12, 0.12, 0.36].map(dx =>
+        bar([lampX + dx, 9.99, -0.18], [lampX + dx, 9.99, 0.18], 0.205, 0.071)),
+    ));
 
     const coneGeo = this.track(new THREE.ConeGeometry(4.2, 10.5, 18, 1, true));
     coneGeo.translate(lampX, 9.97 - 5.25, 0);
@@ -1866,6 +1915,13 @@ export class HighwayEnvironment {
       parts.push(bakeGeometry(rawLightArm, ax, 9.15, 0.72));
     }
 
+    for (let lane = 0; lane < 4; lane++) {
+      const x = LANE_WIDTH * (lane - 1.5);
+      parts.push(
+        bar([x, 6.72, 0.38], [x, 7.16, 0.38], 0.12),
+        bar([x - 0.54, 6.48, 0.38], [x + 0.54, 6.48, 0.38], 0.2, 0.66),
+      );
+    }
     rawLegTube.dispose();
     rawChord.dispose();
     rawBrace.dispose();
@@ -1892,19 +1948,16 @@ export class HighwayEnvironment {
 
     // Glowing overhead LED lane-status beacons centered over left (0-1) and right (2-3) lanes
     // Left pair dynamically shifts to amber warning in Two-Way oncoming mode
-    const laneLampRaw = new THREE.BoxGeometry(0.55, 0.22, 0.10);
+
     const leftLaneParts: THREE.BufferGeometry[] = [];
     const rightLaneParts: THREE.BufferGeometry[] = [];
     for (let lane = 0; lane < 4; lane++) {
       const lx = -ROAD_HALF_WIDTH + LANE_WIDTH * (lane + 0.5);
-      const baked = bakeGeometry(laneLampRaw, lx, 6.45, 0.52);
-      if (lane < 2) {
-        leftLaneParts.push(baked);
-      } else {
-        rightLaneParts.push(baked);
+      const lights = lane < 2 ? leftLaneParts : rightLaneParts;
+      for (const side of [-1, 1]) {
+        lights.push(bar([lx, 6.30, 0.53], [lx + side * 0.34, 6.57, 0.53], 0.11));
       }
     }
-    laneLampRaw.dispose();
     const mergedLeftLanes = this.track(mergeStaticGeometries(leftLaneParts));
     const mergedRightLanes = this.track(mergeStaticGeometries(rightLaneParts));
 
@@ -2355,6 +2408,22 @@ export class HighwayEnvironment {
       }),
     );
 
+    // Nine shared cross sections per span, aligned with the girder segments
+    // and cable anchors. Neighbouring spans share their end coordinates.
+    for (const mat of [this.bridgeTowerMat, this.bridgeCableMat, this.bridgeSpanLightMat]) {
+      mat.onBeforeCompile = shader => {
+        shader.uniforms.uSpanOffsets = { value: this.spanOffsets };
+        shader.vertexShader = `uniform vec2 uSpanOffsets[${BRIDGE_SPAN_POOL * 9}];\n` +
+          shader.vertexShader.replace('#include <begin_vertex>', `
+            #include <begin_vertex>
+            float section = clamp(position.z / ${BRIDGE_SPAN_SPACING.toFixed(1)} * 8.0 + 4.0, 0.0, 8.0);
+            int k = min(int(section), 7);
+            int first = gl_InstanceID * 9 + k;
+            transformed.xy += mix(uSpanOffsets[first], uSpanOffsets[first + 1], section - float(k));
+          `);
+      };
+    }
+
     this.bridgeTowerInstanced = new THREE.InstancedMesh(
       bridgeTowerGeo,
       this.bridgeTowerMat,
@@ -2544,7 +2613,7 @@ export class HighwayEnvironment {
       const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
       const isPortRed = side === -1;
       this.buoyMeta.push({
-        x: side * (28 + (i % 3) * 11),
+        x: side * (27 + (i % 3) * 3),
         z: 16 - (i / BUOY_COUNT) * SKYLINE_SPAN,
         side,
         phase: i * 0.95,
@@ -2731,14 +2800,15 @@ export class HighwayEnvironment {
     );
     for (let i = 0; i < count; i++) {
       const z = this.bridgeSpanZ[i];
-      const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
-      const ey = this.elevY(z);
-      const rotY = -curve.curvature * 0.015;
-      const c = Math.cos(rotY);
-      const s = Math.sin(rotY);
-      writeYRotScaleMat(this.bridgeTowerInstanced, i, curve.lateralOffset, ey, z, c, s);
-      writeYRotScaleMat(this.bridgeCableInstanced, i, curve.lateralOffset, ey, z, c, s);
-      writeYRotScaleMat(this.bridgeLightInstanced, i, curve.lateralOffset, ey, z, c, s);
+      for (let k = 0; k <= 8; k++) {
+        const sampleZ = z + (k - 4) * BRIDGE_SPAN_SPACING / 8;
+        const index = (i * 9 + k) * 2;
+        this.spanOffsets[index] = getHighwayLateralOffset(this.currentDistanceMeters - sampleZ);
+        this.spanOffsets[index + 1] = this.elevY(sampleZ);
+      }
+      writeYRotScaleMat(this.bridgeTowerInstanced, i, 0, 0, z, 1, 0);
+      writeYRotScaleMat(this.bridgeCableInstanced, i, 0, 0, z, 1, 0);
+      writeYRotScaleMat(this.bridgeLightInstanced, i, 0, 0, z, 1, 0);
     }
     const vis = count > 0;
     this.bridgeTowerInstanced.count = count;
@@ -3247,16 +3317,14 @@ export class HighwayEnvironment {
   }
 
   private buildInstancedCoins(): void {
-    // Beveled minted-edge gold coin via Lathe / Cylinder + rim ring
-    const coinGeo = this.track(new THREE.CylinderGeometry(0.36, 0.36, 0.085, 20));
-    coinGeo.rotateX(Math.PI / 2);
+    const coinGeo = this.track(createCoinGeometry());
     const coinMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0xffd700,
-        emissive: new THREE.Color(0xd99508),
-        emissiveIntensity: 1.55,
-        metalness: 0.96,
-        roughness: 0.10,
+        vertexColors: true,
+        emissive: new THREE.Color(0xff9a0a),
+        emissiveIntensity: 0.38,
+        metalness: 0.64,
+        roughness: 0.24,
         envMapIntensity: 2.8,
       }),
     );
@@ -3290,15 +3358,21 @@ export class HighwayEnvironment {
     const rawLeftChamfer = new THREE.BoxGeometry(chamferW + 0.4, 0.75, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
     const rawRightChamfer = new THREE.BoxGeometry(chamferW + 0.4, 0.75, TUNNEL_LENGTH, 1, 1, Z_SEGMENTS);
 
+    // Service galleries revealed by the overhead cutaway. They share the
+    // shell's clipped Z slices so they end at the same portals as the road.
+    const gallery = new THREE.PlaneGeometry(45, TUNNEL_LENGTH, 1, Z_SEGMENTS);
     const mergedTunnelGeo = this.track(
       mergeStaticGeometries([
+        bakeGeometry(gallery, -31.54, 0.44, tunnelDeckZ, -Math.PI / 2),
+        bakeGeometry(gallery, 31.54, 0.44, tunnelDeckZ, -Math.PI / 2),
         bakeGeometry(rawLeftWall, -wOut, hWall * 0.5, tunnelDeckZ),
         bakeGeometry(rawRightWall, wOut, hWall * 0.5, tunnelDeckZ),
         bakeGeometry(rawCeiling, 0, hCeil, tunnelDeckZ),
-        bakeGeometry(rawLeftChamfer, -(wOut + wCeil) * 0.5, (hWall + hCeil) * 0.5, tunnelDeckZ, 0, 0, -chamferAngle),
-        bakeGeometry(rawRightChamfer, (wOut + wCeil) * 0.5, (hWall + hCeil) * 0.5, tunnelDeckZ, 0, 0, chamferAngle),
+        bakeGeometry(rawLeftChamfer, -(wOut + wCeil) * 0.5, (hWall + hCeil) * 0.5, tunnelDeckZ, 0, 0, chamferAngle),
+        bakeGeometry(rawRightChamfer, (wOut + wCeil) * 0.5, (hWall + hCeil) * 0.5, tunnelDeckZ, 0, 0, -chamferAngle),
       ]),
     );
+    gallery.dispose();
     rawLeftWall.dispose();
     rawRightWall.dispose();
     rawCeiling.dispose();
@@ -3318,6 +3392,53 @@ export class HighwayEnvironment {
         envMapIntensity: 0.95,
       }),
     );
+    // Retain cross-section coordinates when bending and clipping the shell.
+    // The light pools must follow the walls even on an uphill curve.
+    const section = mergedTunnelGeo.attributes.position;
+    mergedTunnelGeo.setAttribute('sectionXY', section.clone());
+    // Give both walls and the underside of the roof the same longitudinal
+    // direction. The default box UVs run backwards on the opposite face.
+    for (let i = 0; i < section.count; i++) {
+      const wallV = section.getY(i) / hWall;
+      const roofV = 0.74 + section.getX(i) * 0.022;
+      mergedTunnelGeo.attributes.uv.setXY(i, -section.getZ(i) / TUNNEL_LENGTH,
+        wallV <= 1 ? wallV : roofV);
+    }
+    tunnelMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTubeLight = { value: this.tunnelStripMat.emissive };
+      shader.vertexShader = 'attribute vec3 sectionXY; varying vec2 vBore;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', `
+          #include <begin_vertex>
+          vBore = sectionXY.xy;
+        `);
+      shader.fragmentShader = 'uniform vec3 uTubeLight; varying vec2 vBore;\n' +
+        shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+          #include <emissivemap_fragment>
+          if (cameraPosition.y > 5.35 && vBore.y > 4.65) discard;
+          float xBore = abs(vBore.x);
+          float hBore = vBore.y;
+          float wall = smoothstep(7.85, 8.15, xBore);
+          float railDist = abs(hBore - 1.84);
+          float guide = 1.0 - smoothstep(0.055, 0.075, railDist);
+          float stripe = 1.0 - smoothstep(0.021, 0.043, abs(hBore - 2.08));
+          float pool = exp(-1.3 * abs(xBore - 4.65)) + 0.42 * exp(-1.7 * abs(xBore - 7.12));
+          float wallLamp = exp(-1.6 * railDist) + 0.55 * smoothstep(2.4, 5.2, hBore);
+          vec3 tile = texture2D(map, vMapUv).rgb;
+          totalEmissiveRadiance += (0.045 + tile * 0.22) * mix(vec3(0.39,0.51,0.68), uTubeLight, 0.32);
+          totalEmissiveRadiance += uTubeLight * (wall * (guide * 1.5 + stripe * 0.45) +
+            (0.11 + 0.38 * tile) * mix(pool, wallLamp, wall));
+          if (xBore > 9.05) {
+            if (cameraPosition.y < 5.35) discard;
+            float tread = step(0.12, fract(vMapUv.x * 36.0));
+            float joint = step(0.035, fract(xBore * 0.38)) * step(0.025, fract(vMapUv.x * 4.0));
+            float path = 1.0 - smoothstep(13.0, 19.0, xBore);
+            float light = step(abs(xBore - 11.6), 0.065) * step(0.17, fract(vMapUv.x * 2.0));
+            diffuseColor.rgb *= 0.12;
+            totalEmissiveRadiance = vec3(0.025, 0.039, 0.06) * joint * (0.55 + 0.45 * tread) *
+              (0.32 + path) + uTubeLight * (light * 0.68 + 0.048 * exp(-abs(xBore - 11.6)));
+          }
+        `);
+    };
     this.tunnelWallMat = tunnelMat;
 
     this.tunnelShellMesh = new THREE.Mesh(mergedTunnelGeo, tunnelMat);
@@ -3328,7 +3449,7 @@ export class HighwayEnvironment {
     // Structural concrete arch ribs + twin ceiling jet-ventilation turbine shrouds with struts & hubs!
     const rawRibWall = new THREE.BoxGeometry(0.45, 5.2, 0.65);
     const rawRibCeil = new THREE.BoxGeometry(wCeil * 2, 0.42, 0.65);
-    const rawWalkCurb = new THREE.BoxGeometry(0.68, 0.45, 24.0);
+    const rawWalkCurb = new THREE.BoxGeometry(0.68, 0.45, 19.8);
     const rawJetFan = new THREE.CylinderGeometry(0.48, 0.48, 1.95, 12, 1, true);
     rawJetFan.rotateX(Math.PI / 2);
     const rawFanHub = new THREE.CylinderGeometry(0.14, 0.16, 1.25, 8);
@@ -3340,6 +3461,21 @@ export class HighwayEnvironment {
         bakeGeometry(rawRibWall, -(wOut - 0.35), 2.6, 0),
         bakeGeometry(rawRibWall, wOut - 0.35, 2.6, 0),
         bakeGeometry(rawRibCeil, 0, 6.45, 0),
+        ...[-1, 1].flatMap(side => [
+          bar([side * 9.7, 1.24, -9.9], [side * 9.7, 1.24, 9.9], 0.54),
+          bar([side * 10.36, 1.14, -9.9], [side * 10.36, 1.14, 9.9], 0.36),
+          bar([side * 9.04, 1.64, 0], [side * 10.85, 1.64, 0], 0.35),
+          bar([side * 13, 1.37, -9.9], [side * 13, 1.37, 9.9], 0.48, 1.86),
+          bar([side * 13, 1.72, 0], [side * 18, 1.72, 0], 1.55, 2.5),
+          bar([side*8.27, 4.75, 0], [side*6.01, 6.44, 0], 0.42, 0.54),
+          bar([side*4.65, 6.36, -9.5], [side*4.65, 6.36, 9.5], 0.59, 0.24),
+          bar([side*0.52, 6.32, -9.5], [side*0.52, 6.32, 9.5], 0.19),
+          ...Array.from({ length: 5 }, (_, i) => {
+            const a = i * Math.PI * 0.4;
+            const x = side*3.2;
+            return bar([x, 5.82, 5.02], [x+0.46*Math.cos(a), 5.82+0.46*Math.sin(a), 5.02], 0.08, 0.15);
+          }),
+        ]),
         bakeGeometry(rawWalkCurb, -(wOut - 0.52), 0.22, 0),
         bakeGeometry(rawWalkCurb, wOut - 0.52, 0.22, 0),
         bakeGeometry(rawJetFan, -3.2, 5.82, 4.5),
@@ -3359,7 +3495,8 @@ export class HighwayEnvironment {
 
     const ribMat = this.track(
       new THREE.MeshStandardMaterial({
-        color: 0x222936,
+        color: 0x43536a,
+        emissive: 0x0f1721,
         roughness: 0.62,
         metalness: 0.45,
       }),
@@ -3371,20 +3508,15 @@ export class HighwayEnvironment {
     this.group.add(this.tunnelRibInstanced);
 
     // Ceiling luminaire bars + side safety reflectors (tinted procedurally per tunnel district!)
-    const rawAmberCeiling = new THREE.BoxGeometry(ROAD_WIDTH - 2.6, 0.14, 1.05);
-    const rawLeftReflector = new THREE.BoxGeometry(0.12, 0.28, 1.45);
-    const rawRightReflector = new THREE.BoxGeometry(0.12, 0.28, 1.45);
-
     const mergedLightFixture = this.track(
-      mergeStaticGeometries([
-        bakeGeometry(rawAmberCeiling, 0, 6.42, 0),
-        bakeGeometry(rawLeftReflector, -(ROAD_HALF_WIDTH + 0.72), 1.55, 0),
-        bakeGeometry(rawRightReflector, ROAD_HALF_WIDTH + 0.72, 1.55, 0),
-      ]),
+      mergeStaticGeometries([-1, 1].flatMap(side => [
+        bar([side * 4.65, 6.18, -8.7], [side * 4.65, 6.18, 8.7], 0.34, 0.11),
+        bar([side * 8, 4.75, 0.16], [side * 6.14, 6.12, 0.16], 0.16),
+        bar([side * 8, 2.46, 0.16], [side * 8, 4.75, 0.16], 0.13),
+        bar([side * 8, 1.33, -0.5], [side * 8, 1.33, 0.5], 0.09, 0.22),
+        bar([side * 1.08, 6.16, 0], [side * 2.22, 6.16, 0], 0.1, 0.2),
+      ])),
     );
-    rawAmberCeiling.dispose();
-    rawLeftReflector.dispose();
-    rawRightReflector.dispose();
 
     const stripMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -3479,6 +3611,19 @@ export class HighwayEnvironment {
       }),
     );
 
+    // Hide the entire overlying hillside and headwall in the cutaway.
+    // Slicing their irregular profiles would leave disconnected rock faces.
+    for (const material of [portalRockMat, portalConcreteMat]) {
+      material.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', `
+          #include <project_vertex>
+          if (cameraPosition.y > 5.35) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        `);
+      };
+    }
+    for (const material of [ribMat, stripMat, portalChevronMat, this.tunnelPortalLedMat]) {
+      material.onBeforeCompile = tunnelCutaway;
+    }
     for (const portalGroup of [this.tunnelEntryPortal, this.tunnelExitPortal]) {
       portalGroup.add(
         new THREE.Mesh(portalRockGeo, portalRockMat),
@@ -3732,6 +3877,7 @@ export class HighwayEnvironment {
         const t = this.treeMeta[i];
         const worldDist = this.currentDistanceMeters - t.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 5)) continue;
         if (
           slice.biome === 'tunnel' ||
           slice.style.treeDensity <= 0 ||
@@ -3745,8 +3891,8 @@ export class HighwayEnvironment {
         const c = Math.cos(t.rotY);
         const s = Math.sin(t.rotY);
         const x = t.x + latOffset;
-        writeYRotScaleMat(this.treeTrunksInstanced, treeCount, x, -5.2 + ey, t.z, c, s, t.scale, t.scale, t.scale);
-        writeYRotScaleMat(this.treeFoliageInstanced, treeCount, x, -5.2 + ey, t.z, c, s, t.scale, t.scale, t.scale);
+        writeYRotScaleMat(this.treeTrunksInstanced, treeCount, x, -5.45 + ey, t.z, c, s, t.scale, t.scale, t.scale);
+        writeYRotScaleMat(this.treeFoliageInstanced, treeCount, x, -5.45 + ey, t.z, c, s, t.scale, t.scale, t.scale);
         treeCount++;
       }
     }
@@ -3766,6 +3912,7 @@ export class HighwayEnvironment {
         const mb = this.midriseMeta[i];
         const worldDist = this.currentDistanceMeters - mb.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 17)) continue;
         const st = slice.style;
         if (
           slice.biome === 'tunnel' ||
@@ -3815,9 +3962,11 @@ export class HighwayEnvironment {
         const m = this.skylineMeta[i];
         const worldDist = this.currentDistanceMeters - m.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, m.depth * 0.5 + 2)) continue;
         const st = slice.style;
         if (
           slice.biome === 'tunnel' ||
+          (st.groundMode === 'ocean' && m.side !== coastSide(st)) ||
           st.skyscraperDensity <= 0 ||
           m.slotNorm > st.skyscraperDensity ||
           isWithinTunnelPortalClearance(win.tunnel, worldDist, 26)
@@ -3839,7 +3988,7 @@ export class HighwayEnvironment {
         const bldgX = m.x + m.side * st.skylineLateralPush + latOffset;
         const scaledHeight = m.height * st.skylineHeightScale;
         const baseY =
-          st.skylineElevationY + this.elevY(m.z) + computeHorizonEmergenceSink(m.z, 38);
+          (st.groundMode === 'ocean' ? QUAY_Y - 0.5 : st.skylineElevationY) + this.elevY(m.z) + computeHorizonEmergenceSink(m.z, 38);
 
         // Enforce glassTowerRatio strictly (e.g. 0 glass towers in industrial refinery ports)
         let useGlass = false;
@@ -3945,10 +4094,12 @@ export class HighwayEnvironment {
         if (!m.isLandmark && m.height < 82) continue;
         const worldDist = this.currentDistanceMeters - m.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, m.depth * 0.5 + 2)) continue;
         const st = slice.style;
         if (
           slice.biome === 'tunnel' ||
           slice.biome === 'industrial' ||
+          (st.groundMode === 'ocean' && m.side !== coastSide(st)) ||
           st.skyscraperDensity <= 0 ||
           m.slotNorm > st.skyscraperDensity ||
           isWithinTunnelPortalClearance(win.tunnel, worldDist, 26)
@@ -3967,7 +4118,7 @@ export class HighwayEnvironment {
           const bldgX = m.x + m.side * st.skylineLateralPush + latOffset;
           const scaledHeight = m.height * st.skylineHeightScale;
           const crownBaseY =
-            st.skylineElevationY + this.elevY(m.z) + computeHorizonEmergenceSink(m.z, 38);
+            (st.groundMode === 'ocean' ? QUAY_Y - 0.5 : st.skylineElevationY) + this.elevY(m.z) + computeHorizonEmergenceSink(m.z, 38);
           writeNoRotScaleMat(
             this.towerCrownsInstanced,
             crownCount++,
@@ -3994,6 +4145,7 @@ export class HighwayEnvironment {
         const c = this.craneMeta[i];
         const worldDist = this.currentDistanceMeters - c.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 26)) continue;
         const st = slice.style;
         if (
           slice.biome === 'tunnel' ||
@@ -4004,12 +4156,14 @@ export class HighwayEnvironment {
           continue;
         }
         const isBridgeCoast = st.groundMode === 'ocean';
-        if (isBridgeCoast && Math.abs(st.sideAsymmetry) > 0.05) {
+        if (isBridgeCoast) {
+          const wheelIndex = Math.max(0, Math.round((worldDist - slice.startMeters - 133) / 620));
+          if (Math.abs(worldDist - slice.startMeters - 133 - wheelIndex * 620) < 48) continue;
           const preferredCoastSide: -1 | 1 = st.sideAsymmetry >= 0 ? 1 : -1;
           if (c.side !== preferredCoastSide) continue;
         }
         const latOffset = getHighwayLateralOffset(worldDist);
-        const craneY = -5.4 + this.elevY(c.z) + computeHorizonEmergenceSink(c.z, 26);
+        const craneY = (isBridgeCoast ? QUAY_Y - 0.15 : -5.4) + this.elevY(c.z) + computeHorizonEmergenceSink(c.z, 26);
         const lateralPush = isBridgeCoast ? c.side * (st.skylineLateralPush * 0.72) : 0;
         const rotY = (c.side === -1 ? Math.PI : 0) + c.yawOffset;
         writeYRotScaleMat(
@@ -4040,6 +4194,7 @@ export class HighwayEnvironment {
         const s = this.siloMeta[i];
         const worldDist = this.currentDistanceMeters - s.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 20)) continue;
         const st = slice.style;
         if (
           slice.biome === 'tunnel' ||
@@ -4087,17 +4242,20 @@ export class HighwayEnvironment {
         const sh = this.shipMeta[i];
         const worldDist = this.currentDistanceMeters - sh.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 36 * sh.scale)) continue;
         if (slice.biome !== 'bridge' || slice.style.groundMode !== 'ocean') continue;
         const latOffset = getHighwayLateralOffset(worldDist);
         const bobY =
-          -5.4 +
+          -5.4 - 0.65 * sh.scale +
           this.elevY(sh.z) +
           computeHorizonEmergenceSink(sh.z, 18) +
           Math.sin(elapsedTime * 1.15 + sh.phase) * 0.24;
         const swayX = Math.sin(elapsedTime * 0.12 * sh.driftSpeed + sh.phase) * 9.0;
         const cosY = Math.cos(sh.rotY);
         const sinY = Math.sin(sh.rotY);
-        const x = sh.x + swayX + latOffset;
+        // Reserve the entire open-water channel for ships, clear of the quay,
+        // wheel, navigation piers and the inner buoy line.
+        const x = latOffset - coastSide(slice.style) * (Math.max(96, Math.abs(sh.x)) + swayX);
         writeYRotScaleMat(this.shipHullInstanced, shipCount, x, bobY, sh.z, cosY, sinY, sh.scale, sh.scale, sh.scale);
         writeYRotScaleMat(this.shipLightInstanced, shipCount, x, bobY, sh.z, cosY, sinY, sh.scale, sh.scale, sh.scale);
         shipCount++;
@@ -4107,6 +4265,7 @@ export class HighwayEnvironment {
         const by = this.buoyMeta[i];
         const worldDist = this.currentDistanceMeters - by.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 3)) continue;
         if (slice.biome !== 'bridge' || slice.style.groundMode !== 'ocean') continue;
         const latOffset = getHighwayLateralOffset(worldDist);
         const bobY = -5.45 + this.elevY(by.z) + Math.sin(elapsedTime * 2.1 + by.phase) * 0.22;
@@ -4151,6 +4310,7 @@ export class HighwayEnvironment {
         const ct = this.containerMeta[i];
         const worldDist = this.currentDistanceMeters - ct.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 16)) continue;
         if (
           slice.biome !== 'industrial' ||
           isWithinTunnelPortalClearance(win.tunnel, worldDist, 20)
@@ -4177,6 +4337,7 @@ export class HighwayEnvironment {
         const fl = this.floodMeta[i];
         const worldDist = this.currentDistanceMeters - fl.z;
         const slice = getSliceAtWorldDistance(win, worldDist);
+        if (!fitsZone(slice, worldDist, 6)) continue;
         if (
           slice.biome !== 'industrial' ||
           isWithinTunnelPortalClearance(win.tunnel, worldDist, 20)
@@ -4263,27 +4424,30 @@ export class HighwayEnvironment {
 
   private updateGuardPostInstances(): void {
     const xPos = ROAD_HALF_WIDTH + 0.16;
-    const delinX = ROAD_HALF_WIDTH + 0.04;
+    const delinX = ROAD_HALF_WIDTH + 0.025;
     let idx = 0;
     for (let r = 0; r < GUARDPOST_ROWS; r++) {
       const z = 36 - r * GUARDPOST_SPACING + this.postScroll;
       const curve = sampleHighwayCurvature(this.currentDistanceMeters - z, _curveScratch);
       const ey = this.elevY(z);
-      const rotY = -curve.curvature * 0.015;
+      const rotY = -Math.atan(curve.curvature / 15);
       const c = Math.cos(rotY);
       const s = Math.sin(rotY);
       const lat = curve.lateralOffset;
 
-      // Left post + amber delineator reflector
+      const lamps = this.roadUniforms;
+      const far = z < lamps.uBoundaryZ.value;
+      this.delineatorsInstanced.setColorAt(idx, (far ? lamps.uFarLeft : lamps.uNearLeft).value);
+      this.delineatorsInstanced.setColorAt(idx + 1, (far ? lamps.uFarRight : lamps.uNearRight).value);
       writeYRotScaleMat(this.guardPostsInstanced, idx, -xPos + lat, 0.42 + ey, z, c, s);
-      writeYRotScaleMat(this.delineatorsInstanced, idx++, -delinX + lat, 0.88 + ey, z, c, s);
+      writeYRotScaleMat(this.delineatorsInstanced, idx++, -delinX + lat, 0.77 + ey, z, c, s);
 
-      // Right post + red delineator reflector
       writeYRotScaleMat(this.guardPostsInstanced, idx, xPos + lat, 0.42 + ey, z, c, s);
-      writeYRotScaleMat(this.delineatorsInstanced, idx++, delinX + lat, 0.88 + ey, z, c, s);
+      writeYRotScaleMat(this.delineatorsInstanced, idx++, delinX + lat, 0.77 + ey, z, c, s);
     }
     this.guardPostsInstanced.instanceMatrix.needsUpdate = true;
     this.delineatorsInstanced.instanceMatrix.needsUpdate = true;
+    this.delineatorsInstanced.instanceColor!.needsUpdate = true;
   }
 
   private updateStudInstances(): void {
@@ -4317,9 +4481,9 @@ export class HighwayEnvironment {
       1.0 - val * 0.14,
     );
     this.horizonMat.color.setRGB(
-      0.028 + val * 0.11,
-      0.048 + val * 0.032,
-      0.098 - val * 0.01,
+      0.009 + val * 0.082,
+      0.015 + val * 0.031,
+      0.042 + val * 0.029,
     );
     this.treeFoliageMat.color.setRGB(
       0.78 + val * 0.24,
@@ -4427,36 +4591,44 @@ export class HighwayEnvironment {
     this.activeStyle = playerStyle;
     this.inTunnel = win.player.biome === 'tunnel';
     this.roadUniforms.uInTunnel.value = win.tunnel.presenceAtPlayer;
+    this.districts.update(
+      win, this.activeMap?.seed ?? 0, this.currentBaseElev, this.currentBaseSlope, elapsedTime, this.sunsetVal,
+    );
+    const lamps = this.roadUniforms;
+    lamps.uBoundaryZ.value = win.hasSplit ? win.boundaryZ : -1000;
+    setGuideColors(win.near, lamps.uNearLeft.value, lamps.uNearRight.value);
+    setGuideColors(win.far, lamps.uFarLeft.value, lamps.uFarRight.value);
     this.syncGantrySignForDistance(this.currentDistanceMeters);
 
     // 1. Scroll wet puddle asphalt, concrete & steel textures seamlessly
-    this.roadScroll = (this.roadScroll + dz / (ROAD_LENGTH / 18)) % 1;
-    this.textures.road.map.offset.y = -this.roadScroll;
-    this.textures.road.twoWayMap.offset.y = -this.roadScroll;
-    this.textures.road.roughnessMap.offset.y = -this.roadScroll;
-    this.textures.road.normalMap.offset.y = -this.roadScroll;
+    const roadScroll = (distanceMeters / (ROAD_LENGTH / 18)) % 1;
+    this.textures.road.map.offset.y = roadScroll;
+    this.textures.road.twoWayMap.offset.y = roadScroll;
+    this.textures.road.roughnessMap.offset.y = roadScroll;
+    this.textures.road.normalMap.offset.y = roadScroll;
     this.roadUniforms.uRainTime.value = elapsedTime;
-    this.roadUniforms.uRoadScroll.value = this.roadScroll;
 
-    this.concreteScroll = (this.concreteScroll + dz / 12.2) % 1;
-    this.textures.concreteMap.offset.x = this.concreteScroll;
-    this.textures.concreteRoughness.offset.x = this.concreteScroll;
-    this.textures.concreteNormal.offset.x = this.concreteScroll;
-    this.textures.tunnelTileMap.offset.x = this.concreteScroll;
-    this.textures.tunnelTileRoughness.offset.x = this.concreteScroll;
+    const concreteScroll = (-distanceMeters * this.textures.concreteMap.repeat.x / ROAD_LENGTH) % 1;
+    this.textures.concreteMap.offset.x = concreteScroll;
+    this.textures.concreteRoughness.offset.x = concreteScroll;
+    this.textures.concreteNormal.offset.x = concreteScroll;
+    const tileScroll = (distanceMeters * this.textures.tunnelTileMap.repeat.x / ROAD_LENGTH) % 1;
+    this.textures.tunnelTileMap.offset.x = tileScroll;
+    this.textures.tunnelTileRoughness.offset.x = tileScroll;
 
-    this.steelScroll = (this.steelScroll + dz / 9.2) % 1;
-    this.textures.steelMap.offset.x = this.steelScroll;
-    this.textures.steelRoughness.offset.x = this.steelScroll;
-    this.textures.steelNormal.offset.x = this.steelScroll;
+    const steelScroll = (-distanceMeters * this.textures.steelMap.repeat.x / ROAD_LENGTH) % 1;
+    this.textures.steelMap.offset.x = steelScroll;
+    this.textures.steelRoughness.offset.x = steelScroll;
+    this.textures.steelNormal.offset.x = steelScroll;
 
     // Scroll lower urban street-grid / industrial port / abyss megacity ground cleanly in sync with viaduct motion
-    this.cityGroundScroll = (this.cityGroundScroll + dz / (ROAD_LENGTH / 18)) % 1;
-    this.textures.cityGroundMap.offset.y = -this.cityGroundScroll;
-    this.textures.cityGroundRoughness.offset.y = -this.cityGroundScroll;
-    this.textures.industrialGroundMap.offset.y = -this.cityGroundScroll;
-    this.textures.industrialGroundRoughness.offset.y = -this.cityGroundScroll;
-    this.textures.abyssCityMap.offset.y = -this.cityGroundScroll;
+    const cityGroundScroll = (distanceMeters * this.textures.cityGroundMap.repeat.y / ROAD_LENGTH) % 1;
+    const portScroll = (distanceMeters * this.textures.industrialGroundMap.repeat.y / ROAD_LENGTH) % 1;
+    this.textures.cityGroundMap.offset.y = cityGroundScroll;
+    this.textures.cityGroundRoughness.offset.y = cityGroundScroll;
+    this.textures.industrialGroundMap.offset.y = portScroll;
+    this.textures.industrialGroundRoughness.offset.y = portScroll;
+    this.textures.abyssCityMap.offset.y = portScroll;
     this.groundNearUniforms.uTime.value = elapsedTime;
     this.groundNearUniforms.uScrollZ.value = this.currentDistanceMeters;
     this.groundFarUniforms.uTime.value = elapsedTime;
@@ -4500,10 +4672,10 @@ export class HighwayEnvironment {
     }
 
     // 2. Scroll cat's-eye studs, guardrail posts, barrier delineators & viaduct piers
-    this.studScroll = (this.studScroll + dz) % STUD_SPACING;
+    this.studScroll = distanceMeters % STUD_SPACING;
     this.updateStudInstances();
 
-    this.postScroll = (this.postScroll + dz) % GUARDPOST_SPACING;
+    this.postScroll = distanceMeters % GUARDPOST_SPACING;
     this.updateGuardPostInstances();
 
     this.pierScroll = (this.pierScroll + dz) % PIER_SPACING;
@@ -4621,7 +4793,7 @@ export class HighwayEnvironment {
     if (tun.visible && tun.style) {
       if (this.lastTunnelStyle !== tun.style) {
         this.lastTunnelStyle = tun.style;
-        this.tunnelWallMat.color.setHex(tun.style.tunnelWallHex);
+        this.tunnelWallMat.color.setHex(tun.style.tunnelWallHex).lerp(_tempColor.setHex(0x9caec6), 0.46);
         this.tunnelStripMat.color.setHex(tun.style.tunnelLightHex);
         this.tunnelStripMat.emissive.setHex(tun.style.tunnelLightHex);
         this.tunnelPortalLedMat.color.setHex(tun.style.tunnelLightHex);
@@ -4649,7 +4821,7 @@ export class HighwayEnvironment {
         const worldDist = this.currentDistanceMeters - z;
         const curve = sampleHighwayCurvature(worldDist, _curveScratch);
         const ey = this.elevY(z);
-        const rotY = -curve.curvature * 0.015;
+        const rotY = -Math.atan(curve.curvature / 15);
         const c = Math.cos(rotY);
         const s = Math.sin(rotY);
         writeYRotScaleMat(this.tunnelLightInstanced, i, curve.lateralOffset, ey, z, c, s);

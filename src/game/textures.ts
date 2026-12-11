@@ -1,3 +1,4 @@
+import { laneTracks, outerDividers, roadU, shoulderX, ROAD_DECK_WIDTH } from './roadLayout';
 import * as THREE from 'three';
 
 export interface RoadTextureSet {
@@ -177,8 +178,8 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
 
       // 4 highway lanes (centers at 0.125, 0.375, 0.625, 0.875)
       let tireTrack = 0;
-      for (let lane = 0; lane < 4; lane++) {
-        const cx = (lane + 0.5) / 4;
+      for (let lane = 0; lane < laneTracks.length; lane++) {
+        const cx = laneTracks[lane];
         const dL = Math.abs(u - (cx - 0.048));
         const dR = Math.abs(u - (cx + 0.048));
         tireTrack = Math.max(
@@ -190,7 +191,7 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
 
       // Standing water collects naturally along tire ruts and shoulder drainage gutters
       const gutterBias =
-        Math.exp(-Math.pow(u - 0.055, 2) / 0.0022) + Math.exp(-Math.pow(u - 0.945, 2) / 0.0022);
+        Math.exp(-Math.pow(u - 0.08, 2) / 0.0022) + Math.exp(-Math.pow(u - 0.92, 2) / 0.0022);
       const waterLevel = puddleNoise + tireTrack * 0.17 + gutterBias * 0.16;
 
       // Crisp puddle meniscus transition: distinct mirror pools vs damp gritty asphalt
@@ -259,23 +260,30 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   rCtx.putImageData(rImg, 0, 0);
 
   // Crisp weathered thermoplastic highway lane markings
-  const shoulderW = Math.round(size * 0.0115);
-  aCtx.fillStyle = 'rgba(235, 168, 42, 0.92)';
-  aCtx.fillRect(Math.round(size * 0.018), 0, shoulderW, size);
-  aCtx.fillStyle = 'rgba(236, 240, 248, 0.92)';
-  aCtx.fillRect(Math.round(size * 0.970), 0, shoulderW, size);
+  const shoulderW = Math.round(size * 0.15 / ROAD_DECK_WIDTH);
+  for (const side of [-1, 1]) {
+    const stripe = Math.round(size * roadU(side * shoulderX) - shoulderW / 2);
+    aCtx.fillStyle = side < 0 ? '#ffc155' : '#e0edff';
+    aCtx.fillRect(stripe, 0, shoulderW, size);
+    rCtx.fillStyle = '#606060';
+    rCtx.fillRect(stripe, 0, shoulderW, size);
+    const edge = Math.round(size * roadU(side * (shoulderX + 0.19)) - 4);
+    for (let y = 0; y < size; y += 16) {
+      aCtx.fillStyle = '#101726';
+      aCtx.fillRect(edge, y, 8, 6);
+      aCtx.fillStyle = '#647284';
+      aCtx.fillRect(edge, y, 8, 1);
+      rCtx.fillRect(edge, y, 8, 6);
+    }
+  }
 
-  rCtx.fillStyle = 'rgb(96, 96, 96)';
-  rCtx.fillRect(Math.round(size * 0.018), 0, shoulderW, size);
-  rCtx.fillRect(Math.round(size * 0.970), 0, shoulderW, size);
-
-  // Dashed outer lane dividers at 0.25 and 0.75 (shared by one-way and two-way highways)
+  // Shared outer dividers for both traffic modes.
   const dashCount = 4;
   const dashStep = size / dashCount;
   const dashLen = dashStep * 0.44;
   const lineW = Math.round(size * 0.0108);
 
-  for (const du of [0.25, 0.75]) {
+  for (const du of outerDividers) {
     const px = Math.round(du * size - lineW / 2);
     for (let d = 0; d < dashCount; d++) {
       const py = Math.round(d * dashStep + dashStep * 0.14);

@@ -1070,3 +1070,52 @@ test('rebalanced car economy enforces steep multi-run progression tiers', () => 
   const totalGaragePrice = prices.reduce((sum, p) => sum + p, 0);
   assert.ok(totalGaragePrice >= 20000);
 });
+
+function rivalTrafficScenario() {
+  const sim = new RaceSimulation({ bestScore: 0, topSpeed: 0, longestChain: 0 }, 118);
+  sim.setTrafficMode('one_way');
+  sim.startRun();
+  sim.traffic = [];
+  sim.player.x = LANE_CENTERS[0];
+  const rival = sim.triggerRivalEncounter();
+  rival.phase = 'racing';
+  rival.lane = rival.targetLane = 1;
+  rival.x = LANE_CENTERS[1];
+  rival.z = 0;
+  rival.speedMs = 70;
+  rival.laneSwitchCooldown = 0;
+  const truck = sim.createTrafficVehicle('sedan', 1, -48);
+  truck.speedMs = 24;
+  sim.traffic.push(truck);
+  return { sim, rival };
+}
+
+test('rival passes one lane at a time without cutting across the player', () => {
+  const { sim, rival } = rivalTrafficScenario();
+  sim.step(0.05, IDLE_INPUT);
+  assert.equal(rival.targetLane, 2);
+  assert.ok(rival.x > LANE_CENTERS[1] && rival.x - LANE_CENTERS[1] <= 0.4);
+  for (let i = 0; i < 16; i++) sim.step(0.05, IDLE_INPUT);
+  assert.equal(rival.lane, 2);
+});
+
+test('rival brakes when a faster car is closing from behind in the passing lane', () => {
+  const { sim, rival } = rivalTrafficScenario();
+  const fast = sim.createTrafficVehicle('sedan', 2, 17);
+  fast.speedMs = 95;
+  sim.traffic.push(fast);
+  sim.step(0.05, IDLE_INPUT);
+  assert.equal(rival.targetLane, 1);
+  assert.ok(rival.speedMs < 67);
+});
+
+test('rival abandons a merge when traffic moves into the gap', () => {
+  const { sim, rival } = rivalTrafficScenario();
+  sim.step(0.05, IDLE_INPUT);
+  const merging = sim.createTrafficVehicle('sedan', 3, rival.z);
+  merging.targetLane = 2;
+  merging.speedMs = rival.speedMs;
+  sim.traffic.push(merging);
+  sim.step(0.05, IDLE_INPUT);
+  assert.equal(rival.targetLane, 1);
+});
