@@ -282,26 +282,25 @@ export class RivalStoryDirector {
           }),
         });
 
-        if (!res.ok) {
-          this.buffered = fallback;
-          return fallback;
-        }
+        if (!res.ok) return fallback;
 
         const payload = (await res.json()) as { rival?: unknown; source?: string };
-        const profile = normalizeRivalProfile(
+        return normalizeRivalProfile(
           payload?.rival,
           fallback,
           payload?.source === 'gemini' ? 'gemini' : 'fallback',
         );
-        this.buffered = profile;
-        return profile;
       } catch {
-        this.buffered = fallback;
         return fallback;
-      } finally {
+      }
+    })().then(profile => {
+      // Resetting or consuming a fallback invalidates any pending response.
+      if (this.inFlight === request) {
+        this.buffered = profile;
         this.inFlight = null;
       }
-    })();
+      return profile;
+    });
 
     this.inFlight = request;
     return request;
@@ -314,13 +313,18 @@ export class RivalStoryDirector {
   public consumeNext(context: RivalStoryContext): RivalProfile {
     const profile =
       this.buffered ?? pickFallbackRival(context.encounterIndex, this.usedDrivers);
+    this.markEncountered(profile);
+    return profile;
+  }
+
+  public markEncountered(profile: RivalProfile): void {
     this.buffered = null;
+    this.inFlight = null;
     this.usedDrivers.add(profile.driverName);
     if (this.usedDrivers.size >= CURATED_FALLBACK_RIVALS.length) {
       // Keep only the 3 most recent drivers to allow fresh cycles in ultra-long runs
       const recent = Array.from(this.usedDrivers).slice(-3);
       this.usedDrivers = new Set(recent);
     }
-    return profile;
   }
 }

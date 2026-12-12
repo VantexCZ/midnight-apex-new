@@ -180,6 +180,7 @@ export interface RunStats {
   distanceKm: number;
   maxMultiplier: number;
   coinsCollected: number;
+  coinsPending?: boolean;
   slingshotCount: number;
   rivalsDefeated: number;
   speedTrapsCleared: number;
@@ -292,6 +293,8 @@ export interface TrafficEntity {
   targetLane: number;
   x: number;
   z: number; // relative to world z; negative is ahead of player
+  previousX?: number;
+  previousZ?: number;
   speedMs: number;
   direction?: 1 | -1; // 1 = same direction as player, -1 = oncoming (two-way lanes 0 & 1)
   halfWidth: number;
@@ -302,6 +305,7 @@ export interface TrafficEntity {
   laneChangeTimer: number;
   blinkerDir: -1 | 0 | 1; // -1 left, 1 right
   blinkerTime: number;
+  returningToLane?: boolean;
   crashed: boolean;
   crashVx: number;
   crashVz: number;

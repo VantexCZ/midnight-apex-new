@@ -1,4 +1,5 @@
 import {
+  cancelLaneChange,
   computeRecommendedEscapeLane,
   enforceTrafficCorridorSafety,
   wouldPreservePassableCorridor,
@@ -24,6 +25,7 @@ import {
   pickFallbackRival,
 } from './rivalDirector';
 import {
+  ALL_CAR_IDS,
   computeEffectiveCarSpec,
   loadGarageTuning,
 } from './tuning';
@@ -236,20 +238,21 @@ export function loadTotalCoins(storage?: Pick<Storage, 'getItem'> | null): numbe
     if (!store) return 0;
     const raw = store.getItem(STORAGE_KEY_COINS);
     if (!raw) return 0;
-    const n = parseInt(raw, 10);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0;
   } catch {
     return 0;
   }
 }
 
-export function saveTotalCoins(coins: number, storage?: Pick<Storage, 'setItem'> | null): void {
+export function saveTotalCoins(coins: number, storage?: Pick<Storage, 'setItem'> | null): boolean {
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
-    if (!store) return;
+    if (!store) return false;
     store.setItem(STORAGE_KEY_COINS, String(Math.max(0, Math.round(coins))));
+    return true;
   } catch {
-    // Ignore storage quota
+    return false;
   }
 }
 
@@ -270,23 +273,23 @@ export function loadUnlockedCars(storage?: Pick<Storage, 'getItem'> | null): Car
     if (!store) return fallback;
     const raw = store.getItem(STORAGE_KEY_CARS);
     if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as string[];
-    if (!Array.isArray(parsed) || !parsed.includes('apex_gtr')) {
-      return fallback;
-    }
-    return parsed as CarId[];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return fallback;
+    const valid = parsed.filter((id): id is CarId => ALL_CAR_IDS.includes(id));
+    return [...new Set([...fallback, ...valid])];
   } catch {
     return fallback;
   }
 }
 
-export function saveUnlockedCars(cars: CarId[], storage?: Pick<Storage, 'setItem'> | null): void {
+export function saveUnlockedCars(cars: CarId[], storage?: Pick<Storage, 'setItem'> | null): boolean {
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
-    if (!store) return;
+    if (!store) return false;
     store.setItem(STORAGE_KEY_CARS, JSON.stringify(cars));
+    return true;
   } catch {
-    // Ignore storage quota
+    return false;
   }
 }
 
@@ -295,17 +298,7 @@ export function loadSelectedCar(storage?: Pick<Storage, 'getItem'> | null): CarI
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
     if (!store) return 'apex_gtr';
     const raw = store.getItem(STORAGE_KEY_SELECTED_CAR);
-    if (
-      raw &&
-      (raw === 'apex_gtr' ||
-        raw === 'phantom_hyperion' ||
-        raw === 'titan_vulcan' ||
-        raw === 'spectre_v12' ||
-        raw === 'valkyrie_xr')
-    ) {
-      return raw as CarId;
-    }
-    return 'apex_gtr';
+    return loadUnlockedCars(store).find(id => id === raw) ?? 'apex_gtr';
   } catch {
     return 'apex_gtr';
   }
@@ -337,9 +330,11 @@ export function buyCar(
     return { success: false, coinsRemaining: total };
   }
   const remaining = total - spec.price;
-  saveTotalCoins(remaining, storage);
-  unlocked.push(carId);
-  saveUnlockedCars(unlocked, storage);
+  if (!saveTotalCoins(remaining, storage)) return { success: false, coinsRemaining: total };
+  if (!saveUnlockedCars([...unlocked, carId], storage)) {
+    saveTotalCoins(total, storage);
+    return { success: false, coinsRemaining: loadTotalCoins(storage) };
+  }
   saveSelectedCar(carId, storage);
   return { success: true, coinsRemaining: remaining };
 }
@@ -524,10 +519,21 @@ export function loadLeaderboard(storage?: Pick<Storage, 'getItem'> | null): Lead
     if (!raw) return [];
     const parsed = JSON.parse(raw) as LeaderboardEntry[];
     if (!Array.isArray(parsed)) return [];
+    const nonnegative = (n: number) => Number.isFinite(n) && n >= 0 ? n : 0;
     return parsed
-      .filter((e) => typeof e === 'object' && e !== null && typeof e.score === 'number')
+      .filter(e => e && Number.isFinite(e.score) && e.score >= 0)
       .sort((a, b) => b.score - a.score)
-      .slice(0, MAX_LEADERBOARD_ENTRIES);
+      .slice(0, MAX_LEADERBOARD_ENTRIES)
+      .map(e => ({
+        score: e.score,
+        topSpeed: nonnegative(e.topSpeed),
+        longestChain: nonnegative(e.longestChain),
+        distanceKm: nonnegative(e.distanceKm),
+        nearMissCount: nonnegative(e.nearMissCount),
+        maxMultiplier: Math.max(1, nonnegative(e.maxMultiplier)),
+        ...(e.rivalsDefeated && nonnegative(e.rivalsDefeated) ? { rivalsDefeated: e.rivalsDefeated } : {}),
+        date: typeof e.date === 'string' ? e.date : '',
+      }));
   } catch {
     return [];
   }
@@ -573,13 +579,35 @@ export function damp(current: number, target: number, lambda: number, dt: number
   return current + (target - current) * (1 - Math.exp(-lambda * dt));
 }
 
+// Minimum lateral separation during the part of this frame spent inside
+// the longitudinal hitbox. Both axes must overlap at the same instant.
+function sweptSeparation(
+  x0: number, x1: number, z0: number, z1: number, halfLength: number,
+): number {
+  if (Math.min(z0, z1) > halfLength || Math.max(z0, z1) < -halfLength) return Infinity;
+  const dz = z1 - z0;
+  let start = 0;
+  let end = 1;
+  if (dz !== 0) {
+    const a = (-halfLength - z0) / dz;
+    const b = (halfLength - z0) / dz;
+    start = Math.max(0, Math.min(a, b));
+    end = Math.min(1, Math.max(a, b));
+  }
+  const first = x0 + (x1 - x0) * start;
+  const last = x0 + (x1 - x0) * end;
+  return first * last <= 0 ? 0 : Math.min(Math.abs(first), Math.abs(last));
+}
+
 export class RaceSimulation {
   public state: GameState = 'title';
   public player: PlayerState;
   public traffic: TrafficEntity[] = [];
   public coins: CoinEntity[] = [];
   public coinsCollectedInRun = 0;
-  private coinsBankedInRun = 0;
+  private coinsQueuedInRun = 0;
+  // Keep failed deposits in memory across restarts until storage accepts them.
+  private pendingDeposit = 0;
   public selectedCar: CarId = loadSelectedCar();
   public shieldActive = false;
   private coinSpawnTimer = 0;
@@ -687,34 +715,25 @@ export class RaceSimulation {
           }
         } else if (car.lane < 2) {
           // Switching into two_way: abort cross-centerline lane changes and convert distant left-lane traffic cleanly
-          if (car.targetLane >= 2) {
-            car.targetLane = car.lane;
-            car.blinkerDir = 0;
-            car.blinkerTime = 0;
-          }
           if (car.z > -58) {
             this.traffic.splice(i, 1);
           } else {
             car.direction = -1;
-            car.targetLane = car.lane;
-            car.blinkerDir = 0;
-            car.blinkerTime = 0;
+            cancelLaneChange(car);
             car.speedMs = Math.max(22, Math.min(34, car.speedMs));
           }
         } else if (car.targetLane < 2) {
           // Right-lane car was blinking into lanes 0-1; keep it on the same-direction side
-          car.targetLane = car.lane;
-          car.blinkerDir = 0;
-          car.blinkerTime = 0;
+          cancelLaneChange(car);
         }
       }
 
-      this.inOncomingLane = mode === 'two_way' && this.player.x < -0.15;
+      this.inOncomingLane = mode === 'two_way' && this.player.x < -0.25;
 
       // Replace an impossible oncoming_distance contract immediately if the player switches to one_way mid-run
       if (mode === 'one_way' && this.activeMission?.type === 'oncoming_distance') {
         this.activeMission = generateMission(
-          this.missionIndex++,
+          this.missionIndex,
           mode,
           this.getEffectiveCarSpec().topSpeedKmh,
           () => this.missionRand(),
@@ -798,18 +817,18 @@ export class RaceSimulation {
   public bankPendingRunCoins(
     storage?: (Pick<Storage, 'getItem'> & Pick<Storage, 'setItem'>) | null,
   ): number {
-    const unbanked = Math.max(0, this.coinsCollectedInRun - this.coinsBankedInRun);
-    if (unbanked <= 0) return 0;
-    addTotalCoins(unbanked, storage);
-    this.coinsBankedInRun = this.coinsCollectedInRun;
-    return unbanked;
+    this.pendingDeposit += Math.max(0, this.coinsCollectedInRun - this.coinsQueuedInRun);
+    this.coinsQueuedInRun = this.coinsCollectedInRun;
+    if (this.pendingDeposit === 0) return 0;
+    const deposit = this.pendingDeposit;
+    if (!saveTotalCoins(loadTotalCoins(storage) + deposit, storage)) return 0;
+    this.pendingDeposit = 0;
+    return deposit;
   }
 
   public startRun(carId?: CarId): void {
     // Bank any earned coins if restarting mid-run so players never lose collected coins or rival bounties
-    if (this.state === 'playing' || this.state === 'paused' || this.state === 'rival_intro') {
-      this.bankPendingRunCoins();
-    }
+    this.bankPendingRunCoins();
 
     this.state = 'playing';
     this.player = this.createInitialPlayer();
@@ -836,7 +855,7 @@ export class RaceSimulation {
     this.spawnCooldown = 0.65;
     this.coins = [];
     this.coinsCollectedInRun = 0;
-    this.coinsBankedInRun = 0;
+    this.coinsQueuedInRun = 0;
     this.selectedCar = carId ?? loadSelectedCar();
     this.shieldActive = this.selectedCar === 'titan_vulcan';
     this.shieldRechargeAtMeters = null;
@@ -1052,7 +1071,7 @@ export class RaceSimulation {
     this.overdriveIntensity = 0;
     this.coins = [];
     this.coinsCollectedInRun = 0;
-    this.coinsBankedInRun = 0;
+    this.coinsQueuedInRun = 0;
     this.checkpointCount = 0;
     this.nextCheckpointMeters = 1000;
     this.slingshotCount = 0;
@@ -1320,11 +1339,10 @@ export class RaceSimulation {
     const nitroScale = carSpec.nitroPower / 8;
     const isSpectre = this.selectedCar === 'spectre_v12';
     const isValkyrie = this.selectedCar === 'valkyrie_xr';
-    const oncomingRiskActive =
+    const wasAtRisk =
       this.trafficMode === 'two_way' &&
       this.player.x < -0.25 &&
       this.player.speedKmh >= 135;
-    this.inOncomingLane = oncomingRiskActive;
 
     // 1. Tactical Braking, Slipstream Drafting, Nitrous & Forward Acceleration
     const isBraking = Boolean(input.brakeHeld);
@@ -1361,12 +1379,18 @@ export class RaceSimulation {
     }
 
     if (draftCandidateId !== null) {
-      const chargeRate = isSpectre ? 1.55 : 0.85;
+      const chargeRate = 0.85 * (isSpectre ? 2 : 1);
       this.player.slipstream = Math.min(1, this.player.slipstream + chargeRate * simDt);
       this.draftingCarId = draftCandidateId;
     } else {
       // Trigger SLIPSTREAM SLINGSHOT when pulling out after sufficient draft charge
-      if (this.draftingCarId !== null && this.player.slipstream >= 0.45 && !isBraking) {
+      const lead = this.draftingCarId === null ? null
+        : this.activeRival?.id === this.draftingCarId ? this.activeRival
+        : this.traffic.find(car => car.id === this.draftingCarId);
+      const clearance = lead === this.activeRival ? 0.55 : 0.42;
+      if (lead && Math.abs(lead.x - this.player.x) >= lead.halfWidth + clearance &&
+          this.player.slipstream >= 0.45 && !isBraking) {
+        this.player.slipstream = 0;
         const slingshotDuration = isSpectre ? 2.4 : 1.6;
         this.player.slingshotTimer = Math.max(this.player.slingshotTimer, slingshotDuration);
         this.player.nitrous = Math.min(100, this.player.nitrous + 15);
@@ -1400,7 +1424,7 @@ export class RaceSimulation {
       const regenRate = this.apexOverdrive ? 7.5 : 4.8;
       const passiveRegen = 2.0 * nitroScale;
       const draftRegen = this.player.slipstream > 0.15 ? 11.0 * this.player.slipstream : 0;
-      const oncomingRegenMult = oncomingRiskActive ? 2.0 : 1.0;
+      const oncomingRegenMult = wasAtRisk ? 2.0 : 1.0;
       this.player.nitrous = Math.min(
         100,
         this.player.nitrous + (regenRate + passiveRegen + draftRegen) * oncomingRegenMult * simDt,
@@ -1512,7 +1536,7 @@ export class RaceSimulation {
     }
 
     if (this.player.scrapingSide !== 0 && this.player.speedKmh > 90) {
-      this.player.speedMs = Math.max(36, this.player.speedMs - 8.5 * simDt);
+      this.player.speedMs = Math.max(108 / 3.6, this.player.speedMs - 8.5 * simDt);
       this.player.speedKmh = this.player.speedMs * 3.6;
       events.scrapeIntensity = clamp((this.player.speedKmh - 80) / 220, 0.25, 1);
       events.scrapeSide = this.player.scrapingSide;
@@ -1531,6 +1555,8 @@ export class RaceSimulation {
     // 3. Distance & passive speed scoring (with Two-Way Oncoming Risk bonus)
     const dz = this.player.speedMs * simDt;
     this.distanceMeters += dz;
+    this.inOncomingLane = this.trafficMode === 'two_way' && this.player.x < -0.25;
+    const oncomingRiskActive = this.inOncomingLane && this.player.speedKmh >= 135;
     if (oncomingRiskActive) {
       this.oncomingDistanceMeters += dz;
     }
@@ -1620,7 +1646,7 @@ export class RaceSimulation {
     // 5. Advance traffic & spawn new vehicles using distance-driven density & variety director
     const densityProfile = this.getTrafficDensityProfile();
     this.advanceTraffic(simDt, dt, true, densityProfile);
-    this.advanceCoins(simDt, events);
+    this.advanceCoins(simDt, events, prevX);
 
     this.spawnCooldown -= simDt;
     if (this.spawnCooldown <= 0 && this.traffic.length < densityProfile.targetTrafficCount) {
@@ -1640,40 +1666,29 @@ export class RaceSimulation {
       this.spawnCooldown = densityProfile.spawnIntervalSec * (0.76 + this.rand() * 0.48);
     }
 
-    // 5b. 1v1 Street Rival Outrun Director (prefetch, spawn, rear overtake, dramatic pause, head-to-head race)
-    this.advanceRival(simDt, events);
-    if (events.rivalIntroTriggered) {
-      return events;
-    }
+    // Racing rivals can bump the player before collision detection.
+    const racingRival = this.activeRival?.phase === 'racing';
+    if (racingRival) this.advanceRival(simDt, events);
 
-    // 6. Collision & Near-Miss detection (swept-Z interval prevents tunneling past thin motorcycles or oncoming traffic)
+    // 6. Collision & Near-Miss detection
     for (const car of this.traffic) {
       if (car.crashed) continue;
 
       const dir = car.direction ?? 1;
-      const closingSpeedMs = this.player.speedMs - car.speedMs * dir;
-      const dx = Math.abs(this.player.x - car.x);
-      const dzDist = Math.abs(car.z - this.player.z);
-      const prevCarZ = car.z - closingSpeedMs * simDt;
-
-      // Forgiving motorsport hitbox
+      const prevCarZ = car.previousZ ?? car.z;
+      const x0 = prevX - (car.previousX ?? car.x);
+      const x1 = this.player.x - car.x;
       const hitHalfW = (PLAYER_HALF_WIDTH + car.halfWidth) * 0.85;
       const hitHalfL = (PLAYER_HALF_LENGTH + car.halfLength) * 0.86;
-      const sweptZOverlap =
-        dzDist < hitHalfL ||
-        (prevCarZ <= this.player.z + hitHalfL && car.z >= this.player.z - hitHalfL);
-
-      if (dx < hitHalfW && sweptZOverlap) {
+      if (sweptSeparation(x0, x1, prevCarZ, car.z, hitHalfL) < hitHalfW) {
         this.triggerCollision(car, events);
         break;
       }
 
       // Near-miss triggers when passing alongside/just past the traffic vehicle (swept-Z prevents tunneling at 434+ km/h)
       const passWindowZ = PLAYER_HALF_LENGTH + car.halfLength + 1.4;
-      const inPassWindow =
-        (car.z > -passWindowZ * 0.25 && car.z < passWindowZ + 5.5) ||
-        (prevCarZ <= passWindowZ + 5.5 && car.z >= -passWindowZ * 0.25);
-      if (!car.nearMissed && inPassWindow) {
+      if (!car.nearMissed && Math.max(prevCarZ, car.z) >= -passWindowZ * 0.25) {
+        const dx = sweptSeparation(x0, x1, prevCarZ, car.z, passWindowZ);
         const edgeGap = dx - (PLAYER_HALF_WIDTH + car.halfWidth);
         if (edgeGap >= -0.25 && this.player.speedKmh >= 135) {
           const result = evaluateNearMissTier(Math.max(0, edgeGap));
@@ -1776,6 +1791,8 @@ export class RaceSimulation {
     // 7. Live Highway Contracts progression & escalating handoff
     this.advanceActiveMission(simDt, dz, oncomingRiskActive, carSpec.topSpeedKmh, events);
 
+    // Finish this frame's pickups, contracts and impacts before freezing for the dossier.
+    if (!racingRival && !this.crashing) this.advanceRival(simDt, events);
     return events;
   }
 
@@ -1886,6 +1903,8 @@ export class RaceSimulation {
     const profile = allowLaneChange ? (densityProfile ?? this.getTrafficDensityProfile()) : null;
     for (let i = this.traffic.length - 1; i >= 0; i--) {
       const car = this.traffic[i];
+      car.previousX = car.x;
+      car.previousZ = car.z;
       const dir = car.direction ?? 1;
       if (car.crashed) {
         car.x = clamp(car.x + car.crashVx * simDt, -ROAD_HALF_WIDTH + 0.8, ROAD_HALF_WIDTH - 0.8);
@@ -1932,34 +1951,31 @@ export class RaceSimulation {
         const relSpeed = this.player.speedMs - car.speedMs * dir;
         car.z += relSpeed * simDt;
 
-        // Telegraphed lane changes for unlocked lane-changing archetypes (same-direction only; stay on right half in two-way!)
+        // A merge must finish even after leaving the zone where it may begin.
         const minAllowedLane = this.trafficMode === 'two_way' ? 2 : 0;
-        if (
-          allowLaneChange &&
-          dir === 1 &&
-          profile &&
-          this.elapsedPlayTime > 8 &&
-          profile.laneChangerTypes.includes(car.type) &&
-          car.z < -42 &&
-          car.z > -185
-        ) {
-          if (car.blinkerDir !== 0) {
-            car.blinkerTime -= simDt;
-            if (car.blinkerTime <= 0) {
-              // Execute lane switch
-              const targetX = LANE_CENTERS[car.targetLane];
-              const prevCarX = car.x;
-              car.x = damp(car.x, targetX, 4.4, simDt);
-              const latVel = (car.x - prevCarX) / Math.max(simDt, 0.0001);
-              car.yaw = damp(car.yaw, clamp(-latVel * 0.025, -0.14, 0.14), 8, simDt);
-              if (Math.abs(car.x - targetX) < 0.06) {
-                car.x = targetX;
-                car.lane = car.targetLane;
-                car.blinkerDir = 0;
-                car.yaw = damp(car.yaw, 0, 10, simDt);
-              }
-            }
-          } else {
+        const canSignal = allowLaneChange && dir === 1 && profile &&
+          this.elapsedPlayTime > 8 && profile.laneChangerTypes.includes(car.type) &&
+          car.z < -42 && car.z > -185;
+        if (car.blinkerTime > 0) {
+          if (!canSignal) cancelLaneChange(car);
+          else car.blinkerTime = Math.max(0, car.blinkerTime - simDt);
+        }
+
+        if (allowLaneChange && (car.returningToLane || (car.blinkerDir !== 0 && car.blinkerTime <= 0))) {
+          const targetX = LANE_CENTERS[car.targetLane];
+          const prevCarX = car.x;
+          car.x = damp(car.x, targetX, 4.4, simDt);
+          const latVel = (car.x - prevCarX) / Math.max(simDt, 0.0001);
+          car.yaw = damp(car.yaw, clamp(-latVel * 0.025, -0.14, 0.14), 8, simDt);
+          if (Math.abs(car.x - targetX) < 0.06) {
+            car.x = targetX;
+            car.lane = car.targetLane;
+            car.blinkerDir = 0;
+            car.returningToLane = false;
+          }
+        } else {
+          car.yaw = damp(car.yaw, 0, 8, realDt);
+          if (canSignal && car.blinkerDir === 0) {
             car.laneChangeTimer -= simDt;
             if (car.laneChangeTimer <= 0) {
               car.laneChangeTimer =
@@ -1985,8 +2001,6 @@ export class RaceSimulation {
               }
             }
           }
-        } else {
-          car.yaw = damp(car.yaw, 0, 8, realDt);
         }
       }
 
@@ -2232,13 +2246,14 @@ export class RaceSimulation {
     }
   }
 
-  private advanceCoins(simDt: number, events: SimTickEvents): void {
+  private advanceCoins(simDt: number, events: SimTickEvents, prevPlayerX: number): void {
     const isPhantom = this.selectedCar === 'phantom_hyperion';
     const isTitan = this.selectedCar === 'titan_vulcan';
     const magnetRadius = 5.8;
 
     for (let i = this.coins.length - 1; i >= 0; i--) {
       const coin = this.coins[i];
+      const prevCoinX = coin.x;
       const prevZ = coin.z;
       coin.z += this.player.speedMs * simDt;
 
@@ -2253,9 +2268,8 @@ export class RaceSimulation {
         }
       }
 
-      // Swept-Z pickup prevents coins from tunneling past at 400+ km/h on low-FPS frames
-      const zHit = coin.z >= -1.4 && prevZ <= 1.4;
-      if (!coin.collected && zHit && Math.abs(this.player.x - coin.x) < 1.15) {
+      const dx = sweptSeparation(prevPlayerX - prevCoinX, this.player.x - coin.x, prevZ, coin.z, 1.4);
+      if (!coin.collected && dx < 1.15) {
         coin.collected = true;
         const add = isTitan ? 2 : 1;
         this.coinsCollectedInRun += add;
@@ -2408,6 +2422,7 @@ export class RaceSimulation {
       distanceKm: this.distanceMeters / 1000,
       maxMultiplier: this.maxMultiplier,
       coinsCollected: this.coinsCollectedInRun,
+      coinsPending: this.pendingDeposit > 0,
       slingshotCount: this.slingshotCount,
       rivalsDefeated: this.rivalsDefeated,
       speedTrapsCleared: this.speedTrapsCleared,

@@ -4504,6 +4504,7 @@ export class HighwayEnvironment {
   public setTrafficMode(mode: TrafficMode): void {
     if (this.trafficMode === mode) return;
     this.trafficMode = mode;
+    this.roadMat.roughnessMap = mode === 'two_way' ? this.textures.road.twoWayRoughness : this.textures.road.roughnessMap;
     this.roadMat.map = mode === 'two_way' ? this.textures.road.twoWayMap : this.textures.road.map;
     this.roadMat.needsUpdate = true;
 
@@ -4605,6 +4606,7 @@ export class HighwayEnvironment {
     this.textures.road.map.offset.y = roadScroll;
     this.textures.road.twoWayMap.offset.y = roadScroll;
     this.textures.road.roughnessMap.offset.y = roadScroll;
+    this.textures.road.twoWayRoughness.offset.y = roadScroll;
     this.textures.road.normalMap.offset.y = roadScroll;
     this.roadUniforms.uRainTime.value = elapsedTime;
 

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GameHud, type HudDomRefs } from './components/GameHud';
 import { GameOverModal, PauseModal } from './components/Modals';
 import { TitleScreen } from './components/TitleScreen';
@@ -676,7 +676,7 @@ export default function App() {
   }, [hud.musicEnabled]);
 
   // Reset cached DOM telemetry values whenever HUD DOM nodes mount/remount or Focus HUD toggles
-  useEffect(() => {
+  useLayoutEffect(() => {
     const cache = telemetryCacheRef.current;
     cache.scoreInt = -1;
     cache.beatingBest = null;
@@ -694,11 +694,13 @@ export default function App() {
     cache.litRpmCount = -1;
     cache.leftThreatPct = -1;
     cache.rightThreatPct = -1;
-    if (hud.gameState !== 'playing') {
+    if (hud.gameState === 'playing') {
+      engineRef.current?.refreshHudTelemetry();
+    } else {
       if (threatLeftEl.current) threatLeftEl.current.style.opacity = '0';
       if (threatRightEl.current) threatRightEl.current.style.opacity = '0';
     }
-  }, [hud.gameState, focusHud, viewportInfo.isPortraitCompact, viewportInfo.showTouchControls]);
+  }, [hud.gameState, focusHud, viewportInfo.isPortraitCompact, viewportInfo.isShortLandscape, viewportInfo.showTouchControls]);
 
   // Driver keyboard hotkeys for Focus HUD (H), Quick Music Toggle (N), and Next Track (B)
   useEffect(() => {

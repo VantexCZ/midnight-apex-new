@@ -473,7 +473,7 @@ export class MidnightMaxEngine {
         this.highway.updateSpeedTrapGate(
           gateMeters,
           this.sim.distanceMeters,
-          this.sim.player.speedKmh >= trapTargetKmh,
+          Math.round(this.sim.player.speedKmh) >= trapTargetKmh,
           this.speedTrapFlashTimer,
           this.speedTrapFlashPassed,
           this.elapsedTime,
@@ -568,7 +568,11 @@ export class MidnightMaxEngine {
 
     this.rivalRig = buildRivalSupercar(this.textures);
     this.scene.add(this.rivalRig.group);
-    this.rivalDirector = new RivalStoryDirector({ endpointUrl: '/api/rival-story' });
+    this.rivalDirector = new RivalStoryDirector({
+      endpointUrl: `${import.meta.env.BASE_URL}api/rival-story`,
+      // Static GitHub Pages builds have no server for generated stories.
+      ...(window.location.hostname.endsWith('.github.io') ? { fetcher: null } : {}),
+    });
 
     this.trafficFactory = new TrafficVehicleFactory(this.textures);
     this.scene.add(this.trafficFactory.poolRoot);
@@ -603,14 +607,6 @@ export class MidnightMaxEngine {
     if (this.sim.state === 'title') {
       this.frameGarage(pWorldX0, 0, this._camPos, this._camLook);
       this.camFov = 50 + camAdj0.extraFov * 0.45;
-    } else {
-      this._camPos.set(
-        pWorldX0 * 0.94,
-        2.08 + camAdj0.chaseLiftY,
-        6.14 + camAdj0.chasePullBack,
-      );
-      this._camLook.set(pWorldX0, 0.95 - camAdj0.chaseLiftY * 0.18, -24);
-      this.camFov = 62 + camAdj0.extraFov;
     }
     this.camera.fov = this.camFov;
     this.camera.updateProjectionMatrix();
@@ -738,6 +734,8 @@ export class MidnightMaxEngine {
     resetTouchDrag(this.touchDragSession);
     this.input.steerLeft = false;
     this.input.steerRight = false;
+    this.input.useMouseSteering = false;
+    this.input.mouseTargetX = null;
     this.input.nitrousHeld = false;
     this.input.brakeHeld = false;
   }
@@ -780,25 +778,19 @@ export class MidnightMaxEngine {
   private handleKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
 
-    // Prevent browser scrolling on game keys
-    if (
-      code === 'Space' ||
-      code === 'ArrowLeft' ||
-      code === 'ArrowRight' ||
-      code === 'ArrowUp' ||
-      code === 'ArrowDown'
-    ) {
+    // Keep native keyboard controls available for sliders, buttons and dialogs.
+    const target = e.target;
+    if (e.defaultPrevented || document.querySelector('[data-modal-overlay="true"]')) return;
+    if (target instanceof HTMLElement && (
+      target.isContentEditable || target.matches('input, select, textarea') ||
+      ((code === 'Enter' || code === 'Space') && target.closest('button, a'))
+    )) return;
+
+    if (this.sim.state === 'playing' && (code === 'Space' || code.startsWith('Arrow'))) {
       e.preventDefault();
     }
-
-    this.sound.unlock();
-
     if (e.repeat) return;
-
-    // Do not capture game actions only when an overlay modal (Settings, Leaderboard) is open
-    if (document.querySelector('[data-modal-overlay="true"]')) {
-      return;
-    }
+    this.sound.unlock();
 
     // Dramatic Rival Dossier dismissal via Space or Enter (respects 0.5s safety lock)
     if (this.sim.state === 'rival_intro') {
@@ -810,23 +802,8 @@ export class MidnightMaxEngine {
     }
 
     // Title or Game Over instant start/restart via Enter or Space
-    if (this.sim.state === 'title' && (code === 'Enter' || code === 'Space')) {
-      const active = document.activeElement as HTMLElement | null;
-      if (
-        active &&
-        (active.tagName === 'INPUT' ||
-          active.tagName === 'SELECT' ||
-          active.tagName === 'TEXTAREA' ||
-          (active.tagName === 'BUTTON' && !active.hasAttribute('data-start')))
-      ) {
-        return;
-      }
-      e.preventDefault();
-      this.startGame();
-      return;
-    }
-
-    if (this.sim.state === 'gameover' && (code === 'Enter' || code === 'Space')) {
+    if ((this.sim.state === 'title' || this.sim.state === 'gameover') &&
+        (code === 'Enter' || code === 'Space')) {
       e.preventDefault();
       this.startGame();
       return;
@@ -866,6 +843,8 @@ export class MidnightMaxEngine {
       this.toggleFps();
       return;
     }
+
+    if (this.sim.state !== 'playing') return;
 
     // Steering keys override mouse steering until mouse moves again
     if (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'KeyA' || code === 'KeyD') {
@@ -914,6 +893,8 @@ export class MidnightMaxEngine {
       }
       return;
     }
+
+    if (e.target instanceof Element && e.target.closest('button, input, select, textarea, a, [data-ui-interactive="true"]')) return;
 
     // Desktop mouse steering: map horizontal viewport position with generous outer deadzones
     const norm = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1067,8 +1048,6 @@ export class MidnightMaxEngine {
     this.clearHeldInputs();
     this.titleOrbitYaw = 0;
     this.titleOrbitTargetYaw = 0;
-    this.input.useMouseSteering = false;
-    this.input.mouseTargetX = null;
 
     // Ensure 3D vehicle matches equipped car (clear any garage hover preview)
     this.previewCarId = null;
@@ -1097,6 +1076,9 @@ export class MidnightMaxEngine {
     this.rivalIntroWasLocked = false;
     this.rivalRig.group.visible = false;
     this.sim.startRun(this.sim.selectedCar);
+    // An orbit or crash can leave the car outside a narrow phone viewport.
+    this.updateCamera(1);
+    this.lastNow = performance.now();
     this.cachedTotalCoins = loadTotalCoins();
 
     // Optional ?rival=1 or ?rival=dossier query parameter accelerates verification
@@ -1112,6 +1094,7 @@ export class MidnightMaxEngine {
 
     if (rivalParam === 'dossier') {
       const rival = this.sim.triggerRivalEncounter();
+      this.rivalDirector.markEncountered(rival.profile);
       rival.z = -12.8;
       rival.gapMeters = -12.8;
       this.rivalRig.setAccentHex(rival.profile.accentHex);
@@ -1120,12 +1103,6 @@ export class MidnightMaxEngine {
     this.lastZoneName = getZoneAtDistance(0).name;
     this.syncBodyState();
     this.pushHudState(true);
-    // Paint radar & RPM LEDs immediately after GameHud commits on frame 0
-    requestAnimationFrame(() => {
-      if (!this.disposed && (this.sim.state === 'playing' || this.sim.state === 'paused')) {
-        this.emitLiveTelemetry(false);
-      }
-    });
   }
 
   private prefetchRivalStory(): void {
@@ -1150,6 +1127,7 @@ export class MidnightMaxEngine {
       if (
         !this.disposed &&
         gen === this.runGeneration &&
+        ctx.encounterIndex === this.sim.rivalEncountersCompleted &&
         !this.sim.activeRival &&
         !this.sim.hasBufferedRivalProfile()
       ) {
@@ -1164,20 +1142,18 @@ export class MidnightMaxEngine {
       this.sound.unlock();
       this.clearHeldInputs();
       this.rivalIntroWasLocked = false;
+      this.updateCamera(1);
+      this.lastNow = performance.now();
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
       this.syncBodyState();
       this.pushHudState(true);
-      requestAnimationFrame(() => {
-        if (!this.disposed && this.sim.state === 'playing') {
-          this.emitLiveTelemetry(false);
-        }
-      });
     }
   }
 
   public pauseGame(): void {
+    if (this.sim.state !== 'playing' || this.sim.crashing) return;
     this.sim.pause();
     this.clearHeldInputs();
     this.sound.setPaused(true);
@@ -1189,17 +1165,13 @@ export class MidnightMaxEngine {
     this.sound.unlock();
     this.clearHeldInputs();
     this.sim.resume();
+    this.lastNow = performance.now();
     this.sound.setPaused(false);
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     this.syncBodyState();
     this.pushHudState(true);
-    requestAnimationFrame(() => {
-      if (!this.disposed && this.sim.state === 'playing') {
-        this.emitLiveTelemetry(false);
-      }
-    });
   }
 
   public returnToTitle(): void {
@@ -1214,6 +1186,10 @@ export class MidnightMaxEngine {
     this.zoneBannerTimer = 0;
     this.rivalRig.group.visible = false;
     this.sim.returnToTitle();
+    // Show the next route in the garage before launching it.
+    if (this.mapUsedInRun && this.pinnedUrlSeed === null) {
+      this.generateAndApplyNewMap(createRandomMapSeed(), this.pinnedStartBiome, false);
+    }
     this.lastZoneName = getZoneAtDistance(0).name;
     this.highway.update(0, 0, this.elapsedTime, 0, 0);
     if (this.timeOfDay === 'midnight') {
@@ -1511,7 +1487,7 @@ export class MidnightMaxEngine {
     const res = purchaseUpgradeWithCoins(
       carId,
       category,
-      this.cachedTotalCoins,
+      loadTotalCoins(),
       saveTotalCoins,
     );
     if (!res.success) return false;
@@ -1641,6 +1617,10 @@ export class MidnightMaxEngine {
     this.pushHudState(true);
   }
 
+  public refreshHudTelemetry(): void {
+    if (!this.disposed && this.sim.state === 'playing') this.emitLiveTelemetry(false);
+  }
+
   private emitLiveTelemetry(fpsUpdated: boolean): void {
     const currentZone = getZoneAtDistance(this.sim.distanceMeters);
     const tf = this._telemetryFrame;
@@ -1729,9 +1709,14 @@ export class MidnightMaxEngine {
   }
 
   private afterDraw(cb: () => void): void {
+    // Cap software rendering at 30 FPS, counting time already spent drawing.
+    const schedule = () => {
+      const remaining = Math.max(0, 1000 / 30 - (performance.now() - this.lastNow));
+      this.frameId = window.setTimeout(cb, remaining);
+    };
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (!gl || typeof gl.fenceSync !== 'function') {
-      this.frameId = window.setTimeout(cb, 80);
+      schedule();
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1746,38 +1731,16 @@ export class MidnightMaxEngine {
         this.frameId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        schedule();
       }
     };
     this.frameId = window.setTimeout(poll, 5);
   }
 
-  private tick(): void {
-    if (this.disposed || this.contextLost) return;
-
-    const now = performance.now();
-    const rawDt = Math.max(0.001, (now - this.lastNow) / 1000);
-    this.lastNow = now;
-    const dt = Math.min(rawDt, 0.05);
-    this.elapsedTime += dt;
-
-    // Rolling 250ms FPS / frame-time sampling (zero allocations)
-    this.fpsFrameCount++;
-    let fpsUpdated = false;
-    const sampleElapsed = now - this.fpsSampleStart;
-    if (sampleElapsed >= 250) {
-      const instantFps = (this.fpsFrameCount * 1000) / sampleElapsed;
-      this.smoothedFps = this.smoothedFps * 0.4 + instantFps * 0.6;
-      this.smoothedFrameMs = sampleElapsed / this.fpsFrameCount;
-      this.fpsFrameCount = 0;
-      this.fpsSampleStart = now;
-      fpsUpdated = true;
-    }
-
-    // 1. Advance pure game simulation (use real wall-clock delta during rival_intro so 0.5s lock is accurate at any FPS)
+  private stepSimulation(dt: number): number {
     const prevState = this.sim.state;
-    const stepDt = this.sim.state === 'rival_intro' ? Math.min(rawDt, 1.0) : dt;
-    const events = this.sim.step(stepDt, this.input);
+    const events = this.sim.step(dt, this.input);
+    if (prevState === 'paused' || prevState === 'gameover') return 0;
 
     // Handle discrete gameplay events (Audio + Particles + HUD Callouts)
     if (events.gearShift) {
@@ -1947,6 +1910,7 @@ export class MidnightMaxEngine {
     }
 
     if (events.rivalApproaching) {
+      this.rivalDirector.markEncountered(events.rivalApproaching);
       this.rivalRig.setAccentHex(events.rivalApproaching.accentHex);
       const r = this.sim.activeRival;
       const side: -1 | 1 = r && r.x < this.sim.player.x ? -1 : 1;
@@ -2034,9 +1998,46 @@ export class MidnightMaxEngine {
         this.pushHudState(true);
       }
     }
+    return events.scrapeIntensity;
+  }
+
+  private tick(): void {
+    if (this.disposed || this.contextLost) return;
+
+    const now = performance.now();
+    const rawDt = Math.max(0.001, (now - this.lastNow) / 1000);
+    this.lastNow = now;
+    const dt = Math.min(rawDt, 0.15);
+    this.elapsedTime += dt;
+
+    // Rolling 250ms FPS / frame-time sampling (zero allocations)
+    this.fpsFrameCount++;
+    let fpsUpdated = false;
+    const sampleElapsed = now - this.fpsSampleStart;
+    if (sampleElapsed >= 250) {
+      const instantFps = (this.fpsFrameCount * 1000) / sampleElapsed;
+      this.smoothedFps = this.smoothedFps * 0.4 + instantFps * 0.6;
+      this.smoothedFrameMs = sampleElapsed / this.fpsFrameCount;
+      this.fpsFrameCount = 0;
+      this.fpsSampleStart = now;
+      fpsUpdated = true;
+    }
+
+    // Preserve elapsed time on slow frames without exceeding the physics step limit.
+    // Stop immediately on a freeze so a long frame cannot bypass the rival lock.
+    const intro = this.sim.state === 'rival_intro';
+    const steps = intro ? 1 : Math.ceil(dt / 0.05);
+    const stepDt = intro ? Math.min(rawDt, 1) : dt / steps;
+    let simDt = 0;
+    let scrapeIntensity = 0;
+    for (let i = 0; i < steps; i++) {
+      const state = this.sim.state;
+      scrapeIntensity = this.stepSimulation(stepDt);
+      simDt += stepDt * this.sim.timeScale;
+      if (this.sim.state !== state || state === 'paused' || state === 'gameover') break;
+    }
 
     // 2. Sync 3D Scene transforms, wheels, lights, exhaust flames & traffic
-    const simDt = dt * this.sim.timeScale;
     const isMoving = this.sim.state === 'playing' || this.sim.state === 'title';
 
     if (isMoving) {
@@ -2072,7 +2073,7 @@ export class MidnightMaxEngine {
     this.highway.updateSpeedTrapGate(
       gateMeters,
       this.sim.distanceMeters,
-      this.sim.player.speedKmh >= trapTargetKmh,
+      Math.round(this.sim.player.speedKmh) >= trapTargetKmh,
       this.speedTrapFlashTimer,
       this.speedTrapFlashPassed,
       this.elapsedTime,
@@ -2161,7 +2162,7 @@ export class MidnightMaxEngine {
     audio.slingshotActive = this.sim.player.slingshotTimer > 0;
     audio.carId = this.sim.selectedCar;
     audio.overdrive = this.sim.apexOverdrive;
-    audio.scrapeIntensity = events.scrapeIntensity;
+    audio.scrapeIntensity = scrapeIntensity;
     audio.inTunnel = inTunnel;
     audio.isSunset = isSunset;
     audio.inOncomingLane = this.sim.inOncomingLane;

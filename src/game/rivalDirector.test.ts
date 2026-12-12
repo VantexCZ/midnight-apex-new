@@ -115,3 +115,31 @@ test('RivalStoryDirector falls back cleanly to curated rivals on HTTP 503 or off
   assert.notEqual(consumed1.driverName, consumed2.driverName);
   assert.ok(CURATED_FALLBACK_RIVALS.length >= 6);
 });
+
+test('a late response from a previous run cannot replace the current rival or clear the current request', async () => {
+  const finish: Array<() => void> = [];
+  const director = new RivalStoryDirector({
+    fetcher: () => new Promise(resolve => {
+      finish.push(() => resolve({ ok: false, json: async () => ({}) }));
+    }),
+  });
+  const old = director.prefetchNext(SAMPLE_CONTEXT);
+  director.resetForNewRun();
+  const current = director.prefetchNext(SAMPLE_CONTEXT);
+  finish[0]();
+  await old;
+  assert.equal(director.hasBufferedProfile(), false);
+  assert.equal(director.prefetchNext(SAMPLE_CONTEXT), current);
+  finish[1]();
+  assert.equal(await current, director.peekBuffered());
+});
+
+test('a consumed offline fallback cannot reappear when a slow request completes', async () => {
+  const director = new RivalStoryDirector({
+    fetcher: async () => ({ ok: false, json: async () => ({}) }),
+  });
+  const late = director.prefetchNext(SAMPLE_CONTEXT);
+  director.consumeNext(SAMPLE_CONTEXT);
+  await late;
+  assert.equal(director.hasBufferedProfile(), false);
+});

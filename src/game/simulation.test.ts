@@ -12,6 +12,8 @@ import {
   computeGearAndRpm,
   evaluateNearMissTier,
   loadBestRecords,
+  loadLeaderboard,
+  STORAGE_KEY_CARS,
   loadSelectedCar,
   loadTotalCoins,
   loadUnlockedCars,
@@ -1118,4 +1120,233 @@ test('rival abandons a merge when traffic moves into the gap', () => {
   sim.traffic.push(merging);
   sim.step(0.05, IDLE_INPUT);
   assert.equal(rival.targetLane, 1);
+});
+
+test('scraping a guardrail cannot accelerate a braking car above 108 km/h', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  sim.traffic = [];
+  sim.player.x = PLAYER_MAX_X;
+  sim.player.speedMs = 30;
+  sim.player.speedKmh = 108;
+  const events = sim.step(0.05, { ...IDLE_INPUT, brakeHeld: true, steerRight: true });
+  assert.equal(events.scrapeSide, 1);
+  assert.equal(sim.player.speedKmh, 108);
+});
+
+test('a committed merge finishes even when traffic enters the 42 m no-change zone', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  sim.elapsedPlayTime = 10;
+  const car = sim.createTrafficVehicle('sedan', 2, -43);
+  car.speedMs = 22;
+  car.targetLane = 3;
+  car.blinkerDir = 1;
+  car.blinkerTime = 0;
+  sim.traffic = [car];
+  for (let i = 0; i < 24; i++) sim.step(0.05, IDLE_INPUT);
+  assert.equal(car.lane, 3);
+  assert.equal(car.x, LANE_CENTERS[3]);
+  assert.equal(car.blinkerDir, 0);
+});
+
+test('a pending lane change is cancelled when the player gets too close before the merge', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  sim.elapsedPlayTime = 10;
+  const car = sim.createTrafficVehicle('sedan', 2, -42);
+  car.targetLane = 3;
+  car.blinkerDir = 1;
+  car.blinkerTime = 0.6;
+  sim.traffic = [car];
+  sim.step(0.05, IDLE_INPUT);
+  assert.equal(car.targetLane, car.lane);
+  assert.equal(car.blinkerDir, 0);
+  assert.equal(car.blinkerTime, 0);
+});
+
+test('switching to two-way traffic returns an interrupted merge to its own lane', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  const car = sim.createTrafficVehicle('sedan', 2, -120);
+  car.targetLane = 1;
+  car.x = 0.4;
+  car.blinkerDir = -1;
+  sim.traffic = [car];
+  sim.setTrafficMode('two_way');
+  for (let i = 0; i < 24; i++) sim.step(0.05, IDLE_INPUT);
+  assert.equal(car.x, LANE_CENTERS[2]);
+  assert.equal(car.targetLane, 2);
+});
+
+test('two-way radar tracks the lane below the speed threshold without awarding risk distance', () => {
+  const sim = new RaceSimulation();
+  sim.setTrafficMode('two_way');
+  sim.startRun();
+  sim.traffic = [];
+  sim.player.x = LANE_CENTERS[1];
+  sim.player.speedMs = 30;
+  sim.player.speedKmh = 108;
+  sim.step(0.05, { ...IDLE_INPUT, brakeHeld: true });
+  assert.equal(sim.inOncomingLane, true);
+  assert.equal(sim.oncomingDistanceMeters, 0);
+  assert.equal(sim.activeMission?.progress, 0);
+});
+
+test('replacing a two-way contract does not skip the following contract number', () => {
+  const sim = new RaceSimulation();
+  sim.setTrafficMode('two_way');
+  sim.startRun();
+  sim.setTrafficMode('one_way');
+  sim.traffic = [];
+  assert.ok(sim.activeMission);
+  sim.activeMission = { ...sim.activeMission, type: 'coins', target: 1 };
+  sim.coins = [{ id: 1, lane: 2, x: sim.player.x, z: -1, collected: false }];
+  sim.step(0.05, IDLE_INPUT);
+  assert.equal(sim.missionsCompleted, 1);
+  for (let i = 0; i < 34; i++) sim.step(0.05, IDLE_INPUT);
+  assert.equal(sim.activeMission?.id, 2);
+});
+
+test('one draft charge can only trigger one slingshot and needs lateral clearance', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  const car = sim.createTrafficVehicle('sports', 1, -14);
+  sim.traffic = [car];
+  sim.player.slipstream = 0.9;
+  sim.step(1 / 60, IDLE_INPUT);
+  car.z = -5;
+  assert.equal(sim.step(1 / 60, IDLE_INPUT).slingshotTriggered, false);
+  car.z = -14;
+  sim.step(1 / 60, IDLE_INPUT);
+  car.x = LANE_CENTERS[2];
+  assert.equal(sim.step(1 / 60, IDLE_INPUT).slingshotTriggered, true);
+  car.x = sim.player.x;
+  sim.step(1 / 60, IDLE_INPUT);
+  car.x = LANE_CENTERS[2];
+  assert.equal(sim.step(1 / 60, IDLE_INPUT).slingshotTriggered, false);
+  assert.equal(sim.slingshotCount, 1);
+});
+
+test('Spectre charges slipstream exactly twice as fast as Apex', () => {
+  const charge = (id: 'spectre_v12' | 'apex_gtr') => {
+    const sim = new RaceSimulation();
+    sim.startRun(id);
+    sim.traffic = [sim.createTrafficVehicle('sports', 1, -14)];
+    sim.step(0.05, IDLE_INPUT);
+    return sim.player.slipstream;
+  };
+  assert.equal(charge('spectre_v12'), 2 * charge('apex_gtr'));
+});
+
+test('invalid saved car IDs are ignored and a locked car cannot be equipped on load', () => {
+  const storage = {
+    getItem: (key: string) => key === STORAGE_KEY_CARS
+      ? JSON.stringify(['phantom_hyperion', null, 'phantom_hyperion', 'bogus'])
+      : 'titan_vulcan',
+  };
+  assert.deepEqual(loadUnlockedCars(storage), ['apex_gtr', 'phantom_hyperion']);
+  assert.equal(loadSelectedCar(storage), 'apex_gtr');
+});
+
+test('a failed unlock write refunds the purchase and keeps the selected car', () => {
+  const memory = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => memory.get(key) ?? null,
+    setItem(key: string, value: string) {
+      if (key === STORAGE_KEY_CARS) throw new Error('Storage full');
+      memory.set(key, value);
+    },
+  };
+  saveTotalCoins(900, storage);
+  assert.deepEqual(buyCar('phantom_hyperion', storage), { success: false, coinsRemaining: 900 });
+  assert.equal(loadTotalCoins(storage), 900);
+  assert.equal(loadSelectedCar(storage), 'apex_gtr');
+});
+
+test('leaderboard handles incomplete older saves without exposing invalid fields to React', () => {
+  const entries = loadLeaderboard({
+    getItem: () => JSON.stringify([null, { score: 9, distanceKm: 'bad', longestChain: {} },
+      { score: 10, distanceKm: 2.5 }, { score: -10 }]),
+  });
+  assert.deepEqual(entries.map(row => row.score), [10, 9]);
+  assert.deepEqual(entries.map(row => row.distanceKm.toFixed(1)), ['2.5', '0.0']);
+  assert.equal(entries[1].longestChain, 0);
+});
+
+test('steering behind an already cleared motorcycle does not cause a phantom crash at 20 FPS', () => {
+  const sim = new RaceSimulation();
+  sim.startRun('valkyrie_xr');
+  sim.player.speedMs = 120;
+  sim.player.speedKmh = 432;
+  sim.player.vx = 16;
+  const bike = sim.createTrafficVehicle('motorcycle', 2, 2.8, -1);
+  bike.x = sim.player.x + 1.8;
+  sim.traffic = [bike];
+  const events = sim.step(0.05, { ...IDLE_INPUT, steerRight: true });
+  assert.equal(events.crashTriggered, false);
+});
+
+test('high-speed steering collects coins only where the two paths overlap', () => {
+  const sim = new RaceSimulation();
+  sim.startRun('valkyrie_xr');
+  sim.traffic = [];
+  sim.player.speedMs = 120;
+  sim.player.speedKmh = 432;
+  sim.player.vx = 16;
+  sim.coins = [
+    { id: 1, lane: 1, x: sim.player.x - 0.9, z: -0.5, collected: false },
+    { id: 2, lane: 1, x: sim.player.x + 1.8, z: -0.5, collected: false },
+  ];
+  sim.step(0.05, { ...IDLE_INPUT, steerRight: true });
+  assert.deepEqual(sim.coins.map(c => c.id), [2]);
+});
+
+test('a rival intro cannot erase contract progress on the same frame', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  sim.traffic = [];
+  const rival = sim.triggerRivalEncounter();
+  rival.z = -13.9;
+  assert.ok(sim.activeMission);
+  sim.activeMission = { ...sim.activeMission, type: 'coins', target: 1 };
+  sim.coins = [{ id: 1, lane: 1, x: sim.player.x, z: -1, collected: false }];
+  const events = sim.step(0.05, IDLE_INPUT);
+  assert.ok(events.rivalIntroTriggered);
+  assert.equal(events.coinsCollectedCount, 1);
+  assert.equal(sim.missionsCompleted, 1);
+});
+
+test('a crash takes precedence over a rival dossier opening on the same frame', () => {
+  const sim = new RaceSimulation();
+  sim.startRun();
+  const rival = sim.triggerRivalEncounter();
+  rival.z = -13.9;
+  sim.traffic = [sim.createTrafficVehicle('sedan', 1, 0)];
+  const events = sim.step(0.05, IDLE_INPUT);
+  assert.equal(events.crashTriggered, true);
+  assert.equal(events.rivalIntroTriggered, null);
+  assert.equal(sim.state, 'playing');
+});
+
+test('failed coin deposits can be retried after returning to the garage without duplication', () => {
+  const sim = new RaceSimulation();
+  let total = '30';
+  let blocked = true;
+  const store = {
+    getItem: () => total,
+    setItem(_key: string, value: string) {
+      if (blocked) throw new Error('Storage full');
+      total = value;
+    },
+  };
+  sim.startRun();
+  sim.coinsCollectedInRun = 15;
+  assert.equal(sim.bankPendingRunCoins(store), 0);
+  sim.returnToTitle(store);
+  assert.equal(total, '30');
+  blocked = false;
+  assert.equal(sim.bankPendingRunCoins(store), 15);
+  assert.equal(sim.bankPendingRunCoins(store), 0);
+  assert.equal(total, '45');
 });

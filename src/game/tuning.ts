@@ -186,13 +186,14 @@ export function loadGarageTuning(storage?: Pick<Storage, 'getItem'> | null): Gar
 export function saveGarageTuning(
   tuning: GarageTuningMap,
   storage?: Pick<Storage, 'setItem'> | null,
-): void {
+): boolean {
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
-    if (!store) return;
+    if (!store) return false;
     store.setItem(STORAGE_KEY_TUNING, JSON.stringify(tuning));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
@@ -249,7 +250,7 @@ export function purchaseUpgradeWithCoins(
   carId: CarId,
   category: UpgradeCategory,
   currentCoins: number,
-  saveCoins: (remaining: number) => void,
+  saveCoins: (remaining: number) => void | boolean,
   storage?: (Pick<Storage, 'getItem'> & Pick<Storage, 'setItem'>) | null,
 ): { success: boolean; coinsRemaining: number; tuning: GarageTuningMap } {
   const tuning = loadGarageTuning(storage);
@@ -262,7 +263,6 @@ export function purchaseUpgradeWithCoins(
   }
 
   const remaining = currentCoins - cost;
-  saveCoins(remaining);
   const updated: GarageTuningMap = {
     ...tuning,
     [carId]: {
@@ -270,6 +270,12 @@ export function purchaseUpgradeWithCoins(
       [category]: currentLevel + 1,
     },
   };
-  saveGarageTuning(updated, storage);
+  if (!saveGarageTuning(updated, storage)) {
+    return { success: false, coinsRemaining: currentCoins, tuning };
+  }
+  if (saveCoins(remaining) === false) {
+    saveGarageTuning(tuning, storage);
+    return { success: false, coinsRemaining: currentCoins, tuning };
+  }
   return { success: true, coinsRemaining: remaining, tuning: updated };
 }

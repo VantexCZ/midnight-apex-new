@@ -356,7 +356,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </span>
             <span className="text-[10px] text-amber-500/80 font-mono-num inline-flex items-center gap-1">
               <Coins className="w-3 h-3" aria-hidden="true" />
-              <span>Banked</span>
+              <span>{run.coinsPending ? 'Save pending' : 'Banked'}</span>
             </span>
           </div>
         </div>
@@ -381,7 +381,10 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               {onOpenLeaderboard && (
                 <button
                   type="button"
-                  onClick={onOpenLeaderboard}
+                  onClick={(event) => {
+                    event.currentTarget.blur();
+                    onOpenLeaderboard();
+                  }}
                   className="min-h-[38px] px-2 text-xs font-medium text-amber-400 hover:text-amber-300 cursor-pointer inline-flex items-center gap-1"
                 >
                   <Trophy className="w-3.5 h-3.5" aria-hidden="true" />

@@ -15,6 +15,15 @@ const _reachMask = new Uint8Array(SLICE_COUNT);
 const _laneClearAhead = new Float32Array(LANE_COUNT);
 const _extraCandidate = { lane: 0, targetLane: 0, z: 0, halfLength: 0 };
 
+export function cancelLaneChange(car: TrafficEntity): void {
+  if (car.targetLane !== car.lane && car.blinkerTime <= 0) {
+    car.returningToLane = true;
+  }
+  car.targetLane = car.lane;
+  car.blinkerDir = 0;
+  car.blinkerTime = 0;
+}
+
 export interface CorridorCheckResult {
   passable: boolean;
   /** Z coordinate where reachability first broke (negative = ahead of player), or null if passable. */
@@ -328,9 +337,7 @@ export function enforceTrafficCorridorSafety(
         12,
       );
       if (!safe) {
-        car.targetLane = car.lane;
-        car.blinkerDir = 0;
-        car.blinkerTime = 0;
+        cancelLaneChange(car);
         abortedLaneChanges += 1;
       }
     }
@@ -416,15 +423,14 @@ export function enforceTrafficCorridorSafety(
     // If breaker is mid-lane-change (blocking 2 lanes simultaneously), snap its target back to its current lane first
     if (breaker.lane !== breaker.targetLane) {
       breaker.targetLane = breaker.lane;
-      breaker.blinkerDir = 0;
-      breaker.blinkerTime = 0;
       const afterAbort = evaluateCorridorPassability(traffic, playerSpeedMs);
+      breaker.targetLane = origTargetLane;
       if (afterAbort.passable || (afterAbort.chokeZ !== null && afterAbort.chokeZ < chokeZ - 8)) {
+        cancelLaneChange(breaker);
         abortedLaneChanges += 1;
         check = afterAbort;
         continue;
       }
-      breaker.targetLane = origTargetLane;
     }
 
     // Try pushing breaker cleanly ahead or behind without creating a same-lane overlap

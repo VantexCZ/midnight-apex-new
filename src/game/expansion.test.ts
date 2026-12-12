@@ -580,3 +580,22 @@ test('corridorGuard: emergency breaker eases speed of oncoming vehicle instead o
   );
 });
 
+
+test('tuning: a storage failure does not spend coins or grant a temporary upgrade', () => {
+  let balance = 750;
+  const result = purchaseUpgradeWithCoins('apex_gtr', 'engine', balance, n => { balance = n; }, {
+    getItem: () => null,
+    setItem: () => { throw new Error('Storage full'); },
+  });
+  assert.equal(result.success, false);
+  assert.equal(balance, 750);
+  assert.equal(result.tuning.apex_gtr.engine, 0);
+});
+
+test('tuning: a failed coin debit rolls back the saved upgrade', () => {
+  const storage = createMemoryStorage();
+  const result = purchaseUpgradeWithCoins('apex_gtr', 'engine', 500, () => false, storage);
+  assert.equal(result.success, false);
+  assert.equal(result.coinsRemaining, 500);
+  assert.equal(loadGarageTuning(storage).apex_gtr.engine, 0);
+});

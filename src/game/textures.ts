@@ -4,6 +4,7 @@ import * as THREE from 'three';
 export interface RoadTextureSet {
   map: THREE.CanvasTexture;
   twoWayMap: THREE.CanvasTexture;
+  twoWayRoughness: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   normalMap: THREE.CanvasTexture;
 }
@@ -169,14 +170,15 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
       const fineGrain = hash2(x * 1.13, y * 1.13);
       const stoneAggregate = periodicNoise(u, v, 112, 112);
       const broadWear = periodicFbm(u, v, 4, 4, 3);
-      const microPores = periodicNoise(u * 2.5, v * 2.5, 128, 128);
+      const microPores = periodicNoise(u, v, 320, 320);
 
       // Domain-warped puddle basin noise for organic standing-water pools
       const warpX = periodicNoise(u + 0.17, v + 0.41, 6, 6) * 0.085;
       const warpY = periodicNoise(u + 0.63, v + 0.29, 6, 6) * 0.085;
       const puddleNoise = periodicFbm(u + warpX, v + warpY, 4, 5, 4);
 
-      // 4 highway lanes (centers at 0.125, 0.375, 0.625, 0.875)
+      // Long streaks of polished aggregate follow each wheel path.
+      const polish = periodicNoise(u, v, 176, 6);
       let tireTrack = 0;
       for (let lane = 0; lane < laneTracks.length; lane++) {
         const cx = laneTracks[lane];
@@ -188,6 +190,8 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
           Math.exp(-(dR * dR) / 0.00036),
         );
       }
+
+      tireTrack *= 0.65 + polish * 0.55;
 
       // Standing water collects naturally along tire ruts and shoulder drainage gutters
       const gutterBias =
@@ -207,18 +211,18 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
       const centerSeam = Math.exp(-Math.pow(u - 0.5, 2) / 0.000018) * 0.42;
 
       // Subtle thin-film oil sheen around puddle edges
-      const oilNoise = periodicNoise(u * 5.2 + 0.3, v * 5.2 + 0.7, 16, 16);
+      const oilNoise = periodicNoise(u + 0.3, v + 0.7, 83, 83);
       const oilEdge = Math.sin(smoothPuddle * Math.PI * 3.5 + oilNoise * 2.0);
       const hasOil = smoothPuddle > 0.06 && smoothPuddle < 0.90 ? Math.max(0, oilEdge) * 0.24 : 0;
 
       // Albedo: rich dark charcoal tarmac darkened naturally inside wet puddles & hairline seams
       let base =
         31 +
-        fineGrain * 11 +
-        stoneAggregate * 11 +
+        (fineGrain - 0.5) * 18 + 5 +
+        stoneAggregate * 15 +
         microPores * 6 +
         broadWear * 7 -
-        tireTrack * 8 -
+        tireTrack * 12 -
         smoothPuddle * 17 -
         tarSeam * 10 -
         centerSeam * 9;
@@ -302,6 +306,11 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   const twCtx = twoWayCanvas.getContext('2d')!;
   twCtx.drawImage(albedoCanvas, 0, 0);
 
+  const twoWaySurface = roughCanvas.cloneNode(false) as HTMLCanvasElement;
+  const twinRough = twoWaySurface.getContext('2d')!;
+  twinRough.drawImage(roughCanvas, 0, 0);
+  twinRough.fillStyle = '#5c5c5c';
+
   // One-way center white dashed line at u = 0.50
   const centerPx = Math.round(0.5 * size - lineW / 2);
   for (let d = 0; d < dashCount; d++) {
@@ -316,8 +325,11 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   // Two-way double solid amber-yellow center divider at u = 0.491 and u = 0.509
   const yellowW = Math.max(4, Math.round(size * 0.0082));
   twCtx.fillStyle = 'rgba(245, 178, 36, 0.95)';
-  twCtx.fillRect(Math.round(size * 0.491 - yellowW / 2), 0, yellowW, size);
-  twCtx.fillRect(Math.round(size * 0.509 - yellowW / 2), 0, yellowW, size);
+  for (const center of [0.491, 0.509]) {
+    const left = Math.round(size * center - yellowW / 2);
+    twCtx.fillRect(left, 0, yellowW, size);
+    twinRough.fillRect(left, 0, yellowW, size);
+  }
 
   // Subtle asphalt grit chipping over paint lines for photorealistic wear
   aCtx.fillStyle = 'rgba(16, 19, 25, 0.28)';
@@ -359,7 +371,12 @@ function generateRoadTextures(maxAniso: number): RoadTextureSet {
   normalMap.repeat.set(1, 18);
   normalMap.anisotropy = maxAniso;
 
-  return { map, twoWayMap, roughnessMap, normalMap };
+  const twoWayRoughness = new THREE.CanvasTexture(twoWaySurface);
+  twoWayRoughness.wrapS = twoWayRoughness.wrapT = THREE.RepeatWrapping;
+  twoWayRoughness.repeat.copy(roughnessMap.repeat);
+  twoWayRoughness.anisotropy = maxAniso;
+
+  return { map, twoWayMap, roughnessMap, twoWayRoughness, normalMap };
 }
 
 function generateConcreteTextures(maxAniso: number): {
@@ -389,12 +406,14 @@ function generateConcreteTextures(maxAniso: number): {
       const u = x / size;
       const n = periodicFbm(u, v, 8, 8, 3);
       const streak = periodicNoise(u, v, 28, 4);
+      const runoff = Math.max(0, periodicNoise(u, v, 96, 3) - 0.55) * v;
+      const pore = Math.max(0, (0.04 - hash2(x, y)) * 25);
       const grit = hash2(x, y);
       const seam = Math.abs(((u * 2) % 1) - 0.5) > 0.484 ? 1 : 0;
 
       const val = Math.max(
         20,
-        Math.min(126, (86 + n * 26 - streak * 18 + grit * 10) * (1 - wetBase) - seam * 30),
+        Math.min(126, (86 + n * 26 - streak * 18 + grit * 10) * (1 - wetBase) - seam * 30 - runoff * 65 - pore * 33),
       );
       const idx = (y * size + x) * 4;
       aImg.data[idx] = Math.round(val * 0.94);
@@ -402,13 +421,13 @@ function generateConcreteTextures(maxAniso: number): {
       aImg.data[idx + 2] = Math.round(val * 1.03);
       aImg.data[idx + 3] = 255;
 
-      const rough = Math.round(Math.max(40, Math.min(245, (0.86 - wetBase * 0.54 - streak * 0.12) * 255)));
+      const rough = Math.round(Math.max(40, Math.min(245, (0.86 - wetBase * 0.54 - streak * 0.12 - runoff * 0.6) * 255)));
       rImg.data[idx] = rough;
       rImg.data[idx + 1] = rough;
       rImg.data[idx + 2] = rough;
       rImg.data[idx + 3] = 255;
 
-      heightField[y * size + x] = n * 0.65 + grit * 0.35 - seam * 1.1;
+      heightField[y * size + x] = n * 0.65 + grit * 0.35 - seam * 1.1 - pore * 0.4;
     }
   }
   aCtx.putImageData(aImg, 0, 0);
@@ -1813,7 +1832,7 @@ function generateTunnelTileTextures(maxAniso: number): {
   const tileTop = Math.floor(h * 0.48);
   aCtx.fillStyle = '#7c8b9c';
   aCtx.fillRect(0, tileTop, w, h - tileTop);
-  rCtx.fillStyle = 'rgb(88, 88, 88)';
+  rCtx.fillStyle = '#bcbcbc';
   rCtx.fillRect(0, tileTop, w, h - tileTop);
 
   // Subtle per-tile ceramic glaze variation so tiled walls read with architectural depth
@@ -1825,6 +1844,13 @@ function generateTunnelTileTextures(maxAniso: number): {
       const b = Math.round(152 + shade);
       aCtx.fillStyle = `rgb(${r}, ${g}, ${b})`;
       aCtx.fillRect(x + 1, y + 1, 30, 14);
+      aCtx.fillStyle = 'rgba(230, 245, 255, 0.32)';
+      aCtx.fillRect(x + 1, y + 1, 30, 1);
+      aCtx.fillStyle = 'rgba(10, 23, 38, 0.28)';
+      aCtx.fillRect(x + 1, y + 14, 30, 1);
+      const glaze = Math.round(82 - shade * 2);
+      rCtx.fillStyle = `rgb(${glaze}, ${glaze}, ${glaze})`;
+      rCtx.fillRect(x + 1, y + 1, 30, 14);
     }
   }
 
@@ -2075,6 +2101,7 @@ export function createMaterialTextureLibrary(
     dispose: () => {
       road.map.dispose();
       road.twoWayMap.dispose();
+      road.twoWayRoughness.dispose();
       road.roughnessMap.dispose();
       road.normalMap.dispose();
       concrete.map.dispose();
